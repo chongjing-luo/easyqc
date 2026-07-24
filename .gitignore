@@ -31,6 +31,7 @@ projects.json
 *.json.bak
 settings.json
 settings*.json
+!tests/fixtures/demoqc_compat/easyqc_DEMOQC_COMPAT/settings_DEMOQC_COMPAT.json
 code.template
 qcmodule_*.json
 
