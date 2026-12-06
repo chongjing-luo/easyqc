@@ -8,6 +8,7 @@ from pathlib import Path
 from core.code_executor import CodeExecutor
 from core.configuration_service import ConfigurationService
 from core.event_bus import EventBus
+from core.journal_service import JournalService
 from core.project_context_service import ProjectContextService
 from core.project_service import ProjectService
 from core.project_template_service import ProjectTemplateService
@@ -16,6 +17,7 @@ from core.session_state import SessionState
 from core.table_service import TableService
 from core.table_transform import TableTransformEngine
 from core.template_service import TemplateService
+from utils.logger import log_warning
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,7 @@ class AppServices:
     project_context_service: ProjectContextService
     template_service: TemplateService
     project_template_service: ProjectTemplateService
+    journal_service: JournalService
 
 
 def build_app_services(registry_path: Path | None = None) -> AppServices:
@@ -52,6 +55,9 @@ def build_app_services(registry_path: Path | None = None) -> AppServices:
     )
     event_bus = EventBus()
     template_service = TemplateService(resolved_registry_path.parent)
+    failures = template_service.activate_custom_functions()
+    for name, message in failures.items():
+        log_warning(f"自定义函数 {name or '库'} 未加载: {message}")
     project_service = ProjectService(
         resolved_registry_path,
         event_bus=event_bus,
@@ -61,7 +67,12 @@ def build_app_services(registry_path: Path | None = None) -> AppServices:
     code_executor = CodeExecutor(
         shell_enabled=template_service.shell_enabled(),
     )
-    configuration_service = ConfigurationService(project_service, table_service)
+    journal_service = JournalService()
+    configuration_service = ConfigurationService(
+        project_service,
+        table_service,
+        journal=journal_service,
+    )
     project_template_service = ProjectTemplateService(template_service)
     project_context_service = ProjectContextService(
         configuration_service,
@@ -81,6 +92,7 @@ def build_app_services(registry_path: Path | None = None) -> AppServices:
         project_context_service=project_context_service,
         template_service=template_service,
         project_template_service=project_template_service,
+        journal_service=journal_service,
     )
 
 

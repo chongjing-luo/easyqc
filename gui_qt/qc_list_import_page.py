@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Callable
 
 import pandas as pd
-from PySide6.QtCore import Qt, Signal, Slot
-from PySide6.QtGui import QCloseEvent
+from pandas.api import types as ptypes
+from PySide6.QtCore import QEvent, QSettings, Qt, Signal, Slot
+from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
+    QDialog,
     QAbstractItemView,
     QButtonGroup,
     QCheckBox,
@@ -34,22 +37,45 @@ from PySide6.QtWidgets import (
 )
 
 from core.configuration_service import ConfigurationService
+from core.python_table_session import PythonTableRules
+from core.subject_import import (
+    IDENTITY_COLUMN,
+    MATCH_CATEGORIES,
+    ImportMatch,
+    ImportMatchOptions,
+    SubjectImportError,
+    match_import,
+)
 from core.table_transform import TableTransformEngine
 from core.table_view_service import TableViewError, TableViewService
 from gui_qt.columns_dialog import ColumnsDialog
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
 from gui_qt.delete_rows_dialog import DeleteRowsDialog
 from gui_qt.derived_column_dialog import DerivedColumnDialog
+from gui_qt.filter_condition_row import journal_filter_description
 from gui_qt.filter_dialog import FilterDialog
-from gui_qt.i18n import translate_ui_text
+from gui_qt.import_match_dialogs import ImportChangesDialog, ImportColumnsDialog
+from gui_qt.i18n import get_or_create_language_controller, protect_user_text, translate_ui_text
+from gui_qt.python_column_page import PythonTabConfig, python_change_summary
 from gui_qt.rename_column_dialog import RenameColumnDialog
 from gui_qt.sort_dialog import SortDialog
-from gui_qt.table_model import QtTableModel
+from gui_qt.table_model import QtTableModel, content_column_width
 from gui_qt.table_clipboard import (
     create_copy_menu, install_table_copy_shortcut, prepare_cell_context_selection,
 )
 from gui_qt.task_runner import RevisionedTaskController
-from gui_qt.theme import set_button_role
+from gui_qt.empty_state import EmptyStateOverlay
+from gui_qt.icons import glyph_icon
+from gui_qt.theme import (
+    configure_data_grid,
+    repolish,
+    segmented_control,
+    set_button_role,
+    set_label_tone,
+    set_tool_button,
+    size_window_to_screen,
+    tool_icon,
+)
 from models.derived_formula import DerivedColumnFormula
 from models.folder_match import FolderMatchRequest
 from models.table_view_state import (
@@ -62,6 +88,20 @@ from models.table_view_state import (
 )
 
 
+def _blank_row_like(frame: pd.DataFrame) -> pd.DataFrame:
+    """One empty row for ``frame``: columns that can hold a missing value keep
+    their type, the rest become text-like (object) as before."""
+
+    data = {}
+    for column in frame.columns:
+        dtype = frame[column].dtype
+        if ptypes.is_extension_array_dtype(dtype) or dtype.kind in "fmM":
+            data[column] = pd.Series([None], dtype=dtype)
+        else:
+            data[column] = pd.Series([pd.NA], dtype="object")
+    return pd.DataFrame(data, columns=frame.columns)
+
+
 @dataclass(frozen=True)
 class _PreparedImportPreview:
     """Worker-built draft/view pair; no Qt object crosses the thread boundary."""
@@ -71,11 +111,24 @@ class _PreparedImportPreview:
     draft_positions: tuple[int, ...]
 
 
+def _display_value(value: object) -> str:
+    if value is None:
+        return translate_ui_text("（空）")
+    try:
+        if pd.isna(value):
+            return translate_ui_text("（空）")
+    except (TypeError, ValueError):
+        pass
+    text = str(value)
+    return text if len(text) <= 60 else text[:59] + "…"
+
+
 class QtQcListImportPage(QWidget):
     """Own one non-authoritative import draft and one explicit apply action."""
 
     deriveBusyChanged = Signal(bool)
     PAGE_SIZE = 500
+    PREVIEW_MIN_HEIGHT = 240
 
     def __init__(
         self,
@@ -95,12 +148,16 @@ class QtQcListImportPage(QWidget):
         self._preview_state: TableViewState | None = None
         self._preview_result: TableViewResult | None = None
         self._preview_draft_positions: tuple[int, ...] = ()
-        self._preview_offset = 0
         self._derive_busy = False
         self._task_busy = False
         self._derive_enabled = self.configuration.current_project is not None
         self._draft_revision = 0
-        self._derived_draft_result: tuple[int, str, pd.DataFrame] | None = None
+        self._derived_draft_result: tuple[int, str, pd.DataFrame, str] | None = None
+        # Work journal: the draft's source and the staging steps applied to it,
+        # written into one journal entry when the draft is merged into the list.
+        self._draft_source: tuple[str, str] = ("", "")
+        self._pending_source: tuple[str, str] = ("", "")
+        self._journal_steps: list[str] = []
         self.filter_dialog: FilterDialog | None = None
         self.sort_dialog: SortDialog | None = None
         self.columns_dialog: ColumnsDialog | None = None
@@ -109,6 +166,13 @@ class QtQcListImportPage(QWidget):
         self.delete_columns_dialog: DeleteColumnsDialog | None = None
         self.rename_column_dialog: RenameColumnDialog | None = None
         self._pending_rename: tuple[int, str, str, RenameColumnDialog] | None = None
+        self.write_columns_dialog: ImportColumnsDialog | None = None
+        self.changes_dialog: ImportChangesDialog | None = None
+        # Matching: the last computed match, the draft columns not written,
+        # and the match category the preview is narrowed to (None: all rows).
+        self._match: ImportMatch | None = None
+        self._excluded_columns: set[str] = set()
+        self._match_category: str | None = None
 
         self.task_controller = RevisionedTaskController(self)
         self.task_controller.resultReady.connect(self._handle_result)
@@ -116,10 +180,36 @@ class QtQcListImportPage(QWidget):
         self.task_controller.busyChanged.connect(self._set_busy)
         self.setObjectName("qtQcListImportPage")
         self.setAccessibleName("质控名单导入")
+        self._preview_column_widths: dict[str, int] = {}
+        self._sizing_preview = False
+        self._action_icons_shown = True
         self._build_ui()
         self._render_empty_preview()
+        self.preview_empty_state = EmptyStateOverlay(
+            self.preview_table,
+            glyph="import",
+            title_key="import.empty_title",
+            hint_key="import.empty_hint",
+            language=get_or_create_language_controller(),
+            should_show=lambda: self._draft.empty,
+        )
+        self.preview_table.horizontalHeader().sectionResized.connect(
+            self._remember_preview_width
+        )
         self._set_source_mode("file")
+        self._update_draft_summary()
         self._update_actions()
+        # Match tags and the summary line are formatted in the current
+        # language, so they are rebuilt when it changes.
+        get_or_create_language_controller().languageChanged.connect(self._language_changed)
+
+    @Slot(str)
+    def _language_changed(self, _language: str) -> None:
+        self._action_icons_shown = None
+        self._sync_action_icons()
+        self._update_stats()
+        self._update_draft_summary()
+        self._update_preview_count()
 
     @property
     def draft(self) -> pd.DataFrame:
@@ -138,19 +228,62 @@ class QtQcListImportPage(QWidget):
         return self._derive_busy
 
     @property
+    def journal_steps(self) -> tuple[str, ...]:
+        """Staging steps applied to the current draft, in order."""
+
+        return tuple(self._journal_steps)
+
+    @property
+    def draft_source(self) -> tuple[str, str]:
+        """(short name, full description) of where the current draft came from."""
+
+        return self._draft_source
+
+    def _record_step(self, key: str, **values: object) -> None:
+        try:
+            text = get_or_create_language_controller().tr(key, **values)
+        except (KeyError, RuntimeError):
+            return
+        self._journal_steps.append(text)
+        self._update_draft_summary()
+
+    def _describe_source(self, mode: str) -> tuple[str, str]:
+        if mode == "text":
+            try:
+                label = get_or_create_language_controller().tr("journal.source.text")
+            except RuntimeError:
+                label = "粘贴的文本"
+            return (label, "")
+        path = self.source_path_edit.text().strip()
+        name = Path(path).name or path
+        return (name, path)
+
+    @property
     def preview_columns(self) -> ColumnViewState:
         if self._preview_state is None:
             return ColumnViewState(order=())
         return self._preview_state.columns
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        page_layout = QVBoxLayout(self)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(10)
+        page_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+
+        # Where the draft comes from.
+        self.source_panel = QFrame(self)
+        self.source_panel.setObjectName("qcListImportSourcePanel")
+        self.source_panel.setProperty("surface", "true")
+        layout = QVBoxLayout(self.source_panel)
+        layout.setContentsMargins(16, 12, 16, 14)
         layout.setSpacing(10)
-        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        page_layout.addWidget(self.source_panel)
 
         source_mode_row = QHBoxLayout()
-        source_mode_row.addWidget(QLabel("导入方式", self))
+        source_mode_row.setSpacing(12)
+        self.source_title_label = QLabel("导入来源", self)
+        self.source_title_label.setProperty("role", "cardTitle")
+        source_mode_row.addWidget(self.source_title_label)
         self.source_mode_group = QButtonGroup(self)
         self.source_mode_group.setExclusive(True)
         self.folder_mode_button = QPushButton("文件夹", self)
@@ -166,7 +299,13 @@ class QtQcListImportPage(QWidget):
             button.clicked.connect(
                 lambda _checked=False, selected=mode: self._set_source_mode(selected)
             )
-            source_mode_row.addWidget(button)
+        self.source_mode_track = segmented_control(
+            self,
+            (self.folder_mode_button, self.file_mode_button, self.text_mode_button),
+            object_name="qcListImportSourceMode",
+        )
+        self.source_mode_track.setAccessibleName("导入方式")
+        source_mode_row.addWidget(self.source_mode_track)
         source_mode_row.addStretch(1)
         layout.addLayout(source_mode_row)
 
@@ -217,7 +356,12 @@ class QtQcListImportPage(QWidget):
         for button in (self.folder_default_button, self.folder_match_button):
             button.setCheckable(True)
             self.folder_read_mode_group.addButton(button)
-            folder_mode_row.addWidget(button)
+        folder_mode_row.addWidget(
+            segmented_control(
+                self.folder_options_widget,
+                (self.folder_default_button, self.folder_match_button),
+            )
+        )
         self.folder_default_button.setChecked(True)
         folder_mode_row.addStretch(1)
         folder_options_layout.addLayout(folder_mode_row)
@@ -295,37 +439,105 @@ class QtQcListImportPage(QWidget):
         self.single_column_name.setAccessibleName("单列字段名")
         self.single_column_name.setPlaceholderText("例如 easyqcid 或 scanner_model")
         self.single_column_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.single_column_name.setMaximumWidth(300)
         single_column_row.addWidget(self.single_column_name, 1)
         single_column_hint = QLabel("仅在导入单列数据时使用", self)
         single_column_hint.setObjectName("singleColumnHint")
-        single_column_row.addWidget(single_column_hint)
+        single_column_hint.setProperty("role", "meta")
+        single_column_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        single_column_row.addWidget(single_column_hint, 1)
         self.read_preview_button = QPushButton("读取并预览", self)
         self.read_preview_button.setObjectName("primaryAction")
         set_button_role(self.read_preview_button, "primary")
+        self.read_preview_button.setIcon(glyph_icon("import", "#FFFFFF", size=16))
         self.read_preview_button.clicked.connect(self.read_preview)
         single_column_row.addWidget(self.read_preview_button)
         layout.addLayout(single_column_row)
 
-        separator = QFrame(self)
-        separator.setFrameShape(QFrame.HLine)
-        layout.addWidget(separator)
+        # The page holds settings only: source, a short account of the draft,
+        # write settings and the commit dock. Looking at and tidying the rows
+        # happens in the draft window, which can be maximized.
+        self.draft_card = QFrame(self)
+        self.draft_card.setObjectName("qcListImportDraftCard")
+        self.draft_card.setProperty("surface", "true")
+        draft_layout = QVBoxLayout(self.draft_card)
+        draft_layout.setContentsMargins(16, 12, 16, 14)
+        draft_layout.setSpacing(6)
+        draft_header = QHBoxLayout()
+        draft_header.setSpacing(12)
+        self.draft_title_label = QLabel("导入草稿", self.draft_card)
+        self.draft_title_label.setProperty("role", "cardTitle")
+        draft_header.addWidget(self.draft_title_label)
+        self.draft_summary_label = QLabel("", self.draft_card)
+        self.draft_summary_label.setObjectName("qcListImportDraftSummary")
+        self.draft_summary_label.setProperty("role", "secondary")
+        self.draft_summary_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.draft_summary_label.setMinimumWidth(1)
+        protect_user_text(self.draft_summary_label, "text")
+        draft_header.addWidget(self.draft_summary_label, 1)
+        self.open_window_button = QPushButton("预览与整理…", self.draft_card)
+        self.open_window_button.setObjectName("qcListImportOpenWindow")
+        self.open_window_button.setToolTip(
+            "在独立窗口中查看全部行，并筛选、排序、新增列或删除行；只改导入草稿"
+        )
+        set_button_role(self.open_window_button, "secondary")
+        self.open_window_button.setIcon(tool_icon("table"))
+        self.open_window_button.clicked.connect(
+            lambda _checked=False: self.open_preview_window()
+        )
+        draft_header.addWidget(self.open_window_button)
+        draft_layout.addLayout(draft_header)
+        self.draft_steps_label = QLabel("", self.draft_card)
+        self.draft_steps_label.setObjectName("qcListImportDraftSteps")
+        self.draft_steps_label.setProperty("role", "meta")
+        self.draft_steps_label.setWordWrap(True)
+        draft_layout.addWidget(self.draft_steps_label)
+        page_layout.addWidget(self.draft_card)
+
+        self.preview_window = QDialog(self)
+        self.preview_window.setObjectName("qcListImportDraftWindow")
+        self.preview_window.setModal(False)
+        self.preview_window.setWindowTitle("导入草稿")
+        self.preview_window.setAccessibleName("导入草稿：查看与整理")
+        self.preview_window.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.preview_window.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.preview_window.installEventFilter(self)
+        layout = QVBoxLayout(self.preview_window)
+        layout.setContentsMargins(16, 14, 16, 12)
+        layout.setSpacing(10)
 
         preview_header = QHBoxLayout()
-        preview_header.addWidget(QLabel("导入预览", self))
+        preview_header.setContentsMargins(2, 0, 0, 0)
+        preview_header.setSpacing(10)
+        self.preview_title_label = QLabel("导入预览", self)
+        self.preview_title_label.setProperty("role", "cardTitle")
+        preview_header.addWidget(self.preview_title_label)
+        self.preview_count_label = QLabel("", self)
+        self.preview_count_label.setObjectName("qcListImportPreviewCount")
+        self.preview_count_label.setProperty("role", "meta")
+        preview_header.addWidget(self.preview_count_label)
         preview_header.addStretch(1)
         self.preview_search = QLineEdit(self)
         self.preview_search.setObjectName("qcListPreviewSearch")
         self.preview_search.setAccessibleName("搜索导入预览")
         self.preview_search.setPlaceholderText("搜索预览")
         self.preview_search.setClearButtonEnabled(True)
-        self.preview_search.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.preview_search.setMinimumWidth(0)
+        # A fixed, modest width: with an "ignored" width the stretch beside it
+        # used to squeeze the search box to nothing.
+        self.preview_search.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.preview_search.setMinimumWidth(120)
+        self.preview_search.setMaximumWidth(240)
+        self.preview_search.addAction(
+            tool_icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
         self.preview_search.returnPressed.connect(self.run_preview_search)
         preview_header.addWidget(self.preview_search)
         layout.addLayout(preview_header)
 
         preview_actions = QHBoxLayout()
         preview_actions.setContentsMargins(0, 0, 0, 0)
+        preview_actions.setSpacing(2)
+        self.preview_actions_layout = preview_actions
         self.filter_button = QPushButton("筛选", self)
         self.sort_button = QPushButton("排序", self)
         self.columns_button = QPushButton("列显示", self)
@@ -354,18 +566,38 @@ class QtQcListImportPage(QWidget):
         self.derive_button.clicked.connect(self.open_derived_column_dialog)
         self.delete_rows_button.clicked.connect(self.open_delete_rows_dialog)
         self.delete_column_button.clicked.connect(self.open_delete_columns_dialog)
-        for button in (
-            self.filter_button,
-            self.sort_button,
-            self.columns_button,
-            self.derive_button,
-            self.rename_column_button,
-            self.delete_rows_button,
-            self.delete_column_button,
-            self.add_row_button,
-        ):
-            button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            preview_actions.addWidget(button, 1)
+        # Three groups — view, columns, rows — left-aligned at their natural
+        # width; they shrink together only when the page gets narrow.
+        self._preview_action_glyphs = {
+            self.filter_button: "funnel",
+            self.sort_button: "sort",
+            self.columns_button: "columns",
+            self.derive_button: "column-plus",
+            self.rename_column_button: "pencil",
+            self.delete_column_button: "trash",
+            self.delete_rows_button: "trash",
+            self.add_row_button: "row-plus",
+        }
+        groups = (
+            (self.filter_button, self.sort_button, self.columns_button),
+            (self.derive_button, self.rename_column_button, self.delete_column_button),
+            (self.delete_rows_button, self.add_row_button),
+        )
+        for group_index, group in enumerate(groups):
+            if group_index:
+                divider = QFrame(self)
+                divider.setProperty("role", "toolDivider")
+                preview_actions.addSpacing(6)
+                preview_actions.addWidget(divider, 0, Qt.AlignVCenter)
+                preview_actions.addSpacing(6)
+            for button in group:
+                set_tool_button(button, self._preview_action_glyphs[button])
+                # Natural width when there is room; an explicit 1 px minimum
+                # lets the row shrink in a narrow window instead of clipping.
+                button.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+                button.setMinimumWidth(1)
+                preview_actions.addWidget(button)
+        preview_actions.addStretch(1)
         layout.addLayout(preview_actions)
 
         self.preview_table = QTableView(self)
@@ -378,39 +610,91 @@ class QtQcListImportPage(QWidget):
         self.active_preview_context_menu: QMenu | None = None
         self.preview_table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.preview_table.setAlternatingRowColors(True)
-        self.preview_table.setWordWrap(False)
+        configure_data_grid(self.preview_table)
         self.preview_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.preview_table.horizontalHeader().setStretchLastSection(True)
         self.preview_table.customContextMenuRequested.connect(
             self._show_preview_context_menu
         )
+        self.preview_table.setMinimumHeight(self.PREVIEW_MIN_HEIGHT)
         layout.addWidget(self.preview_table, 1)
+        self.preview_window_hint = QLabel(
+            "这里的整理只改导入草稿；写入在「质控名单导入」页面完成。",
+            self.preview_window,
+        )
+        self.preview_window_hint.setObjectName("qcListImportDraftWindowHint")
+        self.preview_window_hint.setProperty("role", "meta")
+        layout.addWidget(self.preview_window_hint)
+        layout = page_layout
 
-        preview_footer = QHBoxLayout()
-        self.preview_range_label = QLabel("0–0 / 0", self)
-        preview_footer.addWidget(self.preview_range_label)
-        preview_footer.addStretch(1)
-        self.previous_button = QPushButton("上一页", self)
-        self.next_button = QPushButton("下一页", self)
-        self.previous_button.clicked.connect(self.previous_page)
-        self.next_button.clicked.connect(self.next_page)
-        preview_footer.addWidget(self.previous_button)
-        preview_footer.addWidget(self.next_button)
-        layout.addLayout(preview_footer)
-
+        # Writing: the settings card (always shown) above a commit dock.
+        # The dock stays light while there is nothing to write and turns navy
+        # once a draft waits, so the one irreversible step is easy to find.
         apply_panel = QFrame(self)
         apply_panel.setObjectName("qcListImportApplyPanel")
-        apply_panel.setProperty("surface", "subtle")
-        apply_layout = QVBoxLayout(apply_panel)
-        apply_layout.setContentsMargins(8, 8, 8, 8)
-        apply_header_row = QHBoxLayout()
-        apply_header_row.addWidget(QLabel("写入：质控总名单", apply_panel))
-        apply_header_row.addStretch(1)
-        self.stats_label = QLabel("尚未读取导入数据", apply_panel)
+        self.apply_panel = apply_panel
+        apply_panel_layout = QVBoxLayout(apply_panel)
+        apply_panel_layout.setContentsMargins(0, 0, 0, 0)
+        apply_panel_layout.setSpacing(8)
+
+        self.write_details = QFrame(apply_panel)
+        self.write_details.setObjectName("qcListImportWriteDetails")
+        self.write_details.setProperty("surface", "true")
+        details_layout = QVBoxLayout(self.write_details)
+        details_layout.setContentsMargins(16, 12, 16, 12)
+        details_layout.setSpacing(10)
+        page_layout.addWidget(self.write_details)
+
+        self.dock = QFrame(apply_panel)
+        self.dock.setObjectName("qcListImportDock")
+        self.dock.setProperty("state", "idle")
+        apply_panel_layout.addWidget(self.dock)
+        apply_header_row = QHBoxLayout(self.dock)
+        apply_header_row.setContentsMargins(16, 8, 10, 8)
+        apply_header_row.setSpacing(8)
+        # Left: what will be written (title over one summary line), so the
+        # summary keeps the full width; right: the three decisions.
+        dock_text = QVBoxLayout()
+        dock_text.setContentsMargins(0, 0, 0, 0)
+        dock_text.setSpacing(1)
+        apply_header_row.addLayout(dock_text, 1)
+        self.dock_title_label = QLabel("写入：质控总名单", self.dock)
+        self.dock_title_label.setObjectName("qcListImportDockTitle")
+        dock_text.addWidget(self.dock_title_label)
+        dock_summary = QHBoxLayout()
+        dock_summary.setContentsMargins(0, 0, 0, 0)
+        dock_summary.setSpacing(0)
+        dock_text.addLayout(dock_summary)
+        self.stats_label = QLabel("尚未读取导入数据", self.dock)
         self.stats_label.setObjectName("qcListImportStats")
-        self.stats_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        apply_header_row.addWidget(self.stats_label)
-        apply_layout.addLayout(apply_header_row)
+        self.stats_label.setProperty("role", "secondary")
+        self.stats_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.stats_label.setMinimumWidth(1)
+        dock_summary.addWidget(self.stats_label)
+        self.match_summary_label = QLabel("", self.dock)
+        self.match_summary_label.setObjectName("qcListImportMatchSummary")
+        self.match_summary_label.setProperty("role", "secondary")
+        self.match_summary_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.match_summary_label.setMinimumWidth(1)
+        dock_summary.addSpacing(14)
+        dock_summary.addWidget(self.match_summary_label)
+        dock_summary.addStretch(1)
+        self.clear_button = QPushButton("清空导入数据", self.dock)
+        set_button_role(self.clear_button, "secondary")
+        self.apply_button = QPushButton("写入质控总名单", self.dock)
+        self.apply_button.setObjectName("primaryAction")
+        self.apply_button.setToolTip(
+            "写入前会校验 easyqcid、重复行和字段冲突；失败不会修改原名单。"
+        )
+        set_button_role(self.apply_button, "primary")
+        self.clear_button.clicked.connect(self.clear_draft)
+        self.apply_button.clicked.connect(self.apply_draft)
+        apply_header_row.addWidget(self.clear_button)
+        apply_header_row.addWidget(self.apply_button)
+        apply_layout = details_layout
+        self.write_details_title = QLabel("写入设置", self.write_details)
+        self.write_details_title.setProperty("role", "cardTitle")
+        apply_layout.addWidget(self.write_details_title)
 
         apply_mode_row = QHBoxLayout()
         self.write_mode_label = QLabel("写入方式", apply_panel)
@@ -428,36 +712,95 @@ class QtQcListImportPage(QWidget):
         self.conflict_policy_combo.setAccessibleName("质控名单冲突处理")
         apply_mode_row.addWidget(self.conflict_policy_label)
         apply_mode_row.addWidget(self.conflict_policy_combo)
+        self.unmatched_label = QLabel("没匹配上的行", apply_panel)
+        self.unmatched_combo = QComboBox(apply_panel)
+        self.unmatched_label.setBuddy(self.unmatched_combo)
+        self.unmatched_combo.setAccessibleName("没匹配上的行")
+        self.unmatched_combo.addItem("作为新条目加入", "add")
+        self.unmatched_combo.addItem("忽略", "ignore")
         apply_mode_row.addStretch(1)
         apply_layout.addLayout(apply_mode_row)
+        # Only shown when merging columns; a row of its own keeps the panel
+        # narrow enough for small windows.
+        unmatched_row = QHBoxLayout()
+        unmatched_row.addWidget(self.unmatched_label)
+        unmatched_row.addWidget(self.unmatched_combo)
+        unmatched_row.addStretch(1)
+        apply_layout.addLayout(unmatched_row)
+
+        match_row = QHBoxLayout()
+        self.key_column_label = QLabel("匹配列", apply_panel)
+        self.key_column_combo = QComboBox(apply_panel)
+        self.key_column_combo.setObjectName("qcListImportKeyColumn")
+        self.key_column_combo.setAccessibleName("对应 easyqcid 的匹配列")
+        self.key_column_combo.setToolTip(
+            "导入表中的哪一列对应质控总名单的 easyqcid；写入时这一列的值作为 easyqcid。"
+        )
+        self.key_column_combo.setPlaceholderText("选择对应 easyqcid 的列")
+        self.key_column_combo.setMinimumContentsLength(10)
+        self.key_column_label.setBuddy(self.key_column_combo)
+        protect_user_text(self.key_column_combo, "items")
+        self.trim_checkbox = QCheckBox("忽略首尾空格", apply_panel)
+        self.trim_checkbox.setChecked(True)
+        self.case_checkbox = QCheckBox("忽略大小写", apply_panel)
+        self.case_checkbox.setChecked(True)
+        self.case_checkbox.setToolTip(
+            "大小写不同的编号也算同一条；匹配上的行沿用质控总名单里原来的写法。"
+        )
+        self.write_columns_button = QPushButton("", apply_panel)
+        self.write_columns_button.setObjectName("qcListImportWriteColumns")
+        self.write_columns_button.setToolTip("选择要写入质控总名单的列")
+        match_row.addWidget(self.key_column_label)
+        match_row.addWidget(self.key_column_combo)
+        match_row.addWidget(self.trim_checkbox)
+        match_row.addWidget(self.case_checkbox)
+        match_row.addStretch(1)
+        match_row.addWidget(self.write_columns_button)
+        apply_layout.addLayout(match_row)
+
+        tags_row = QHBoxLayout()
+        tags_row.setSpacing(6)
+        self.match_buttons: dict[str, QPushButton] = {}
+        for category in MATCH_CATEGORIES:
+            button = QPushButton("", apply_panel)
+            button.setObjectName(f"qcListImportMatch_{category}")
+            button.setProperty("matchTag", "true")
+            button.setCheckable(True)
+            button.setToolTip("只在预览中显示这些行；再点一次显示全部")
+            button.clicked.connect(
+                lambda _checked=False, current=category: self.show_match_rows(current)
+            )
+            self.match_buttons[category] = button
+            tags_row.addWidget(button)
+        self.only_in_list_label = QLabel("", apply_panel)
+        self.only_in_list_label.setObjectName("qcListImportOnlyInList")
+        self.only_in_list_label.setProperty("role", "pill")
+        tags_row.addWidget(self.only_in_list_label, 0, Qt.AlignVCenter)
+        tags_row.addStretch(1)
+        self.changes_button = QPushButton("查看会改动的值…", apply_panel)
+        self.changes_button.setObjectName("qcListImportChanges")
+        set_button_role(self.changes_button, "quiet")
+        self.changes_button.clicked.connect(lambda _checked=False: self.open_changes_dialog())
+        tags_row.addWidget(self.changes_button)
+        apply_layout.addLayout(tags_row)
+        self.key_column_combo.currentIndexChanged.connect(self._match_options_changed)
+        self.trim_checkbox.toggled.connect(self._match_options_changed)
+        self.case_checkbox.toggled.connect(self._match_options_changed)
+        self.unmatched_combo.currentIndexChanged.connect(self._update_stats)
+        self.write_columns_button.clicked.connect(
+            lambda _checked=False: self.open_write_columns_dialog()
+        )
         self.write_mode_combo.currentIndexChanged.connect(
             self._sync_import_policy_controls
         )
         self.conflict_policy_combo.currentIndexChanged.connect(self._update_stats)
-        apply_action_row = QHBoxLayout()
-        apply_action_row.addStretch(1)
-        self.clear_button = QPushButton("清空导入数据", apply_panel)
-        self.apply_button = QPushButton("写入质控总名单", apply_panel)
-        self.apply_button.setObjectName("primaryAction")
-        set_button_role(self.apply_button, "primary")
-        self.clear_button.clicked.connect(self.clear_draft)
-        self.apply_button.clicked.connect(self.apply_draft)
-        apply_action_row.addWidget(self.clear_button)
-        apply_action_row.addWidget(self.apply_button)
-        apply_layout.addLayout(apply_action_row)
+        # The commit dock sits at the bottom of the page.
+        layout.addStretch(1)
         layout.addWidget(apply_panel)
 
-        hint = QLabel(
-            "写入前会校验 easyqcid、重复行和字段冲突；失败不会修改原名单。",
-            self,
-        )
-        hint.setObjectName("qcListImportHint")
-        hint.setProperty("role", "secondary")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
         self.status_label = QLabel("", self)
         self.status_label.setObjectName("qcListImportStatus")
-        self.status_label.setProperty("role", "secondary")
+        self.status_label.setProperty("role", "meta")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
         self.context_error_label = QLabel("", self)
@@ -519,8 +862,10 @@ class QtQcListImportPage(QWidget):
             self.source_path_edit.setText(selected)
 
     def read_preview(self) -> bool:
+        self._preview_column_widths = {}
         mode = self._source_mode
         column_name = self.single_column_name.text()
+        self._pending_source = self._describe_source(mode)
         if mode == "folder":
             path = self.source_path_edit.text()
             if self.folder_match_button.isChecked():
@@ -588,12 +933,25 @@ class QtQcListImportPage(QWidget):
             return False
         draft = self._draft.copy(deep=True)
         mode, conflict_policy = self.current_import_policy()
+        options = self.match_options()
+        if options is None:
+            self._set_error("请先选择匹配列：导入表中哪一列对应 easyqcid")
+            return False
+        source, source_detail = self._draft_source
+        steps = tuple(self._journal_steps)
+        changes = None
+        if self._updates_existing_values():
+            try:
+                changes = self.configuration.preview_subject_import_changes(
+                    draft, mode=mode, conflict_policy=conflict_policy, options=options
+                )
+            except Exception as exc:  # validation errors are shown, nothing is written
+                self._set_error(str(exc))
+                return False
         response = QMessageBox.question(
             self,
             translate_ui_text("确认写入质控总名单"),
-            translate_ui_text(
-                self._import_confirmation_text(mode, conflict_policy)
-            ),
+            self._import_confirmation_text(mode, conflict_policy, changes=changes),
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -606,6 +964,10 @@ class QtQcListImportPage(QWidget):
                 mode=mode,
                 conflict_policy=conflict_policy,
                 notify=False,
+                journal_source=source,
+                journal_source_detail=source_detail,
+                journal_steps=steps,
+                options=options,
             )
             return self.configuration.subjects()
 
@@ -652,9 +1014,51 @@ class QtQcListImportPage(QWidget):
         has_policy = mode != "replace"
         self.conflict_policy_label.setVisible(has_policy)
         self.conflict_policy_combo.setVisible(has_policy)
+        merge = mode == "merge_columns"
+        self.unmatched_label.setVisible(merge)
+        self.unmatched_combo.setVisible(merge)
         self._update_stats()
 
     def _import_confirmation_text(
+        self,
+        mode: str,
+        conflict_policy: str | None,
+        *,
+        changes=None,
+    ) -> str:
+        text = translate_ui_text(self._base_confirmation_text(mode, conflict_policy))
+        if changes is None:
+            return text
+        if not changes.total:
+            note = translate_ui_text("不会改动质控总名单中已有的值。")
+        else:
+            columns = translate_ui_text("、").join(
+                translate_ui_text("{column} {count} 处").format(
+                    column=change.column, count=f"{change.count:,}"
+                )
+                for change in changes.columns[:8]
+            )
+            if len(changes.columns) > 8:
+                columns += translate_ui_text("等 {count} 列").format(count=len(changes.columns))
+            example = changes.columns[0].examples[0]
+            note = "\n".join(
+                (
+                    translate_ui_text("将改动已有值 {count} 处：{columns}").format(
+                        count=f"{changes.total:,}", columns=columns
+                    ),
+                    translate_ui_text("例如 {identity} 的 {column}：{old} → {new}").format(
+                        identity=example[0],
+                        column=changes.columns[0].column,
+                        old=_display_value(example[1]),
+                        new=_display_value(example[2]),
+                    ),
+                    translate_ui_text("可以先用“查看会改动的值…”查看全部。"),
+                )
+            )
+        head, separator, tail = text.rpartition("\n")
+        return f"{head}\n{note}{separator}{tail}" if separator else f"{note}\n{text}"
+
+    def _base_confirmation_text(
         self,
         mode: str,
         conflict_policy: str | None,
@@ -724,6 +1128,7 @@ class QtQcListImportPage(QWidget):
                 if not isinstance(result, _PreparedImportPreview):
                     raise TypeError("名单预览任务返回了无效结果")
                 _origin, old, new, dialog = pending
+                self._record_step("journal.step.rename", old=old, new=new)
                 preferred = (
                     self._preview_state.rename_column(old, new)
                     if self._preview_state is not None else None
@@ -738,7 +1143,12 @@ class QtQcListImportPage(QWidget):
                 if operation == "read":
                     if result.draft is None:
                         raise TypeError("名单读取任务缺少导入草稿")
+                    self._excluded_columns = set()
                     self._install_prepared_draft(result)
+                    self._draft_source = self._pending_source
+                    self._journal_steps = []
+                    self._update_draft_summary()
+                    self.open_preview_window()
                 else:
                     self._install_preview_service(
                         result.service,
@@ -814,6 +1224,13 @@ class QtQcListImportPage(QWidget):
             self.rename_column_button,
             self.write_mode_combo,
             self.conflict_policy_combo,
+            self.unmatched_combo,
+            self.key_column_combo,
+            self.trim_checkbox,
+            self.case_checkbox,
+            self.write_columns_button,
+            self.changes_button,
+            *self.match_buttons.values(),
             self.clear_button,
         ):
             widget.setEnabled(enabled)
@@ -871,6 +1288,10 @@ class QtQcListImportPage(QWidget):
         self._draft = prepared.draft
         self._draft_revision += 1
         self._derived_draft_result = None
+        self._match_category = None
+        for button in self.match_buttons.values():
+            button.setChecked(False)
+        self._refresh_key_columns()
         self.preview_search.clear()
         self._install_preview_service(
             prepared.service,
@@ -879,14 +1300,25 @@ class QtQcListImportPage(QWidget):
             preferred_state=preferred_state,
         )
         self._update_stats()
+        self._update_draft_summary()
         self._update_actions()
 
     def clear_draft(self) -> None:
         self._draft = pd.DataFrame()
+        self._preview_column_widths = {}
+        self._excluded_columns = set()
+        self._match_category = None
+        for button in self.match_buttons.values():
+            button.setChecked(False)
+        self.key_column_combo.clear()
+        self._draft_source = ("", "")
+        self._journal_steps = []
         self._draft_revision += 1
         self._derived_draft_result = None
         self.preview_search.clear()
         self._render_empty_preview()
+        self.preview_window.hide()
+        self._update_draft_summary()
         self.status_label.setText("已清空导入草稿；质控总名单未改变")
         self._set_error("")
         self._update_stats()
@@ -895,6 +1327,9 @@ class QtQcListImportPage(QWidget):
     def run_preview_search(self) -> bool:
         if self._draft.empty:
             return False
+        self._match_category = None
+        for button in self.match_buttons.values():
+            button.setChecked(False)
         query = self.preview_search.text().strip().casefold()
         draft = self._draft
 
@@ -955,7 +1390,6 @@ class QtQcListImportPage(QWidget):
         self._preview_state = state
         self._preview_result = result
         self._preview_draft_positions = tuple(draft_positions)
-        self._preview_offset = 0
         self._render_preview()
 
     def apply_preview_filter(self, expression: FilterExpression) -> bool:
@@ -971,7 +1405,6 @@ class QtQcListImportPage(QWidget):
             return False
         self._preview_state = candidate
         self._preview_result = result
-        self._preview_offset = 0
         self._render_preview()
         self._set_error("")
         return True
@@ -989,7 +1422,6 @@ class QtQcListImportPage(QWidget):
             return False
         self._preview_state = candidate
         self._preview_result = result
-        self._preview_offset = 0
         self._render_preview()
         self._set_error("")
         return True
@@ -1009,7 +1441,6 @@ class QtQcListImportPage(QWidget):
             return False
         self._preview_state = candidate
         self._preview_result = result
-        self._preview_offset = 0
         self._render_preview()
         self._set_error("")
         return True
@@ -1022,7 +1453,7 @@ class QtQcListImportPage(QWidget):
         dialog = FilterDialog(
             self._preview_service.profiles,
             self._preview_state.effective_filter,
-            self,
+            self._dialog_parent(),
         )
         self.filter_dialog = dialog
 
@@ -1044,7 +1475,7 @@ class QtQcListImportPage(QWidget):
         dialog = SortDialog(
             tuple(self._preview_state.columns.order),
             self._preview_state.sort_rules,
-            self,
+            self._dialog_parent(),
         )
         self.sort_dialog = dialog
 
@@ -1069,7 +1500,7 @@ class QtQcListImportPage(QWidget):
         if self.columns_dialog is not None:
             self.columns_dialog.reject()
         default = self._preview_service.default_state(page_size=self.PAGE_SIZE).columns
-        dialog = ColumnsDialog(self._preview_state.columns, default, self)
+        dialog = ColumnsDialog(self._preview_state.columns, default, self._dialog_parent())
         self.columns_dialog = dialog
 
         def apply(columns: ColumnViewState) -> None:
@@ -1109,7 +1540,14 @@ class QtQcListImportPage(QWidget):
         try:
             draft_source = self._draft.copy(deep=True)
             draft_revision = self._draft_revision
-            preview_source = draft_source.head(20).copy(deep=True)
+            preview_source = draft_source
+            python = PythonTabConfig(
+                target="draft",
+                source=lambda: (draft_source, PythonTableRules.draft(), draft_revision),
+                apply=lambda result, code, token: (token, result.frame, code, result.changes),
+                on_applied=self._python_draft_applied,
+                constants=self.configuration.constants,
+            )
             dialog = DerivedColumnDialog(
                 preview_source,
                 lambda request, overwrite: self._derive_import_draft_column(
@@ -1117,7 +1555,8 @@ class QtQcListImportPage(QWidget):
                     source=draft_source,
                     draft_revision=draft_revision,
                 ),
-                self,
+                self._dialog_parent(),
+                python=python,
             )
         except Exception as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
@@ -1147,7 +1586,12 @@ class QtQcListImportPage(QWidget):
             source,
             request,
         )
-        self._derived_draft_result = (draft_revision, request.name, result)
+        self._derived_draft_result = (
+            draft_revision,
+            request.name,
+            result,
+            request.expression,
+        )
         return request.name
 
     @Slot(bool)
@@ -1163,7 +1607,7 @@ class QtQcListImportPage(QWidget):
         if prepared is None:
             self._set_error("新增列任务没有返回导入草稿")
             return
-        revision, prepared_name, result = prepared
+        revision, prepared_name, result, expression = prepared
         if revision != self._draft_revision or prepared_name != name:
             self._set_error("导入草稿已变化，请重新生成新增列")
             return
@@ -1172,7 +1616,26 @@ class QtQcListImportPage(QWidget):
         except Exception as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return
+        self._record_step("journal.step.derive", name=name, expression=expression)
         self.status_label.setText(f"已生成导入草稿列：{name}；尚未写入")
+        self._set_error("")
+
+    def _python_draft_applied(self, payload: object) -> None:
+        """Install a Python result as the new draft and remember the step."""
+
+        revision, frame, code, changes = payload  # type: ignore[misc]
+        language = get_or_create_language_controller()
+        if revision != self._draft_revision:
+            raise ValueError("导入草稿已变化，请重新运行 Python 代码")
+        self._replace_draft(frame, reset_state=True)
+        summary = python_change_summary(language, changes)
+        recorded = str(code).strip()
+        if len(recorded) > 4_000:
+            recorded = recorded[:3_998].rstrip() + " …"
+        self._record_step("journal.step.python", summary=summary, code=recorded)
+        self.status_label.setText(
+            language.tr("python.applied.draft", summary=summary)
+        )
         self._set_error("")
 
     def _derived_column_dialog_finished(
@@ -1223,10 +1686,7 @@ class QtQcListImportPage(QWidget):
             if position < 0 or position >= len(self._draft):
                 raise IndexError("blank-row insertion position is outside the draft")
             insertion = position + 1
-        blank = pd.DataFrame(
-            [{column: pd.NA for column in self._draft.columns}],
-            columns=self._draft.columns,
-        )
+        blank = _blank_row_like(self._draft)
         result = pd.concat(
             (
                 self._draft.iloc[:insertion],
@@ -1236,6 +1696,7 @@ class QtQcListImportPage(QWidget):
             ignore_index=True,
         )
         self._replace_draft(result, reset_state=True)
+        self._record_step("journal.step.insert_row")
         if insertion < self.preview_model.rowCount():
             self.preview_table.setCurrentIndex(self.preview_model.index(insertion, 0))
         self.status_label.setText("已增加 1 行导入草稿；尚未写入")
@@ -1274,6 +1735,7 @@ class QtQcListImportPage(QWidget):
         except (ArithmeticError, IndexError, RuntimeError, TypeError, ValueError) as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return False
+        self._record_filter_deletion(expression, len(positions))
         self.status_label.setText(
             f"已删除 {len(positions):,} 行导入草稿；尚未写入"
         )
@@ -1302,6 +1764,7 @@ class QtQcListImportPage(QWidget):
         except (ArithmeticError, TypeError, ValueError) as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return False
+        self._record_step("journal.step.delete_columns", names=", ".join(columns))
         names = "、".join(columns)
         self.status_label.setText(
             translate_ui_text(
@@ -1310,6 +1773,14 @@ class QtQcListImportPage(QWidget):
         )
         self._set_error("")
         return True
+
+    def _record_filter_deletion(self, expression: FilterExpression, count: int) -> None:
+        condition = journal_filter_description(expression)
+        self._record_step(
+            "journal.step.delete_rows",
+            count=f"{count:,}",
+            condition=condition,
+        )
 
     def open_delete_rows_dialog(self) -> DeleteRowsDialog | None:
         if self._draft.empty or not self._draft.columns.size:
@@ -1327,7 +1798,7 @@ class QtQcListImportPage(QWidget):
         dialog = DeleteRowsDialog(
             TableViewService(self._draft).profiles,
             initial,
-            self,
+            self._dialog_parent(),
         )
         self.delete_rows_dialog = dialog
         dialog.deleteRequested.connect(
@@ -1389,7 +1860,7 @@ class QtQcListImportPage(QWidget):
         if self.rename_column_dialog is not None:
             self.rename_column_dialog.raise_()
             return self.rename_column_dialog
-        dialog = RenameColumnDialog(tuple(map(str, self._draft.columns)), self)
+        dialog = RenameColumnDialog(tuple(map(str, self._draft.columns)), self._dialog_parent())
         self.rename_column_dialog = dialog
         origin = self._draft_revision
         dialog.renameRequested.connect(
@@ -1434,7 +1905,7 @@ class QtQcListImportPage(QWidget):
             self.delete_columns_dialog.raise_()
             self.delete_columns_dialog.activateWindow()
             return self.delete_columns_dialog
-        dialog = DeleteColumnsDialog(columns, self)
+        dialog = DeleteColumnsDialog(columns, self._dialog_parent())
         self.delete_columns_dialog = dialog
         dialog.deleteRequested.connect(
             lambda selected, current=dialog: self._delete_columns_from_dialog(
@@ -1530,10 +2001,7 @@ class QtQcListImportPage(QWidget):
         self._preview_state = None
         self._preview_result = None
         self._preview_draft_positions = ()
-        self._preview_offset = 0
-        self.preview_range_label.setText("0–0 / 0")
-        self.previous_button.setEnabled(False)
-        self.next_button.setEnabled(False)
+        self._update_preview_count()
         self._update_preview_buttons()
 
     def _render_preview(self) -> None:
@@ -1544,32 +2012,156 @@ class QtQcListImportPage(QWidget):
         ):
             self._render_empty_preview()
             return
-        window = self._preview_service.get_window(
-            self._preview_result,
-            self._preview_offset,
-            self.PAGE_SIZE,
-            columns=self._preview_state.columns.visible_columns,
-        )
-        self.preview_model.set_window(window)
-        self.preview_model.set_sort_rules(self._preview_state.sort_rules)
-        total = self._preview_result.matched_total
-        start = window.offset + 1 if total else 0
-        end = window.offset + len(window.dataframe)
-        self.preview_range_label.setText(f"{start:,}–{end:,} / {total:,}")
-        self.previous_button.setEnabled(window.offset > 0)
-        self.next_button.setEnabled(end < total)
+        # Every row of the (filtered, sorted) draft; rows are read while scrolling.
+        self._sizing_preview = True
+        try:
+            self.preview_model.set_result(
+                self._preview_service,
+                self._preview_result,
+                self._preview_state.columns.visible_columns,
+            )
+            self.preview_model.set_sort_rules(self._preview_state.sort_rules)
+            self._fit_preview_columns()
+        finally:
+            self._sizing_preview = False
+        self.preview_table.verticalScrollBar().setValue(0)
+        self._update_preview_count()
         self._update_preview_buttons()
 
-    def previous_page(self) -> None:
-        self._preview_offset = max(0, self._preview_offset - self.PAGE_SIZE)
-        self._render_preview()
+    def _sync_action_icons(self) -> None:
+        """Drop the toolbar glyphs when the labels alone barely fit."""
 
-    def next_page(self) -> None:
-        if self._preview_result is None:
+        layout = getattr(self, "preview_actions_layout", None)
+        if layout is None:
             return
-        if self._preview_offset + self.PAGE_SIZE < self._preview_result.matched_total:
-            self._preview_offset += self.PAGE_SIZE
-            self._render_preview()
+        buttons = tuple(self._preview_action_glyphs)
+        icon_room = sum(16 + 6 for _button in buttons)
+        text_room = sum(
+            button.fontMetrics().horizontalAdvance(translate_ui_text(button.text())) + 22
+            for button in buttons
+        )
+        dividers = 2 * (12 + 1) + layout.spacing() * (len(buttons) + 3)
+        show = text_room + icon_room + dividers <= self.preview_window.width() - 32
+        if show == self._action_icons_shown:
+            return
+        self._action_icons_shown = show
+        for button, glyph in self._preview_action_glyphs.items():
+            button.setIcon(tool_icon(glyph) if show else QIcon())
+
+    def _fit_preview_columns(self) -> None:
+        """Size new columns to their content; keep widths the person dragged."""
+
+        header = self.preview_table.horizontalHeader()
+        for section, column in enumerate(self.preview_model.column_names()):
+            width = self._preview_column_widths.get(str(column))
+            if width is None:
+                width = content_column_width(self.preview_table, section)
+                self._preview_column_widths[str(column)] = width
+            if header.sectionSize(section) != width:
+                self.preview_table.setColumnWidth(section, width)
+
+    @Slot(int, int, int)
+    def _remember_preview_width(self, section: int, _old: int, new: int) -> None:
+        if self._sizing_preview:
+            return
+        columns = self.preview_model.column_names()
+        if 0 <= section < len(columns):
+            self._preview_column_widths[str(columns[section])] = int(new)
+
+    def _sync_dock_state(self) -> None:
+        state = "idle" if self._draft.empty else "ready"
+        if self.dock.property("state") != state:
+            self.dock.setProperty("state", state)
+            repolish(self.dock)
+
+    def _update_preview_count(self) -> None:
+        tr = get_or_create_language_controller().tr
+        total = len(self._draft)
+        shown = self._preview_result.matched_total if self._preview_result is not None else 0
+        if not total:
+            text = ""
+        elif shown == total:
+            text = tr("import.preview_count_all", total=f"{total:,}")
+        else:
+            text = tr("import.preview_count", shown=f"{shown:,}", total=f"{total:,}")
+        self.preview_count_label.setText(text)
+
+    # ---- layout: the draft card and the draft window ----------------------
+
+    MAX_LISTED_STEPS = 6
+
+    def _update_draft_summary(self) -> None:
+        """Describe the draft on the page: source, size and staging steps."""
+
+        tr = get_or_create_language_controller().tr
+        has_draft = not self._draft.empty
+        if not has_draft:
+            self.draft_summary_label.setText(tr("import.draft_empty"))
+            self.draft_summary_label.setToolTip("")
+            self.draft_steps_label.hide()
+            self.preview_window.setWindowTitle(translate_ui_text("导入草稿"))
+            return
+        name, detail = self._draft_source
+        self.draft_summary_label.setText(
+            tr(
+                "import.source_summary",
+                source=name or "—",
+                rows=f"{len(self._draft):,}",
+                columns=f"{len(self._draft.columns):,}",
+            )
+        )
+        self.draft_summary_label.setToolTip(detail or name)
+        steps = list(self._journal_steps)
+        if steps:
+            shown = steps[-self.MAX_LISTED_STEPS:]
+            first = len(steps) - len(shown) + 1
+            separator = "; " if get_or_create_language_controller().language == "en" else "；"
+            listed = separator.join(
+                f"{number}. {text}" for number, text in enumerate(shown, start=first)
+            )
+            self.draft_steps_label.setText(
+                tr("import.draft_steps", count=len(steps), steps=listed)
+            )
+        else:
+            self.draft_steps_label.setText(tr("import.draft_no_steps"))
+        self.draft_steps_label.show()
+        self.preview_window.setWindowTitle(
+            translate_ui_text("导入草稿") + (f" — {name}" if name else "")
+        )
+
+    def _dialog_parent(self) -> QWidget:
+        """Dialogs started from the draft window open over it."""
+
+        return self.preview_window if self.preview_window.isVisible() else self
+
+    def open_preview_window(self) -> QDialog | None:
+        """Show the draft in its own window: every row, plus the tidy-up tools."""
+
+        if self._draft.empty:
+            return None
+        window = self.preview_window
+        if not window.isVisible():
+            geometry = QSettings().value(self.PREVIEW_WINDOW_GEOMETRY_KEY)
+            if not (geometry and window.restoreGeometry(geometry)):
+                size_window_to_screen(window, width_ratio=0.85, height_ratio=0.85)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        self.preview_table.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        self._sync_action_icons()
+        return window
+
+    PREVIEW_WINDOW_GEOMETRY_KEY = "qc_list_import/draft_window_geometry"
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is getattr(self, "preview_window", None):
+            if event.type() == QEvent.Type.Resize:
+                self._sync_action_icons()
+            elif event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
+                QSettings().setValue(
+                    self.PREVIEW_WINDOW_GEOMETRY_KEY, watched.saveGeometry()
+                )
+        return super().eventFilter(watched, event)
 
     def _update_preview_buttons(self) -> None:
         if self._preview_state is None:
@@ -1583,67 +2175,297 @@ class QtQcListImportPage(QWidget):
         total = len(self._preview_state.columns.order)
         self.filter_button.setText("筛选" if not filter_count else f"筛选 ({filter_count})")
         self.sort_button.setText("排序" if not sort_count else f"排序 ({sort_count})")
-        self.columns_button.setText(f"列显示 ({visible}/{total})")
+        self.columns_button.setText(
+            f"列显示 ({visible}/{total})" if visible < total else "列显示"
+        )
+
+    # ------------------------------------------------------------ matching
+    _MATCH_TAG_TEXT = {
+        "matched": "匹配 {count}",
+        "new": "新条目 {count}",
+        "duplicate": "编号重复 {count}",
+        "blank": "编号为空 {count}",
+    }
+
+    def match_options(self) -> ImportMatchOptions | None:
+        """The matching choices of the write panel (None: no match column)."""
+
+        key = self.key_column_combo.currentData()
+        if not isinstance(key, str) or not key or key not in self._draft.columns:
+            return None
+        mode, _policy = self.current_import_policy()
+        columns = None
+        if self._excluded_columns & set(self._writable_columns(key)):
+            columns = tuple(
+                column
+                for column in self._writable_columns(key)
+                if column not in self._excluded_columns
+            )
+        return ImportMatchOptions(
+            key_column=key,
+            trim=self.trim_checkbox.isChecked(),
+            ignore_case=self.case_checkbox.isChecked(),
+            columns=columns,
+            unmatched=str(self.unmatched_combo.currentData())
+            if mode == "merge_columns"
+            else "add",
+        )
+
+    def _writable_columns(self, key: str | None = None) -> tuple[str, ...]:
+        key = key if key is not None else self.key_column_combo.currentData()
+        return tuple(
+            str(column)
+            for column in self._draft.columns
+            if column != IDENTITY_COLUMN and column != key
+        )
+
+    def _written_columns(self) -> tuple[str, ...]:
+        return tuple(
+            column for column in self._writable_columns() if column not in self._excluded_columns
+        )
+
+    def _refresh_key_columns(self) -> None:
+        """Offer the draft's columns as match columns, keeping the choice if possible."""
+
+        previous = self.key_column_combo.currentData()
+        columns = [str(column) for column in self._draft.columns]
+        self.key_column_combo.blockSignals(True)
+        self.key_column_combo.clear()
+        for column in columns:
+            self.key_column_combo.addItem(column, column)
+        if isinstance(previous, str) and previous in columns:
+            self.key_column_combo.setCurrentIndex(self.key_column_combo.findData(previous))
+        elif IDENTITY_COLUMN in columns:
+            self.key_column_combo.setCurrentIndex(self.key_column_combo.findData(IDENTITY_COLUMN))
+        else:
+            self.key_column_combo.setCurrentIndex(-1)
+        self.key_column_combo.blockSignals(False)
+        self._excluded_columns &= set(columns)
+
+    @Slot()
+    def _match_options_changed(self, *_args) -> None:
+        if self._match_category is not None:
+            self.show_match_rows(None)
+        self._update_stats()
+
+    def _updates_existing_values(self) -> bool:
+        mode, policy = self.current_import_policy()
+        return (mode, policy) in {("merge_columns", "update"), ("append", "replace")}
+
+    def show_match_rows(self, category: str | None) -> bool:
+        """Narrow the preview to one match category; the same one again shows all."""
+
+        if category is not None and category not in MATCH_CATEGORIES:
+            raise ValueError(f"Unknown match category: {category}")
+        if category is not None and category == self._match_category:
+            category = None
+        if self._draft.empty or (category is not None and self._match is None):
+            category = None
+        self._match_category = category
+        for key, button in self.match_buttons.items():
+            button.setChecked(key == category)
+        if self._draft.empty:
+            return False
+        positions = (
+            tuple(range(len(self._draft)))
+            if category is None
+            else self._match.positions(category)  # type: ignore[union-attr]
+        )
+        subset = self._draft.iloc[list(positions)].reset_index(drop=True)
+        prepared = self._prepare_import_preview(
+            subset, keep_draft=False, draft_positions=positions
+        )
+        self.preview_search.clear()
+        self._install_preview_service(
+            prepared.service,
+            draft_positions=prepared.draft_positions,
+            reset_state=False,
+        )
+        if category is not None:
+            # A match tag means "show me these rows": bring the window up.
+            self.open_preview_window()
+        if category is None:
+            self.status_label.setText(translate_ui_text("预览显示全部 {count} 行").format(
+                count=f"{len(self._draft):,}"
+            ))
+        else:
+            self.status_label.setText(
+                translate_ui_text("预览只显示“{tag}”的 {count} 行；再点一次显示全部").format(
+                    tag=translate_ui_text(self._MATCH_TAG_TEXT[category].split(" ")[0]),
+                    count=f"{len(positions):,}",
+                )
+            )
+        return True
+
+    def open_write_columns_dialog(self) -> ImportColumnsDialog | None:
+        if self._draft.empty:
+            return None
+        dialog = ImportColumnsDialog(self._writable_columns(), set(self._excluded_columns), self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+        def accepted() -> None:
+            self._excluded_columns = dialog.excluded()
+            self._update_stats()
+
+        dialog.accepted.connect(accepted)
+        self.write_columns_dialog = dialog
+        dialog.open()
+        return dialog
+
+    def open_changes_dialog(self) -> ImportChangesDialog | None:
+        options = self.match_options()
+        if self._draft.empty or options is None:
+            self._set_error("请先选择匹配列：导入表中哪一列对应 easyqcid")
+            return None
+        mode, policy = self.current_import_policy()
+        try:
+            changes = self.configuration.preview_subject_import_changes(
+                self._draft, mode=mode, conflict_policy=policy, options=options
+            )
+        except Exception as exc:
+            self._set_error(str(exc))
+            return None
+        self._set_error("")
+        dialog = ImportChangesDialog(changes, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.changes_dialog = dialog
+        dialog.open()
+        return dialog
+
+    def _update_match_tags(self) -> None:
+        match = self._match
+        for category, button in self.match_buttons.items():
+            count = len(match.positions(category)) if match is not None else 0
+            button.setText(
+                translate_ui_text(self._MATCH_TAG_TEXT[category]).format(count=f"{count:,}")
+            )
+            button.setVisible(match is not None)
+            button.setEnabled(match is not None and count > 0)
+            tone = "warning" if category in {"duplicate", "blank"} and count else ""
+            if button.property("tone") != tone:
+                button.setProperty("tone", tone)
+                button.style().unpolish(button)
+                button.style().polish(button)
+        only = match.only_in_list if match is not None else ()
+        self.only_in_list_label.setVisible(match is not None and bool(len(self._current)))
+        self.only_in_list_label.setText(
+            translate_ui_text("只在名单里 {count}").format(count=f"{len(only):,}")
+        )
+        listed = "、".join(only[:30]) + ("…" if len(only) > 30 else "")
+        self.only_in_list_label.setToolTip(
+            translate_ui_text("质控总名单中有、导入表中没有的条目：{ids}").format(ids=listed)
+            if only
+            else translate_ui_text("质控总名单的条目都在导入表中")
+        )
+        writable = self._writable_columns() if not self._draft.empty else ()
+        written = len([column for column in writable if column not in self._excluded_columns])
+        self.write_columns_button.setText(
+            translate_ui_text("写入的列：全部 {count} 列").format(count=written)
+            if written == len(writable)
+            else translate_ui_text("写入的列：{written}/{total} 列").format(
+                written=written, total=len(writable)
+            )
+        )
+        self.changes_button.setVisible(self._updates_existing_values() and match is not None)
+        self._update_match_summary()
+
+    def _update_match_summary(self) -> None:
+        """Counts shown on the write bar, so they stay visible when settings are folded."""
+
+        match = self._match
+        if match is None:
+            self.match_summary_label.setText("")
+            set_label_tone(self.match_summary_label, "secondary")
+            return
+        tr = get_or_create_language_controller().tr
+        parts = [
+            tr(
+                "import.match_summary",
+                matched=f"{len(match.matched):,}",
+                new=f"{len(match.new):,}",
+            )
+        ]
+        if match.duplicate:
+            parts.append(tr("import.match_duplicate", count=f"{len(match.duplicate):,}"))
+        if match.blank:
+            parts.append(tr("import.match_blank", count=f"{len(match.blank):,}"))
+        self.match_summary_label.setText(" · ".join(parts))
+        set_label_tone(
+            self.match_summary_label,
+            "secondary",
+            "warning" if match.duplicate or match.blank else None,
+        )
 
     def _update_stats(self) -> None:
+        self._match = None
+        self._sync_dock_state()
         if self._draft.empty:
             self.stats_label.setText("尚未读取导入数据")
+            self._update_match_tags()
             return
-        if "easyqcid" not in self._draft.columns:
-            self.stats_label.setText("写入前需包含 easyqcid")
+        options = self.match_options()
+        if options is None:
+            self.stats_label.setText(translate_ui_text("请选择匹配列（对应 easyqcid）"))
+            self._update_match_tags()
             return
-        identities = self._draft["easyqcid"].map(
-            lambda value: "" if value is None or pd.isna(value) else str(value).strip()
-        )
         current_ids = (
-            set(self._current["easyqcid"].astype(str).str.strip())
+            self._current["easyqcid"].astype(str).tolist()
             if "easyqcid" in self._current.columns
-            else set()
+            else []
         )
-        incoming_ids = set(identities[identities.ne("")])
-        matches = len(incoming_ids & current_ids)
-        new = len(incoming_ids - current_ids)
-        identity_conflicts = int(identities.eq("").sum()) + int(identities.duplicated().sum())
-        mode, conflict_policy = self.current_import_policy()
-        overlapping = len(
-            (set(self._draft.columns) & set(self._current.columns)) - {"easyqcid"}
-        )
-        if mode == "merge_columns":
-            policy_label = (
-                "保留已有值"
-                if conflict_policy == "preserve"
-                else "用导入值更新"
-            )
-            detail = f"重复列 {overlapping:,} · {policy_label}"
-        elif mode == "append":
-            policy_label = (
-                "去除重复"
-                if conflict_policy == "deduplicate"
-                else "用导入行替换"
-            )
-            new_columns = len(set(self._draft.columns) - set(self._current.columns))
-            self.stats_label.setText(translate_ui_text(
-                "匹配 {matched} · 新增 {added} · 草稿问题 {issues} · 重复行 {duplicates} · {policy} · 新增列 {columns}"
-            ).format(matched=f"{matches:,}", added=f"{new:,}", issues=f"{identity_conflicts:,}",
-                     duplicates=f"{matches:,}", policy=translate_ui_text(policy_label), columns=f"{new_columns:,}"))
+        try:
+            self._match = match_import(self._draft, current_ids, options)
+        except SubjectImportError as exc:
+            self.stats_label.setText(str(exc))
+            self._update_match_tags()
             return
+        self._update_match_tags()
+        mode, conflict_policy = self.current_import_policy()
+        written = set(self._written_columns())
+        current_columns = set(str(column) for column in self._current.columns)
+        overlapping = len(written & current_columns)
+        new_columns = len(written - current_columns)
+        if mode == "merge_columns":
+            policy_label = "保留已有值" if conflict_policy == "preserve" else "用导入值更新"
+            self.stats_label.setText(
+                translate_ui_text("重复列 {overlap} · {policy} · 新增列 {columns}").format(
+                    overlap=f"{overlapping:,}",
+                    policy=translate_ui_text(policy_label),
+                    columns=f"{new_columns:,}",
+                )
+            )
+        elif mode == "append":
+            policy_label = "去除重复" if conflict_policy == "deduplicate" else "用导入行替换"
+            self.stats_label.setText(
+                translate_ui_text("{policy} · 新增列 {columns}").format(
+                    policy=translate_ui_text(policy_label),
+                    columns=f"{new_columns:,}",
+                )
+            )
         else:
             self.stats_label.setText(
-                f"替换现有名单 · {len(self._current):,} 行 → "
-                f"{len(self._draft):,} 行"
+                translate_ui_text("替换现有名单 · {before} 行 → {after} 行").format(
+                    before=f"{len(self._current):,}",
+                    after=f"{len(self._draft):,}",
+                )
             )
-            return
-        self.stats_label.setText(
-            f"匹配 {matches:,} · 新增 {new:,} · "
-            f"草稿问题 {identity_conflicts:,} · {detail}"
-        )
 
     def _update_actions(self) -> None:
         busy = self._task_busy or self.task_controller.busy
         has_draft = not self._draft.empty
+        for widget in (
+            self.key_column_combo,
+            self.trim_checkbox,
+            self.case_checkbox,
+            self.write_columns_button,
+            self.changes_button,
+            self.unmatched_combo,
+        ):
+            widget.setEnabled(not busy and has_draft)
         self.apply_button.setEnabled(not busy and has_draft)
         self.clear_button.setEnabled(not busy and has_draft)
         self.filter_button.setEnabled(not busy and self._preview_service is not None)
+        self.open_window_button.setEnabled(not busy and self._preview_service is not None and has_draft)
         self.sort_button.setEnabled(not busy and self._preview_service is not None)
         self.columns_button.setEnabled(not busy and self._preview_service is not None)
         draft_actions_enabled = (
@@ -1682,9 +2504,15 @@ class QtQcListImportPage(QWidget):
             self.delete_rows_dialog,
             self.delete_columns_dialog,
             self.rename_column_dialog,
+            self.write_columns_dialog,
+            self.changes_dialog,
         ):
             if dialog is not None:
-                dialog.reject()
+                try:
+                    dialog.reject()
+                except RuntimeError:  # already deleted on close
+                    pass
+        self.preview_window.close()
         super().closeEvent(event)
 
 

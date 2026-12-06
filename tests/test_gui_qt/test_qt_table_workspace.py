@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from dataclasses import replace
 from threading import Event
 import time
@@ -138,19 +140,17 @@ def test_table_statuses_stay_english_when_state_changes_after_language_switch(
     )
     assert workspace.apply_filter_draft()
     assert workspace.apply_sort_rules((SortRule("age", False),))
-    assert workspace.next_page()
     assert workspace.select_source_position(2)
 
     assert workspace.applied_state.conditions == (
         FilterCondition("site", "==", "A", "site-a"),
     )
     assert workspace.applied_state.sort_rules == (SortRule("age", False),)
-    assert workspace.visible_range == (3, 3)
+    assert workspace.visible_range == (1, 3)
     assert workspace.filter_action.text() == "Filter (1)"
     assert workspace.sort_action.text() == "Sort (1)"
-    assert workspace.columns_action.text() == "Columns (4/4)"
+    assert workspace.columns_action.text() == "Columns"
     assert workspace.count_label.text() == "3 / 5 rows"
-    assert workspace.range_label.text() == "Rows 3–3"
     assert workspace.columns_status_label.text() == "Columns 4/4"
     assert workspace.selection_status_label.text() == "Selected source row 3"
 
@@ -262,10 +262,11 @@ def test_derived_dialog_preparation_error_is_visible_instead_of_escaping(
     qtbot.addWidget(workspace)
     workspace.show()
 
-    def fail_default_state(*_args, **_kwargs):
+    def fail_source_frame(*_args, **_kwargs):
         raise TableViewError("easyqcid 预览状态无效")
 
-    monkeypatch.setattr(workspace.service, "default_state", fail_default_state)
+    # The dialog previews the whole table, read through source_frame().
+    monkeypatch.setattr(workspace.service, "source_frame", fail_source_frame)
 
     assert workspace.open_derived_column_dialog() is None
     assert workspace.error_label.isVisibleTo(workspace)
@@ -351,9 +352,11 @@ def test_external_scrollbars_span_surface_and_keep_last_rows_aligned(qtbot):
     source = pd.DataFrame(
         {
             "easyqcid": [f"SUB{index:03d}" for index in range(rows)],
+            # Columns are sized to their content, so use enough of them to
+            # be wider than the workspace.
             **{
                 f"value_{column}": list(range(rows))
-                for column in range(8)
+                for column in range(16)
             },
         }
     )
@@ -592,7 +595,7 @@ def test_export_action_runs_complete_result_in_background_and_reports_receipt(
 
     actual = pd.read_csv(destination, encoding="utf-8")
     assert_frame_equal(actual, expected)
-    assert len(actual) == workspace.result.matched_total > len(workspace.row_window.dataframe)
+    assert len(actual) == workspace.result.matched_total
     assert event_loop_ticks == [True]
     assert progress[-1] == (
         before_state.revision,
@@ -795,8 +798,11 @@ def test_closing_workspace_cancels_export_and_cleans_partial(
     real_get_window = workspace.service.get_window
 
     def gated_window(*args, **kwargs):
-        entered.set()
-        assert release.wait(2)
+        # Only the export worker waits; the table itself also reads rows
+        # (continuous scrolling) on the GUI thread while painting.
+        if threading.current_thread() is not threading.main_thread():
+            entered.set()
+            assert release.wait(2)
         return real_get_window(*args, **kwargs)
 
     monkeypatch.setattr(workspace.service, "get_window", gated_window)
@@ -1431,16 +1437,16 @@ def test_easyqcid_cannot_be_hidden_or_unpinned(qtbot):
     assert workspace.applied_state == before
 
 
-def test_paging_exact_find_and_selection_restore_use_full_result(qtbot):
+def test_exact_find_and_selection_restore_use_full_result(qtbot):
     workspace = QtTableWorkspace(_source(), page_size=2)
     qtbot.addWidget(workspace)
 
-    assert workspace.visible_range == (1, 2)
-    assert workspace.next_page()
-    assert workspace.visible_range == (3, 4)
+    # Every row scrolls; the old page size no longer limits what is shown.
+    assert workspace.visible_range == (1, 5)
+    assert workspace.table_model.rowCount() == 5
     assert workspace.find_identity_exact("SUB005")
-    assert workspace.page_offset == 4
     assert workspace.selected_source_position == 4
+    assert workspace.table_view.selectionModel().selectedIndexes()[0].row() == 4
     assert workspace.table_view.selectionModel().selectedIndexes()
 
     assert workspace.apply_sort_rules((SortRule("age", False),))
@@ -1961,26 +1967,123 @@ def test_list_deletion_runs_core_write_off_the_qt_thread(
     assert workspace.delete_rows_dialog is None
 
 
-def test_page_size_accepts_manual_values_blank_and_all(qtbot) -> None:
-    workspace = QtTableWorkspace(_source(), page_size=2)
+def test_every_row_scrolls_without_pages(qtbot) -> None:
+    rows = 3_000
+    source = pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{index:05d}" for index in range(rows)],
+            "age": list(range(rows)),
+            "site": ["A" if index % 2 else "B" for index in range(rows)],
+        }
+    )
+    workspace = QtTableWorkspace(source, page_size=50)
+    qtbot.addWidget(workspace)
+    workspace.resize(900, 500)
+    workspace.show()
 
-    assert QtTableWorkspace(_source()).applied_state.page_size == 500
+    model = workspace.table_model
+    assert model.is_result
+    assert model.rowCount() == rows
+    for name in ("next_button", "previous_button", "page_size_edit"):
+        assert not hasattr(workspace, name)
+    last = model.index(rows - 1, model.column_names().index("easyqcid"))
+    assert model.data(last) == "SUB02999"
+    assert model.headerData(rows - 1, Qt.Vertical) == str(rows)
+    assert model.row_reference(rows - 1).source_position == rows - 1
 
-    workspace.page_size_edit.setText("3")
-    qtbot.mouseClick(workspace.page_size_confirm_button, Qt.LeftButton)
-    assert workspace.applied_state.page_size == 3
-    assert workspace.page_size_edit.text() == "3"
+    # Scrolling to the end and finding a row work across the whole table.
+    workspace.table_view.scrollToBottom()
+    assert workspace.find_identity_exact("SUB01234")
+    assert workspace.table_view.selectionModel().selectedIndexes()[0].row() == 1234
+    workspace.set_filter_draft((FilterCondition("site", "==", "A", "site-a"),))
+    assert workspace.apply_filter_draft()
+    qtbot.waitUntil(lambda: not workspace.task_controller.busy, timeout=3000)
+    assert model.rowCount() == rows // 2
+    assert workspace.table_view.verticalScrollBar().value() == 0
 
-    workspace.page_size_edit.setText("")
-    workspace._page_size_changed()
-    assert workspace.applied_state.page_size == workspace.ALL_PAGE_SIZE
-    assert workspace.result.matched_total <= workspace.ALL_PAGE_SIZE
-    assert not workspace.next_button.isEnabled()
-    assert workspace.page_size_edit.text() == ""
 
-    workspace.set_page_size(2)
-    workspace.page_size_edit.setText("abc")
-    workspace._page_size_changed()
-    assert workspace.applied_state.page_size == 2
-    assert workspace.page_size_edit.text() == "2"
-    assert workspace.error_label.text()
+def test_formula_filter_applies_from_dialog_and_follows_columns(qtbot):
+    workspace = QtTableWorkspace(_source(), page_size=10)
+    qtbot.addWidget(workspace)
+    formula = FilterExpression(
+        "all",
+        (
+            FilterGroup(
+                "g1",
+                "all",
+                (FilterCondition("", "formula", '[age] >= 30 AND [site] = "B"', "f1"),),
+            ),
+        ),
+    )
+    dialog = workspace.open_filter_dialog()
+    dialog.editor.set_expression(formula)
+    assert dialog.editor.condition_rows[0].is_formula
+    qtbot.mouseClick(
+        dialog.button_box.button(QDialogButtonBox.StandardButton.Apply),
+        Qt.MouseButton.LeftButton,
+    )
+    assert _full_result_frame(workspace)["easyqcid"].tolist() == ["SUB002", "SUB004"]
+    (action,) = workspace.applied_toolbar.actions()
+    assert action.text() == '[age] >= 30 AND [site] = "B"  ×'
+
+    # A row error points at the formula condition and keeps the last result.
+    before = workspace.result
+    broken = FilterExpression(
+        "all",
+        (
+            FilterGroup(
+                "g1",
+                "all",
+                (
+                    FilterCondition("site", "==", "A", "plain"),
+                    FilterCondition("", "formula", "VALUE([site]) > 1", "bad-formula"),
+                ),
+            ),
+        ),
+    )
+    dialog = workspace.open_filter_dialog()
+    dialog.editor.set_expression(broken)
+    qtbot.mouseClick(
+        dialog.button_box.button(QDialogButtonBox.StandardButton.Apply),
+        Qt.MouseButton.LeftButton,
+    )
+    rows = dialog.editor.group_editors[0].condition_rows
+    assert rows[0].error_text == ""
+    assert rows[1].error_text.startswith("公式条件有 5 行出错，例如 SUB001：")
+    assert workspace.result is before
+    dialog.reject()
+
+    # Refreshing the source keeps the formula while its columns exist ...
+    refreshed = _source().assign(extra=1)
+    workspace.replace_service(TableViewService(refreshed), preserve_state=True)
+    assert workspace.applied_state.filter == formula
+    # ... and drops it when a referenced column disappears.
+    workspace.replace_service(
+        TableViewService(_source().drop(columns=["site"])),
+        preserve_state=True,
+    )
+    assert workspace.applied_state.filter.groups == ()
+
+
+def test_formula_sort_applies_and_follows_columns(qtbot):
+    workspace = QtTableWorkspace(_source(), page_size=10)
+    qtbot.addWidget(workspace)
+    rule = SortRule("", True, "ABS([age] - 30)")
+    assert workspace.apply_sort_rules((rule, SortRule("easyqcid", False)))
+    ages = _full_result_frame(workspace)["age"].tolist()
+    assert [abs(age - 30) for age in ages] == sorted(abs(age - 30) for age in ages)
+    assert workspace.sort_status_label.text() == "1 ABS([age] - 30) ↑ · 2 easyqcid ↓"
+
+    # A bad formula keeps the applied view and reports the error.
+    before = workspace.result
+    assert not workspace.apply_sort_rules((SortRule("", True, "[nope]"),))
+    assert workspace.result is before
+    assert "排序公式无效" in workspace.error_text
+
+    workspace.replace_service(TableViewService(_source().assign(extra=1)), preserve_state=True)
+    assert workspace.applied_state.sort_rules[0] == rule
+    workspace.replace_service(
+        TableViewService(_source().drop(columns=["age"])),
+        preserve_state=True,
+    )
+    assert workspace.applied_state.sort_rules == (SortRule("easyqcid", False),)

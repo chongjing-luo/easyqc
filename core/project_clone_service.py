@@ -1,0 +1,601 @@
+"""Clone one registered project into a new, independently editable project.
+
+The source project is only read.  The clone is assembled in a private staging
+directory next to its final location, validated with the same rules as a
+normal project load, renamed into place, and only then registered.  A failure
+at any step leaves no registered half-project and no foreign file removed.
+"""
+
+from __future__ import annotations
+
+import shutil
+import uuid
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from core.journal_service import JournalService
+from core.module_repository import ModuleRecord, ModuleRepository
+from core.project_service import ProjectService
+from core.table_service import TableService
+from core.table_view_service import filter_condition_columns
+from models.project import Project
+from utils.file_utils import FileUtils
+from models.table_view_state import (
+    FilterCondition,
+    FilterGroup,
+    filter_expression_from_json_object,
+)
+from utils.validators import validate_project_name
+
+MASTER_LIST_TABLE = "easyqc_all"
+MasterListMode = Literal["none", "structure", "full"]
+MASTER_LIST_MODES: tuple[str, ...] = ("none", "structure", "full")
+_DISK_SPACE_MARGIN_BYTES = 16 * 1024 * 1024
+_OTHER_SETTINGS_DEFAULTS: dict[str, Any] = {
+    "variables": {},
+    "var_select_filter": None,
+    "select_filter": None,
+}
+_RESERVED_SETTINGS_KEYS = frozenset({"schema_version", "constants", "qcmodule"})
+
+
+class ProjectCloneError(ValueError):
+    """Raised when a clone request is invalid or cannot be completed."""
+
+    def __init__(self, issues: tuple["CloneIssue", ...] | str) -> None:
+        if isinstance(issues, str):
+            issues = (CloneIssue("failed", {"error": issues}),)
+        self.issues = tuple(issues)
+        super().__init__(
+            "; ".join(f"{issue.code}: {issue.params}" for issue in self.issues)
+        )
+
+
+@dataclass(frozen=True)
+class CloneIssue:
+    """One stable, translatable finding: a code plus display parameters."""
+
+    code: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CloneModuleInfo:
+    module_id: str
+    name: str
+    label: str
+    rater: str | None
+    filter_columns: tuple[str, ...]
+    rating_files: int
+    rating_bytes: int = 0
+
+
+@dataclass(frozen=True)
+class CloneTableInfo:
+    file_name: str
+    size_bytes: int
+    columns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CloneSourceSummary:
+    """Everything the clone dialog needs to present choices for one source."""
+
+    project_name: str
+    project_path: Path
+    constants: Mapping[str, Any]
+    other_settings: Mapping[str, Any]
+    modules: tuple[CloneModuleInfo, ...]
+    master_list: CloneTableInfo | None
+    other_tables: tuple[CloneTableInfo, ...]
+    rating_bytes: int
+
+
+@dataclass(frozen=True)
+class ProjectCloneOptions:
+    """One explicit clone request.  ``constants`` is the final mapping."""
+
+    new_name: str
+    location: Path
+    constants: Mapping[str, Any] = field(default_factory=dict)
+    copy_other_settings: bool = True
+    module_ids: tuple[str, ...] = ()
+    keep_raters: bool = True
+    keep_module_filters: bool = True
+    master_list: MasterListMode = "full"
+    other_tables: tuple[str, ...] = ()
+    copy_ratings: bool = False
+
+
+@dataclass(frozen=True)
+class ProjectClonePlan:
+    """Validated preview of one clone request; nothing has been written."""
+
+    target_path: Path
+    file_count: int
+    total_bytes: int
+    errors: tuple[CloneIssue, ...]
+    warnings: tuple[CloneIssue, ...]
+
+    @property
+    def can_clone(self) -> bool:
+        return not self.errors
+
+
+def _file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _tree_stats(root: Path) -> tuple[int, int]:
+    files = 0
+    total = 0
+    if not root.is_dir():
+        return 0, 0
+    for path in root.rglob("*"):
+        if path.is_file():
+            files += 1
+            total += _file_size(path)
+    return files, total
+
+
+def _csv_header(path: Path) -> tuple[str, ...]:
+    """Return column names without loading the table."""
+
+    import csv
+
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            row = next(csv.reader(handle), [])
+    except (OSError, UnicodeError, csv.Error):
+        return ()
+    return tuple(str(column) for column in row)
+
+
+def _companion_files(table_dir: Path, file_name: str) -> tuple[Path, ...]:
+    """Return one CSV plus its ``<file>.*`` sidecars (types, provenance)."""
+
+    files = [table_dir / file_name]
+    prefix = f"{file_name}."
+    for path in sorted(table_dir.iterdir()):
+        if path.is_file() and path.name.startswith(prefix):
+            files.append(path)
+    return tuple(path for path in files if path.is_file())
+
+
+def _filter_columns(module: Mapping[str, Any]) -> tuple[str, ...]:
+    payload = module.get("qc_filter")
+    if payload is None:
+        return ()
+    try:
+        expression = filter_expression_from_json_object(payload)
+    except Exception:
+        return ()
+    columns: list[str] = []
+    for group in expression.groups:
+        if not isinstance(group, FilterGroup):
+            continue
+        for condition in group.conditions:
+            if not isinstance(condition, FilterCondition) or not condition.enabled:
+                continue
+            for column in filter_condition_columns(condition) or ():
+                if isinstance(column, str) and column and column not in columns:
+                    columns.append(column)
+    return tuple(columns)
+
+
+def _looks_like_absolute_path(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    if "${" in text or "{" in text:
+        return False
+    return Path(text).is_absolute() or (
+        len(text) > 2 and text[1] == ":" and text[2] in "\\/"
+    )
+
+
+def _rating_directories(rating_root: Path) -> dict[str, Path]:
+    if not rating_root.is_dir():
+        return {}
+    return {
+        path.name.casefold(): path
+        for path in rating_root.iterdir()
+        if path.is_dir() and not path.is_symlink()
+    }
+
+
+class ProjectCloneService:
+    """Read a source project, preview a clone request and publish it."""
+
+    def __init__(
+        self,
+        project_service: ProjectService,
+        table_service: TableService | None = None,
+        journal: JournalService | None = None,
+    ) -> None:
+        if not isinstance(project_service, ProjectService):
+            raise TypeError("project_service must be ProjectService")
+        self.project_service = project_service
+        self.table_service = table_service or TableService()
+        # Optional: the new project's journal starts with where it came from.
+        self.journal = journal
+
+    # ------------------------------------------------------------------ read
+    def _source(self, source_name: str) -> tuple[Project, dict[str, Any], tuple[ModuleRecord, ...]]:
+        registry = self.project_service.registry.projects
+        if source_name not in registry:
+            raise ProjectCloneError((CloneIssue("source_missing", {"name": source_name}),))
+        project = registry[source_name]
+        prepared = self.project_service._prepare_project(project)
+        repository = ModuleRepository(Path(project.path) / "modules", scope="project")
+        records = self.project_service._strict_project_module_records(repository)
+        return project, deepcopy(prepared.settings), records
+
+    def inspect(self, source_name: str) -> CloneSourceSummary:
+        """Summarize one source project for the clone dialog (read-only)."""
+
+        project, settings, records = self._source(source_name)
+        rating_dirs = _rating_directories(project.rating_dir)
+        modules = []
+        for record in sorted(records, key=lambda item: item.display_order):
+            payload = record.module.to_legacy_dict()
+            rating_dir = rating_dirs.get(record.module.name.casefold())
+            rating_files = (
+                sum(1 for path in rating_dir.rglob("*.json") if path.is_file())
+                if rating_dir is not None
+                else 0
+            )
+            _count, rating_bytes = (
+                _tree_stats(rating_dir) if rating_dir is not None else (0, 0)
+            )
+            modules.append(
+                CloneModuleInfo(
+                    module_id=record.module_id,
+                    name=record.module.name,
+                    label=str(record.module.label or record.module.name),
+                    rater=record.module.rater,
+                    filter_columns=_filter_columns(payload),
+                    rating_files=rating_files,
+                    rating_bytes=rating_bytes,
+                )
+            )
+        master: CloneTableInfo | None = None
+        others: list[CloneTableInfo] = []
+        if project.table_dir.is_dir():
+            for path in sorted(project.table_dir.glob("*.csv")):
+                info = CloneTableInfo(
+                    file_name=path.name,
+                    size_bytes=sum(
+                        _file_size(item)
+                        for item in _companion_files(project.table_dir, path.name)
+                    ),
+                    columns=_csv_header(path),
+                )
+                if path.name == f"{MASTER_LIST_TABLE}.csv":
+                    master = info
+                else:
+                    others.append(info)
+        _files, rating_bytes = _tree_stats(project.rating_dir)
+        other_settings = {
+            key: value
+            for key, value in settings.items()
+            if key not in _RESERVED_SETTINGS_KEYS
+        }
+        return CloneSourceSummary(
+            project_name=project.name,
+            project_path=Path(project.path),
+            constants=dict(settings.get("constants") or {}),
+            other_settings=other_settings,
+            modules=tuple(modules),
+            master_list=master,
+            other_tables=tuple(others),
+            rating_bytes=rating_bytes,
+        )
+
+    @staticmethod
+    def target_path(options: ProjectCloneOptions) -> Path:
+        return Path(options.location) / f"easyqc_{options.new_name}"
+
+    # --------------------------------------------------------------- preview
+    def plan(
+        self,
+        source_name: str,
+        options: ProjectCloneOptions,
+        *,
+        summary: CloneSourceSummary | None = None,
+    ) -> ProjectClonePlan:
+        """Validate one request and estimate its size without writing.
+
+        ``summary`` may be a recent :meth:`inspect` result so an interactive
+        preview does not rescan the source on every edit; :meth:`clone`
+        always re-inspects.
+        """
+
+        if summary is None or summary.project_name != source_name:
+            summary = self.inspect(source_name)
+        errors: list[CloneIssue] = []
+        warnings: list[CloneIssue] = []
+        target = self.target_path(options)
+
+        name = str(options.new_name)
+        if not validate_project_name(name):
+            errors.append(CloneIssue("name_invalid", {"name": name}))
+        elif name in self.project_service.registry.projects:
+            errors.append(CloneIssue("name_exists", {"name": name}))
+        location = Path(options.location)
+        if not location.is_dir():
+            errors.append(CloneIssue("location_missing", {"path": str(location)}))
+        elif target.exists():
+            if not target.is_dir():
+                errors.append(CloneIssue("target_is_file", {"path": str(target)}))
+            elif next(target.iterdir(), None) is not None:
+                errors.append(CloneIssue("target_not_empty", {"path": str(target)}))
+        resolved_target = target.resolve() if location.is_dir() else target
+        for registered in self.project_service.registry.projects.values():
+            try:
+                if Path(registered.path).resolve() == resolved_target:
+                    errors.append(CloneIssue("path_registered", {"path": str(target)}))
+                    break
+            except OSError:
+                continue
+
+        if options.master_list not in MASTER_LIST_MODES:
+            errors.append(CloneIssue("master_list_mode", {"mode": options.master_list}))
+        if options.master_list != "none" and summary.master_list is None:
+            errors.append(CloneIssue("master_list_missing", {}))
+        known_tables = {table.file_name: table for table in summary.other_tables}
+        for file_name in options.other_tables:
+            if file_name not in known_tables:
+                errors.append(CloneIssue("table_missing", {"file": file_name}))
+        modules_by_id = {module.module_id: module for module in summary.modules}
+        for module_id in options.module_ids:
+            if module_id not in modules_by_id:
+                errors.append(CloneIssue("module_missing", {"module_id": module_id}))
+        for constant_name in options.constants:
+            if not isinstance(constant_name, str) or not constant_name.isidentifier():
+                errors.append(CloneIssue("constant_invalid", {"name": str(constant_name)}))
+
+        # Size estimate: settings + modules are tiny; tables and ratings dominate.
+        file_count = 2 + len(options.module_ids)
+        total_bytes = 64 * 1024
+        if options.master_list == "full" and summary.master_list is not None:
+            file_count += 2
+            total_bytes += summary.master_list.size_bytes
+        elif options.master_list == "structure" and summary.master_list is not None:
+            file_count += 2
+        for file_name in options.other_tables:
+            table = known_tables.get(file_name)
+            if table is not None:
+                file_count += 1
+                total_bytes += table.size_bytes
+        if options.copy_ratings:
+            rating_dirs = _rating_directories(summary.project_path / "RatingFiles")
+            for module_id in options.module_ids:
+                module = modules_by_id.get(module_id)
+                directory = rating_dirs.get(module.name.casefold()) if module else None
+                if directory is not None:
+                    files, size = _tree_stats(directory)
+                    file_count += files
+                    total_bytes += size
+
+        if location.is_dir():
+            try:
+                free = shutil.disk_usage(location).free
+            except OSError:
+                free = None
+            if free is not None and free < total_bytes + _DISK_SPACE_MARGIN_BYTES:
+                errors.append(
+                    CloneIssue(
+                        "disk_space",
+                        {"required": total_bytes, "available": free},
+                    )
+                )
+
+        available_columns: set[str] = set()
+        if options.master_list != "none" and summary.master_list is not None:
+            available_columns = set(summary.master_list.columns)
+        if options.keep_module_filters:
+            for module_id in options.module_ids:
+                module = modules_by_id.get(module_id)
+                if module is None:
+                    continue
+                missing = [
+                    column
+                    for column in module.filter_columns
+                    if column not in available_columns
+                ]
+                if missing:
+                    warnings.append(
+                        CloneIssue(
+                            "filter_columns_missing",
+                            {"module": module.name, "columns": ", ".join(missing)},
+                        )
+                    )
+        for constant_name, value in options.constants.items():
+            if _looks_like_absolute_path(value) and not Path(str(value).strip()).exists():
+                warnings.append(
+                    CloneIssue(
+                        "constant_path_missing",
+                        {"name": constant_name, "path": str(value)},
+                    )
+                )
+        return ProjectClonePlan(
+            target_path=target,
+            file_count=file_count,
+            total_bytes=total_bytes,
+            errors=tuple(errors),
+            warnings=tuple(warnings),
+        )
+
+    # ---------------------------------------------------------------- publish
+    def clone(self, source_name: str, options: ProjectCloneOptions) -> Project:
+        """Create and register the clone; the source project is never written."""
+
+        plan = self.plan(source_name, options)
+        if plan.errors:
+            raise ProjectCloneError(plan.errors)
+        source, settings, records = self._source(source_name)
+        target = plan.target_path
+        location = target.parent
+        staging = location / f".easyqc_clone_{options.new_name}_{uuid.uuid4().hex[:8]}"
+        staging.mkdir()
+        try:
+            self._assemble(staging, source, settings, records, options)
+            staged_project = Project(name=options.new_name, path=staging)
+            # The same validation a normal project load applies.
+            self.project_service._prepare_project(staged_project)
+            if target.exists():
+                target.rmdir()  # plan() guaranteed it is an empty directory
+            staging.rename(target)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        try:
+            project = self._register(options.new_name, target)
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        if self.journal is not None:
+            self._record_clone(project, source, records, options)
+        return project
+
+    def _record_clone(
+        self,
+        project: Project,
+        source: Project,
+        records: tuple[ModuleRecord, ...],
+        options: ProjectCloneOptions,
+    ) -> None:
+        wanted = set(options.module_ids)
+        modules = [
+            record.module.name
+            for record in sorted(records, key=lambda item: item.display_order)
+            if record.module_id in wanted
+        ]
+        rated: list[str] = []
+        if options.copy_ratings:
+            directories = _rating_directories(source.rating_dir)
+            rated = [name for name in modules if name.casefold() in directories]
+        self.journal.record_project_clone(
+            project,
+            source=source.name,
+            source_path=str(source.path),
+            constants=tuple(str(name) for name in options.constants),
+            modules=tuple(modules),
+            subjects_mode={"structure": "columns"}.get(options.master_list, options.master_list),
+            tables=tuple(options.other_tables),
+            rating_modules=tuple(rated),
+            settings=options.copy_other_settings,
+        )
+
+    def _assemble(
+        self,
+        staging: Path,
+        source: Project,
+        settings: dict[str, Any],
+        records: tuple[ModuleRecord, ...],
+        options: ProjectCloneOptions,
+    ) -> None:
+        staged_project = Project(name=options.new_name, path=staging)
+        staged_project.table_dir.mkdir()
+        staged_project.rating_dir.mkdir()
+
+        selected = [
+            record
+            for record in sorted(records, key=lambda item: item.display_order)
+            if record.module_id in set(options.module_ids)
+        ]
+        # Ratings first: module names that own copied rating JSON are accepted
+        # by the repository's first-publication rule (exact-name ownership).
+        if options.copy_ratings:
+            rating_dirs = _rating_directories(source.rating_dir)
+            for record in selected:
+                directory = rating_dirs.get(record.module.name.casefold())
+                if directory is not None:
+                    shutil.copytree(
+                        directory,
+                        staged_project.rating_dir / directory.name,
+                    )
+
+        modules: dict[str, dict[str, Any]] = {}
+        for position, record in enumerate(selected, start=1):
+            module = record.module.to_legacy_dict()
+            if not options.keep_raters:
+                module["rater"] = None
+            if not options.keep_module_filters:
+                module["qc_filter"] = None
+                module["select_filter"] = None
+            modules[str(position)] = module
+        repository = ModuleRepository(staging / "modules", scope="project")
+        published = repository.initialize_settings(modules)
+
+        new_settings: dict[str, Any] = {"schema_version": 3}
+        new_settings["constants"] = {
+            str(name): deepcopy(value) for name, value in options.constants.items()
+        }
+        for key, value in settings.items():
+            if key in _RESERVED_SETTINGS_KEYS:
+                continue
+            if options.copy_other_settings:
+                new_settings[key] = deepcopy(value)
+        for key, default in _OTHER_SETTINGS_DEFAULTS.items():
+            new_settings.setdefault(key, deepcopy(default))
+        new_settings["qcmodule"] = repository.settings_mapping(published)
+        FileUtils.safe_json_save(staged_project.settings_path, new_settings)
+
+        master_name = f"{MASTER_LIST_TABLE}.csv"
+        if options.master_list == "full":
+            for path in _companion_files(source.table_dir, master_name):
+                shutil.copy2(path, staged_project.table_dir / path.name)
+        elif options.master_list == "structure":
+            frame = self.table_service.read_csv(source.table_dir / master_name)
+            self.table_service.save_table(
+                staged_project,
+                MASTER_LIST_TABLE,
+                frame.iloc[0:0].copy(),
+            )
+        for file_name in options.other_tables:
+            for path in _companion_files(source.table_dir, file_name):
+                shutil.copy2(path, staged_project.table_dir / path.name)
+
+    def _register(self, name: str, target: Path) -> Project:
+        service = self.project_service
+        project = Project(name=name, path=target)
+        with service._state_lock:
+            if name in service.registry.projects:
+                raise ProjectCloneError((CloneIssue("name_exists", {"name": name}),))
+            previous_projects = dict(service.registry.projects)
+            previous_bytes = (
+                service.registry_path.read_bytes()
+                if service.registry_path.exists()
+                else None
+            )
+            service.registry.projects[name] = project
+            try:
+                service._save_registry()
+            except BaseException:
+                service.registry.projects.clear()
+                service.registry.projects.update(previous_projects)
+                service._restore_registry_bytes(previous_bytes)
+                raise
+        return project
+
+
+__all__ = [
+    "CloneIssue",
+    "CloneModuleInfo",
+    "CloneSourceSummary",
+    "CloneTableInfo",
+    "MASTER_LIST_MODES",
+    "MASTER_LIST_TABLE",
+    "ProjectCloneError",
+    "ProjectCloneOptions",
+    "ProjectClonePlan",
+    "ProjectCloneService",
+]

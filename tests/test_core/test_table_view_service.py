@@ -703,3 +703,182 @@ def test_typed_group_collection_is_bounded_before_mask_evaluation() -> None:
 
     with pytest.raises(TableViewError, match=f"最多包含 {MAX_FILTER_GROUPS}"):
         service.apply_state(state)
+
+
+# ---- formula conditions (G2) -------------------------------------------------
+
+from core.custom_functions import compile_custom_function, custom_function_registry
+from core.table_view_service import (
+    filter_condition_columns,
+    filter_expression_columns,
+    filter_expression_custom_functions,
+)
+from models.table_view_state import FORMULA_FILTER_OPERATOR
+
+
+def _formula_expression(*texts: str, enabled: bool = True, extra=()) -> FilterExpression:
+    conditions = tuple(
+        FilterCondition("", FORMULA_FILTER_OPERATOR, text, f"formula-{index}", enabled)
+        for index, text in enumerate(texts, start=1)
+    )
+    return FilterExpression("all", (FilterGroup("g1", "all", conditions + tuple(extra)),))
+
+
+def _formula_ids(service: TableViewService, expression: FilterExpression) -> list[str]:
+    result = service.apply_state(service.default_state().with_filter(expression))
+    return _result_frame(service, result)["easyqcid"].tolist()
+
+
+def test_formula_condition_keeps_rows_where_the_formula_is_true() -> None:
+    service = TableViewService(_source())
+    assert _formula_ids(service, _formula_expression('[age] > 28 AND [site] = "A"')) == ["SUB001"]
+    # An empty result (missing score) is not a match and not an error.
+    assert _formula_ids(service, _formula_expression("[score] > 2")) == ["SUB001", "SUB003"]
+    # Formula and ordinary conditions combine like any other conditions.
+    extra = (FilterCondition("passed", "==", True, "plain"),)
+    assert _formula_ids(service, _formula_expression("[age] < 30", extra=extra)) == ["SUB001", "SUB003"]
+    any_groups = FilterExpression(
+        "any",
+        (
+            FilterGroup("g1", "all", (FilterCondition("", "formula", "[age] = 27", "a"),)),
+            FilterGroup("g2", "all", (FilterCondition("site", "==", "B", "b"),)),
+        ),
+    )
+    assert _formula_ids(service, any_groups) == ["SUB002", "SUB003"]
+
+
+def test_formula_condition_is_normalized_to_its_text() -> None:
+    service = TableViewService(_source())
+    state = service.validate_state(
+        service.default_state().with_filter(_formula_expression("  [age] > 28  "))
+    )
+    (condition,) = state.conditions
+    assert (condition.column, condition.operator, condition.value) == ("", "formula", "[age] > 28")
+
+
+@pytest.mark.parametrize(
+    ("formula", "message"),
+    [
+        ("[age] +", "公式条件无效：公式语法错误"),
+        ("[nope] > 1", "公式条件无效：未知列: nope"),
+        ("[age]", "公式条件必须得到真或假"),
+        ("   ", "公式条件不能为空"),
+    ],
+)
+def test_invalid_formula_conditions_are_reported(formula: str, message: str) -> None:
+    service = TableViewService(_source())
+    with pytest.raises(TableViewError, match=message.replace("[", r"\[").replace("]", r"\]")):
+        service.apply_state(service.default_state().with_filter(_formula_expression(formula)))
+
+
+def test_formula_row_errors_block_the_filter_and_name_rows() -> None:
+    source = _source().assign(raw=["1.5", "x", "2", "y"])
+    service = TableViewService(source)
+    with pytest.raises(TableViewError) as excinfo:
+        service.apply_state(service.default_state().with_filter(_formula_expression("VALUE([raw]) > 1")))
+    message = str(excinfo.value)
+    assert message.startswith("公式条件有 2 行出错，例如 SUB002：")
+    assert "SUB004：" in message and message.endswith("可以用 IFERROR 给出错的行一个结果")
+    assert _formula_ids(
+        service, _formula_expression("IFERROR(VALUE([raw]) > 1, FALSE)")
+    ) == ["SUB001", "SUB003"]
+
+
+def test_disabled_formula_condition_only_needs_valid_syntax_and_columns() -> None:
+    service = TableViewService(_source())
+    assert _formula_ids(service, _formula_expression("[age]", enabled=False)) == [
+        "SUB001",
+        "SUB002",
+        "SUB003",
+        "SUB004",
+    ]
+    with pytest.raises(TableViewError, match="nope"):
+        service.validate_state(
+            service.default_state().with_filter(_formula_expression("[nope] > 1", enabled=False))
+        )
+
+
+def test_formula_condition_uses_custom_functions_and_cache_follows_the_library() -> None:
+    custom_function_registry.clear()
+    try:
+        service = TableViewService(_source())
+        custom_function_registry.install(
+            [compile_custom_function("def EVEN_AGE(age):\n    return int(age) % 2 == 0")]
+        )
+        expression = _formula_expression("EVEN_AGE([age]) = FALSE")
+        assert _formula_ids(service, expression) == ["SUB001", "SUB002", "SUB003", "SUB004"]
+        custom_function_registry.install(
+            [compile_custom_function("def EVEN_AGE(age):\n    return int(age) > 30")]
+        )
+        assert _formula_ids(service, expression) == ["SUB001", "SUB003"]
+        assert filter_expression_custom_functions(expression) == ("EVEN_AGE",)
+        custom_function_registry.clear()
+        with pytest.raises(TableViewError, match="公式条件无效"):
+            _formula_ids(service, expression)
+        assert filter_expression_custom_functions(expression) == ()
+    finally:
+        custom_function_registry.clear()
+
+
+def test_filter_columns_include_formula_references() -> None:
+    expression = _formula_expression(
+        '[age] > 28 AND [site] = "A"',
+        extra=(FilterCondition("score", ">", 1, "plain"),),
+    )
+    assert filter_expression_columns(expression) == ("age", "site", "score")
+    broken = FilterCondition("", "formula", "[age] +", "broken")
+    assert filter_condition_columns(broken) is None
+    assert filter_condition_columns(FilterCondition("age", ">", 1, "x")) == ("age",)
+    assert filter_expression_columns(_formula_expression("[age] +")) == ()
+
+
+# ---- formula sort (G2) -------------------------------------------------------
+
+from core.table_view_service import sort_rule_columns
+
+
+def _sorted_ids(service: TableViewService, *rules: SortRule) -> list[str]:
+    result = service.apply_state(service.default_state().with_sort_rules(rules))
+    return _result_frame(service, result)["easyqcid"].tolist()
+
+
+def test_formula_sort_orders_by_the_formula_result() -> None:
+    source = _source().assign(fd=[0.1, 0.45, None, 0.32])
+    service = TableViewService(source)
+    assert _sorted_ids(service, SortRule("", True, "ABS([fd] - 0.3)")) == [
+        "SUB004",
+        "SUB002",
+        "SUB001",
+        "SUB003",
+    ]
+    # Formula keys mix with column keys; blanks sort last either way.
+    assert _sorted_ids(
+        service, SortRule("", False, "[age] > 30"), SortRule("fd", False)
+    ) == ["SUB002", "SUB004", "SUB001", "SUB003"]
+    state = service.validate_state(
+        service.default_state().with_sort_rules((SortRule("", True, "  LEN([site])  "),))
+    )
+    assert state.sort_rules == (SortRule("", True, "LEN([site])"),)
+
+
+@pytest.mark.parametrize(
+    ("rules", "message"),
+    [
+        ((SortRule("", True, "   "),), "排序公式不能为空"),
+        ((SortRule("", True, "[nope]"),), "排序公式无效：未知列: nope"),
+        ((SortRule("", True, "VALUE([site])"),), "排序公式有 3 行出错，例如 SUB001："),
+        ((SortRule("", True, 'IF([age] > 30, "old", 1)'),), "排序公式的结果类型不一致（数字、文本）"),
+        ((SortRule("", True, "[age]"), SortRule("", False, "[age]")), "多列排序不能重复使用同一个公式"),
+    ],
+)
+def test_invalid_formula_sorts_are_reported(rules, message: str) -> None:
+    service = TableViewService(_source())
+    with pytest.raises(TableViewError) as excinfo:
+        service.apply_state(service.default_state().with_sort_rules(rules))
+    assert str(excinfo.value).startswith(message)
+
+
+def test_sort_rule_columns() -> None:
+    assert sort_rule_columns(SortRule("age")) == ("age",)
+    assert sort_rule_columns(SortRule("", True, "[age] + LEN([site])")) == ("age", "site")
+    assert sort_rule_columns(SortRule("", True, "[age] +")) is None

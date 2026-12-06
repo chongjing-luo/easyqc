@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from core.app_services import build_app_services
 from gui_qt.application import build_product_window
+from tests.test_gui_qt.table_text import cell
 
 
 def test_import_formula_keeps_leading_zero_after_commit_and_window_reload(
@@ -32,8 +33,8 @@ def test_import_formula_keeps_leading_zero_after_commit_and_window_reload(
         dialog.editor.set_formula(expression)
         qtbot.mouseClick(dialog.preview_button, Qt.LeftButton)
         if name == "code":
-            assert dialog.preview_table.item(0, 2).text() == "02"
-            assert dialog.preview_table.item(1, 2).text() == "01"
+            assert cell(dialog.preview_table, 0, 2) == "02"
+            assert cell(dialog.preview_table, 1, 2) == "01"
         qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
         qtbot.waitUntil(lambda: name in page.draft.columns)
         qtbot.waitUntil(lambda: not dialog.task_controller.busy and not dialog.isVisible())

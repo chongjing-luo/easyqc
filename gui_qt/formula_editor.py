@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Callable
 
 from PySide6.QtCore import Signal, Slot
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QTextCursor, QFontDatabase
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.custom_functions import CUSTOM_FUNCTION_CATEGORY, custom_function_registry
 from core.formula_engine import FormulaEngine
 from core.formula_parser import FormulaError, FormulaParser
 from gui_qt.formula_templates import (
@@ -103,7 +104,8 @@ class FormulaQuickTemplatePanel(QWidget):
         self.generate_button = QPushButton("生成公式", self)
         self.generate_button.setObjectName("generateQuickFormula")
         self.generate_button.setAccessibleName("用快捷模板生成公式")
-        set_button_role(self.generate_button, "primary")
+        # Secondary: the dialog's own commit button is the one primary action.
+        set_button_role(self.generate_button, "secondary")
         action_row.addWidget(self.generate_button)
         layout.addLayout(action_row)
         layout.addStretch(1)
@@ -431,7 +433,11 @@ class FormulaEditorWidget(QWidget):
         self,
         columns: tuple[str, ...],
         parent: QWidget | None = None,
+        *,
+        side_by_side: bool = False,
     ) -> None:
+        """``side_by_side`` puts the current formula beside the tools (saves height)."""
+
         super().__init__(parent)
         normalized_columns = tuple(str(column) for column in columns)
         if not normalized_columns:
@@ -443,9 +449,9 @@ class FormulaEditorWidget(QWidget):
         self.setObjectName("formulaEditor")
         self.setAccessibleName("EasyQC 公式编辑器")
 
-        layout = QVBoxLayout(self)
+        layout = QHBoxLayout(self) if side_by_side else QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(12 if side_by_side else 8)
 
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("formulaModes")
@@ -453,17 +459,23 @@ class FormulaEditorWidget(QWidget):
         self.quick_panel = FormulaQuickTemplatePanel(self._columns, self.tabs)
         self.tabs.addTab(self.quick_panel, "快捷模板")
         self.tabs.addTab(self._build_advanced_page(), "高级公式")
-        layout.addWidget(self.tabs)
+        # The tab area is as tall as the page shown, not the tallest page.
+        self.tabs.currentChanged.connect(self._fit_tabs_to_current)
+        self._fit_tabs_to_current()
+        layout.addWidget(self.tabs, 1 if side_by_side else 0)
 
         formula_group = QGroupBox("当前公式", self)
         formula_group.setObjectName("currentFormulaGroup")
+        formula_group.setProperty("groupStyle", "flat")
         formula_layout = QVBoxLayout(formula_group)
+        formula_layout.setContentsMargins(0, 0, 0, 0)
+        formula_layout.setSpacing(6)
         helper = QLabel(
-            "公式只计算当前表格中的值；不会运行 Python、SQL、正则或文件操作。",
+            "公式只计算当前表格中的值；除内置函数（含 REGEX 正则函数）外，还可以使用“设置 › 函数库”中用 Python 添加的函数。",
             formula_group,
         )
         helper.setWordWrap(True)
-        helper.setProperty("role", "secondary")
+        helper.setProperty("role", "meta")
         formula_layout.addWidget(helper)
         self.formula_edit = QPlainTextEdit(formula_group)
         self.formula_edit.setObjectName("formulaText")
@@ -472,6 +484,10 @@ class FormulaEditorWidget(QWidget):
             '例如：IF([site] = "A", UPPER([filename]), [filename])'
         )
         self.formula_edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        # Brackets, quotes and commas line up in a fixed-pitch face.
+        formula_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        formula_font.setPointSizeF(max(formula_font.pointSizeF(), self.font().pointSizeF()))
+        self.formula_edit.setFont(formula_font)
         self.formula_edit.setSizePolicy(
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Expanding,
@@ -524,7 +540,12 @@ class FormulaEditorWidget(QWidget):
         self.function_combo.setObjectName("formulaFunction")
         self.function_combo.setAccessibleName("要插入的公式函数")
         for spec in FormulaEngine.function_catalog():
-            self.function_combo.addItem(spec.name, spec.name)
+            label = (
+                f"{spec.name}（自定义）"
+                if spec.category == CUSTOM_FUNCTION_CATEGORY
+                else spec.name
+            )
+            self.function_combo.addItem(label, spec.name)
         self.insert_function_button = QPushButton("插入函数", function_row)
         self.insert_function_button.setAccessibleName("在光标处插入所选函数")
         function_layout.addWidget(self.function_combo, 1)
@@ -533,7 +554,11 @@ class FormulaEditorWidget(QWidget):
         layout.addLayout(column_form)
 
         details = QGroupBox("函数说明", page)
+        details.setObjectName("formulaFunctionDetails")
+        details.setProperty("panel", "subtle")
         details_layout = QVBoxLayout(details)
+        details_layout.setContentsMargins(12, 10, 12, 10)
+        details_layout.setSpacing(4)
         self.function_signature = QLabel(details)
         self.function_signature.setObjectName("formulaFunctionSignature")
         self.function_signature.setAccessibleName("公式函数签名")
@@ -549,8 +574,15 @@ class FormulaEditorWidget(QWidget):
         self.function_example.setAccessibleName("公式函数示例")
         self.function_example.setWordWrap(True)
         details_layout.addWidget(self.function_signature)
+        self.function_note = QLabel(details)
+        self.function_note.setObjectName("formulaFunctionNote")
+        self.function_note.setAccessibleName("公式函数备注")
+        self.function_note.setProperty("role", "secondary")
+        self.function_note.setWordWrap(True)
+        self.function_note.hide()
         details_layout.addWidget(self.function_description)
         details_layout.addWidget(self.function_example)
+        details_layout.addWidget(self.function_note)
         layout.addWidget(details)
         layout.addStretch(1)
 
@@ -561,6 +593,21 @@ class FormulaEditorWidget(QWidget):
         self.insert_function_button.clicked.connect(self._insert_function)
         self._update_function_details()
         return page
+
+    @Slot()
+    def _fit_tabs_to_current(self, _index: int | None = None) -> None:
+        current = self.tabs.currentIndex()
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            policy = page.sizePolicy()
+            policy.setVerticalPolicy(
+                QSizePolicy.Policy.Preferred
+                if index == current
+                else QSizePolicy.Policy.Ignored
+            )
+            page.setSizePolicy(policy)
+            page.updateGeometry()
+        self.tabs.updateGeometry()
 
     def formula(self) -> str:
         return self.formula_edit.toPlainText().strip()
@@ -628,13 +675,29 @@ class FormulaEditorWidget(QWidget):
     def _update_function_details(self) -> None:
         name = str(self.function_combo.currentData())
         spec = next(
-            item
-            for item in FormulaEngine.function_catalog()
-            if item.name == name
+            (
+                item
+                for item in FormulaEngine.function_catalog()
+                if item.name == name
+            ),
+            None,
         )
+        if spec is None:  # a custom function removed while the editor is open
+            self.function_signature.setText(name)
+            self.function_description.clear()
+            self.function_example.clear()
+            self.function_note.hide()
+            return
         self.function_signature.setText(spec.signature)
         self.function_description.setText(spec.description_zh)
         self.function_example.setText(f"示例：{spec.example}")
+        note = (
+            custom_function_registry.builtin_note(spec.name)
+            if spec.category != CUSTOM_FUNCTION_CATEGORY
+            else ""
+        )
+        self.function_note.setText(f"备注：{note}" if note else "")
+        self.function_note.setVisible(bool(note))
 
     @Slot()
     def _insert_column(self) -> None:

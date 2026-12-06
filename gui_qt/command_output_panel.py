@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 from typing import Any
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFontDatabase,
+    QImage,
+    QPainter,
+    QPixmap,
     QTextCharFormat,
     QTextCursor,
 )
@@ -17,14 +31,20 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
-    QPushButton,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from core.command_output import CommandOutputBatch, CommandOutputEvent
-from gui_qt.i18n import LanguageController, get_or_create_language_controller
+from gui_qt.i18n import (
+    LanguageController,
+    get_or_create_language_controller,
+    protect_user_text,
+)
+from gui_qt.icons import glyph_icon
+from gui_qt.theme import PALETTE, set_label_tone
 
 
 _KIND_PREFIXES = {
@@ -44,6 +64,76 @@ _KIND_FOREGROUNDS = {
     "warning": "#806A20",
 }
 _DEFAULT_FOREGROUND = "#354052"
+_STATUS_DOT_SIZE = 9
+_HEADER_ICON_SIZE = 16
+_HEADER_BUTTON_SIZE = 26
+_MAX_COMMAND_NAME_CHARACTERS = 40
+_DOT_COLORS = {
+    "idle": PALETTE["border_hover"],
+    "running": PALETTE["primary"],
+    "success": PALETTE["success"],
+    "stopped": PALETTE["text_tertiary"],
+    "failed": PALETTE["danger"],
+    "attention": PALETTE["warning"],
+}
+
+
+def command_display_name(command: str) -> str:
+    """Return a short program name for one rendered command line."""
+
+    text = str(command).strip()
+    if not text:
+        return ""
+    # Only the program name is needed, so Windows separators are normalized
+    # before POSIX tokenizing (which would otherwise treat them as escapes).
+    normalized = text.replace("\\", "/")
+    try:
+        tokens = shlex.split(normalized, posix=True)
+    except ValueError:
+        tokens = normalized.split()
+    first = tokens[0] if tokens else normalized
+    name = os.path.basename(first.rstrip("/")) or first
+    if len(name) > _MAX_COMMAND_NAME_CHARACTERS:
+        name = name[: _MAX_COMMAND_NAME_CHARACTERS - 1] + "…"
+    return name
+
+
+def status_dot_pixmap(color: str, size: int, dpr: float) -> QPixmap:
+    """Return one filled status circle that fills most of ``size``."""
+
+    ratio = max(1.0, float(dpr))
+    pixels = max(1, round(size * ratio))
+    image = QImage(pixels, pixels, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        inset = pixels * 0.1
+        painter.drawEllipse(image.rect().toRectF().adjusted(inset, inset, -inset, -inset))
+    finally:
+        painter.end()
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(ratio)
+    return pixmap
+
+
+class _HeaderClickFilter(QObject):
+    """Toggle the panel when the status strip itself is clicked."""
+
+    def __init__(self, panel: "QtCommandOutputPanel") -> None:
+        super().__init__(panel)
+        self._panel = panel
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            self._panel.set_expanded(not self._panel.expanded)
+            return True
+        return False
 
 
 class QtCommandOutputPanel(QWidget):
@@ -93,6 +183,9 @@ class QtCommandOutputPanel(QWidget):
         self._expanded = True
         self._log_path = None
         self._running_execution_ids: set[str] = set()
+        self._command_names: dict[str, str] = {}
+        self._running_order: list[str] = []
+        self._last_exit: tuple[int, bool, Any, str] | None = None
         self._status_kind = "waiting"
         self._status_detail = ""
         self._status_log_available = False
@@ -112,19 +205,21 @@ class QtCommandOutputPanel(QWidget):
     def _build_ui(self, maximum_blocks: int) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(0)
 
+        # Status strip: always visible, quiet, and clickable as a whole.
         self.header_widget = QWidget(self)
         self.header_widget.setObjectName("commandOutputHeader")
+        self.header_widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.header_widget.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.header_widget.setCursor(Qt.CursorShape.PointingHandCursor)
         header = QHBoxLayout(self.header_widget)
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(6)
+        header.setContentsMargins(12, 3, 6, 3)
+        header.setSpacing(8)
 
-        self.toggle_button = QToolButton(self.header_widget)
-        self.toggle_button.setObjectName("commandOutputToggle")
-        self.toggle_button.setCheckable(True)
-        self.toggle_button.setChecked(True)
-        self.toggle_button.setText("收起")
+        self.status_dot = QLabel(self.header_widget)
+        self.status_dot.setObjectName("commandOutputStatusDot")
+        self.status_dot.setFixedSize(_STATUS_DOT_SIZE, _STATUS_DOT_SIZE)
 
         self.title_label = QLabel("命令输出", self.header_widget)
         self.title_label.setObjectName("commandOutputTitle")
@@ -132,39 +227,48 @@ class QtCommandOutputPanel(QWidget):
 
         self.running_label = QLabel("运行中 0", self.header_widget)
         self.running_label.setObjectName("commandOutputRunningCount")
-        self.running_label.setProperty("role", "secondary")
+        self.running_label.setProperty("role", "pill")
+        self.running_label.setProperty("tone", "accent")
+        self.running_label.setVisible(False)
 
-        self.copy_button = QPushButton("复制全部", self.header_widget)
-        self.copy_button.setObjectName("commandOutputCopyAll")
+        self.summary_label = QLabel("", self.header_widget)
+        self.summary_label.setObjectName("commandOutputSummary")
+        self.summary_label.setProperty("role", "secondary")
+        self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        protect_user_text(self.summary_label, "text", "toolTip")
 
-        self.clear_button = QPushButton("清空显示", self.header_widget)
-        self.clear_button.setObjectName("commandOutputClear")
-
-        self.open_log_button = QPushButton("打开日志", self.header_widget)
-        self.open_log_button.setObjectName("commandOutputOpenLog")
+        self.copy_button = self._header_button("commandOutputCopyAll", "copy")
+        self.clear_button = self._header_button("commandOutputClear", "eraser")
+        self.open_log_button = self._header_button(
+            "commandOutputOpenLog",
+            "open-external",
+        )
         self.open_log_button.setEnabled(False)
+        self.toggle_button = self._header_button(
+            "commandOutputToggle",
+            "chevron-down",
+        )
+        self.toggle_button.setCheckable(True)
+        self.toggle_button.setChecked(True)
+        self.toggle_button.setText("收起")
 
-        for control in (
-            self.toggle_button,
-            self.copy_button,
-            self.clear_button,
-            self.open_log_button,
-        ):
-            control.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        header.addWidget(self.toggle_button)
+        header.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.title_label)
-        header.addWidget(self.running_label)
-        header.addStretch(1)
+        header.addWidget(self.running_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addWidget(self.summary_label, 1)
         header.addWidget(self.copy_button)
         header.addWidget(self.clear_button)
         header.addWidget(self.open_log_button)
+        header.addWidget(self.toggle_button)
         layout.addWidget(self.header_widget)
+        self._header_click_filter = _HeaderClickFilter(self)
+        self.header_widget.installEventFilter(self._header_click_filter)
 
         self.body_widget = QWidget(self)
         self.body_widget.setObjectName("commandOutputBody")
         body = QVBoxLayout(self.body_widget)
-        body.setContentsMargins(0, 0, 0, 0)
+        body.setContentsMargins(0, 6, 0, 0)
         body.setSpacing(4)
 
         self.status_label = QLabel("等待命令输出", self.body_widget)
@@ -196,6 +300,31 @@ class QtCommandOutputPanel(QWidget):
         self.copy_button.clicked.connect(self.copy_all)
         self.clear_button.clicked.connect(self.clear_display)
         self.open_log_button.clicked.connect(self.open_log)
+        self._render_summary()
+
+    def _header_button(self, object_name: str, glyph: str) -> QToolButton:
+        """Icon-only quiet button; its text stays the accessible label."""
+
+        button = QToolButton(self.header_widget)
+        button.setObjectName(object_name)
+        button.setProperty("role", "quiet")
+        button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        button.setIcon(self._glyph_icon(glyph))
+        button.setIconSize(QSize(_HEADER_ICON_SIZE, _HEADER_ICON_SIZE))
+        button.setFixedSize(_HEADER_BUTTON_SIZE, _HEADER_BUTTON_SIZE)
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        button.setCursor(Qt.CursorShape.ArrowCursor)
+        return button
+
+    @staticmethod
+    def _glyph_icon(glyph: str):
+        return glyph_icon(
+            glyph,
+            PALETTE["text_secondary"],
+            active_color=PALETTE["text"],
+            disabled_color=PALETTE["text_disabled"],
+            size=_HEADER_ICON_SIZE,
+        )
 
     @property
     def last_sequence(self) -> int:
@@ -221,10 +350,17 @@ class QtCommandOutputPanel(QWidget):
         changed = normalized != self._expanded
         self._expanded = normalized
         if self.toggle_button.isChecked() != normalized:
-            blocker = QSignalBlocker(self.toggle_button)
-            self.toggle_button.setChecked(normalized)
-            del blocker
+            previous = self.toggle_button.blockSignals(True)
+            try:
+                self.toggle_button.setChecked(normalized)
+            finally:
+                self.toggle_button.blockSignals(previous)
         self.body_widget.setVisible(normalized)
+        for button in (self.copy_button, self.clear_button, self.open_log_button):
+            button.setVisible(normalized)
+        self.header_widget.setProperty("expanded", normalized)
+        self.header_widget.style().unpolish(self.header_widget)
+        self.header_widget.style().polish(self.header_widget)
         if normalized:
             self.toggle_button.setText(
                 self.language.tr("command_output.action.collapse")
@@ -232,6 +368,7 @@ class QtCommandOutputPanel(QWidget):
             self.toggle_button.setAccessibleName(
                 self.language.tr("command_output.accessible.collapse")
             )
+            self.toggle_button.setIcon(self._glyph_icon("chevron-down"))
         else:
             self.toggle_button.setText(
                 self.language.tr("command_output.action.expand")
@@ -239,6 +376,8 @@ class QtCommandOutputPanel(QWidget):
             self.toggle_button.setAccessibleName(
                 self.language.tr("command_output.accessible.expand")
             )
+            self.toggle_button.setIcon(self._glyph_icon("chevron-up"))
+        self.toggle_button.setToolTip(self.toggle_button.text())
         if changed:
             self.expandedChanged.emit(normalized)
 
@@ -278,8 +417,21 @@ class QtCommandOutputPanel(QWidget):
             rendered_events.append((event.kind, self._format_event(event)))
             if event.kind == "start":
                 self._running_execution_ids.add(event.execution_id)
+                self._running_order.append(event.execution_id)
+            elif event.kind == "command":
+                self._command_names[event.execution_id] = command_display_name(
+                    event.text
+                )
             elif event.kind == "exit":
                 self._running_execution_ids.discard(event.execution_id)
+                if event.execution_id in self._running_order:
+                    self._running_order.remove(event.execution_id)
+                self._last_exit = (
+                    int(event.returncode) if event.returncode is not None else 0,
+                    bool(getattr(event, "stop_requested", False)),
+                    event.timestamp,
+                    self._command_names.get(event.execution_id, ""),
+                )
 
         self._insert_formatted_lines(rendered_events)
         if was_at_bottom:
@@ -411,14 +563,119 @@ class QtCommandOutputPanel(QWidget):
         self.status_label.setProperty("role", role)
         self.status_label.style().unpolish(self.status_label)
         self.status_label.style().polish(self.status_label)
+        self._render_summary()
+
+    def _health_summary(self) -> str:
+        """Short collapsed-strip wording for a log/refresh problem, if any."""
+
+        if self._status_kind == "refresh_error":
+            return self.language.tr("command_output.summary.refresh_failed")
+        if self._status_kind in {"open_unavailable", "open_error"}:
+            return self.language.tr("command_output.summary.log_unavailable")
+        if self._status_kind == "health":
+            if not self._status_log_available:
+                return self.language.tr("command_output.summary.log_unavailable")
+            if self._status_detail:
+                return self.language.tr("command_output.summary.warning")
+        return ""
+
+    def summary_state(self) -> str:
+        """Return idle, running, success, stopped, failed or attention."""
+
+        if self._running_execution_ids:
+            return "running"
+        if self._last_exit is not None:
+            returncode, stop_requested, _timestamp, _name = self._last_exit
+            if stop_requested:
+                state = "stopped"
+            elif returncode == 0:
+                state = "success"
+            else:
+                return "failed"
+        else:
+            state = "idle"
+        if self._health_summary():
+            return "attention"
+        return state
+
+    def _render_summary(self) -> None:
+        if not hasattr(self, "summary_label"):
+            return
+        parts: list[str] = []
+        if self._running_execution_ids:
+            latest = next(
+                (
+                    execution_id
+                    for execution_id in reversed(self._running_order)
+                    if execution_id in self._running_execution_ids
+                ),
+                "",
+            )
+            name = self._command_names.get(latest, "")
+            if name:
+                parts.append(
+                    self.language.tr("command_output.summary.running", name=name)
+                )
+        elif self._last_exit is not None:
+            returncode, stop_requested, timestamp, _name = self._last_exit
+            time_text = timestamp.strftime("%H:%M") if timestamp else ""
+            if stop_requested:
+                parts.append(
+                    self.language.tr("command_output.summary.stopped", time=time_text)
+                )
+            elif returncode == 0:
+                parts.append(
+                    self.language.tr("command_output.summary.finished", time=time_text)
+                )
+            else:
+                parts.append(
+                    self.language.tr(
+                        "command_output.summary.failed",
+                        code=returncode,
+                        time=time_text,
+                    )
+                )
+        health = self._health_summary()
+        if health:
+            parts.append(health)
+        state = self.summary_state()
+        text = " · ".join(parts)
+        self.summary_label.setText(text)
+        tooltip = "\n".join(
+            line for line in (text, self.status_label.text()) if line
+        )
+        self.summary_label.setToolTip(tooltip)
+        set_label_tone(
+            self.summary_label,
+            "error" if state == "failed" else "secondary",
+        )
+        self.status_dot.setPixmap(
+            status_dot_pixmap(
+                _DOT_COLORS[state],
+                _STATUS_DOT_SIZE,
+                self.devicePixelRatioF(),
+            )
+        )
+        self.status_dot.setToolTip(tooltip)
+        self.status_dot.setAccessibleName(
+            self.language.tr(f"command_output.state.{state}")
+        )
+        self.header_widget.setToolTip(
+            self.language.tr("command_output.accessible.expand")
+            if not self._expanded
+            else ""
+        )
 
     def _render_running_count(self) -> None:
+        count = len(self._running_execution_ids)
         self.running_label.setText(
             self.language.tr(
                 "command_output.running",
-                count=len(self._running_execution_ids),
+                count=count,
             )
         )
+        self.running_label.setVisible(count > 0)
+        self._render_summary()
 
     @Slot()
     def retranslate_ui(self, _language: str | None = None) -> None:
@@ -449,6 +706,11 @@ class QtCommandOutputPanel(QWidget):
         )
         self.open_log_button.setAccessibleName(
             self.language.tr("command_output.accessible.open_log")
+        )
+        for button in (self.copy_button, self.clear_button, self.open_log_button):
+            button.setToolTip(button.text())
+        self.summary_label.setAccessibleName(
+            self.language.tr("command_output.accessible.summary")
         )
         self.status_label.setAccessibleName(
             self.language.tr("command_output.accessible.status")

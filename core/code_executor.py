@@ -660,6 +660,18 @@ class CodeExecutor:
         self._finalized_process_ids.add(process.pid)
         return events
 
+    def _mark_stop_requested(self, process: subprocess.Popen) -> None:
+        """Flag an EasyQC-initiated stop; never blocks the termination itself."""
+
+        execution_id = self._process_execution_ids.get(process.pid)
+        if execution_id is None or process.pid in self._finalized_process_ids:
+            return
+        try:
+            self._output_journal().mark_stop_requested(execution_id)
+        except Exception:
+            # The flag is presentation metadata; process cleanup must proceed.
+            pass
+
     def _forget_process(self, process: subprocess.Popen) -> None:
         if (
             process.pid in self._process_execution_ids
@@ -938,6 +950,7 @@ class CodeExecutor:
                     self._forget_process(process)
                     continue
 
+                self._mark_stop_requested(process)
                 if self.system == "Windows":
                     process.terminate()
                 else:
@@ -1007,6 +1020,21 @@ class CodeExecutor:
         if self._command_output_journal is not None:
             self._command_output_journal.close()
         self._closed = True
+
+
+def template_variable_names(template: str) -> set[str]:
+    """Names written as ``${name}``, ``{name}`` or ``$name`` in one template."""
+
+    names: set[str] = set()
+    for match in CodeExecutor._PLACEHOLDER.finditer(str(template or "")):
+        name = (
+            match.group("dollar_brace")
+            or match.group("brace")
+            or match.group("bare")
+        )
+        if name:
+            names.add(name)
+    return names
 
 
 def validate_template_columns(code: str, available_columns: set[str]) -> list[str]:

@@ -14,11 +14,16 @@ import numpy as np
 import pandas as pd
 from pandas.api import types as ptypes
 
+from core.custom_functions import custom_function_registry
+from core.formula_engine import FormulaEngine
+from core.formula_parser import FormulaError, FormulaParser
 from models.table_view_state import (
+    FORMULA_FILTER_OPERATOR,
     ColumnKind,
     ColumnProfile,
     ColumnViewState,
     FilterCondition,
+    SortRule,
     FilterExpression,
     FilterGroup,
     MAX_FILTER_CONDITIONS,
@@ -46,6 +51,76 @@ _OPERATORS_BY_KIND = {
     ColumnKind.BOOLEAN: _COMMON_OPERATORS,
     ColumnKind.DATETIME: _COMMON_OPERATORS | {">", ">=", "<", "<=", "between"},
 }
+_FORMULA_MASK_CACHE_LIMIT = 16
+_FORMULA_ERROR_EXAMPLES = 3
+_SORT_KIND_LABELS = {"text": "文本", "number": "数字", "boolean": "真假", "date": "日期"}
+
+
+def filter_condition_columns(condition: FilterCondition) -> tuple[str, ...] | None:
+    """Return the columns one condition reads.
+
+    A formula condition reads every column its formula names; ``None`` means
+    the formula text does not parse.
+    """
+
+    if condition.operator == FORMULA_FILTER_OPERATOR:
+        try:
+            return tuple(FormulaParser().parse(str(condition.value)).referenced_columns)
+        except (FormulaError, TypeError, ValueError):
+            return None
+    return (condition.column,)
+
+
+def sort_rule_columns(rule: SortRule) -> tuple[str, ...] | None:
+    """Return the columns one sort rule reads (``None``: formula does not parse)."""
+
+    if rule.formula:
+        try:
+            return tuple(FormulaParser().parse(rule.formula).referenced_columns)
+        except (FormulaError, TypeError, ValueError):
+            return None
+    return (rule.column,)
+
+
+def filter_expression_columns(expression: FilterExpression) -> tuple[str, ...]:
+    """Return the columns a filter reads, including those named in formulas.
+
+    Formula text that does not parse contributes no columns; validating the
+    filter against a table reports that error separately.
+    """
+
+    columns: list[str] = []
+    for group in getattr(expression, "groups", ()):
+        for condition in getattr(group, "conditions", ()):
+            if not isinstance(condition, FilterCondition):
+                continue
+            for name in filter_condition_columns(condition) or ():
+                if isinstance(name, str) and name and name not in columns:
+                    columns.append(name)
+    return tuple(columns)
+
+
+def filter_expression_custom_functions(expression: FilterExpression) -> tuple[str, ...]:
+    """Return installed custom function names used by formula conditions."""
+
+    names: list[str] = []
+    installed = custom_function_registry.names()
+    parser = FormulaParser()
+    for group in getattr(expression, "groups", ()):
+        for condition in getattr(group, "conditions", ()):
+            if (
+                not isinstance(condition, FilterCondition)
+                or condition.operator != FORMULA_FILTER_OPERATOR
+            ):
+                continue
+            try:
+                parsed = parser.parse(str(condition.value))
+            except (FormulaError, TypeError, ValueError):
+                continue
+            for name in sorted(parsed.functions & installed):
+                if name not in names:
+                    names.append(name)
+    return tuple(names)
 
 
 class TableViewService:
@@ -58,6 +133,8 @@ class TableViewService:
             duplicates = source.columns[source.columns.duplicated()].tolist()
             raise TableViewError(f"表格包含重复列名: {duplicates}")
         self._source = source.copy(deep=True)
+        self._formula_masks: dict[tuple[str, int], pd.Series] = {}
+        self._formula_values: dict[tuple[str, int], pd.Series] = {}
         self._distinct_value_limit = distinct_value_limit
         self._profiles = self._profile_columns()
         self._profile_by_name = {profile.name: profile for profile in self._profiles}
@@ -77,6 +154,11 @@ class TableViewService:
     @property
     def source_total(self) -> int:
         return len(self._source)
+
+    def source_frame(self) -> pd.DataFrame:
+        """Return a detached copy of the whole source table."""
+
+        return self._source.copy(deep=True)
 
     def default_state(self, page_size: int = 200) -> TableViewState:
         source_order = tuple(str(column) for column in self._source.columns)
@@ -102,11 +184,18 @@ class TableViewService:
 
         if normalized.sort_rules and len(source_positions):
             helper = self._helper_column_name()
-            sort_columns = [rule.column for rule in normalized.sort_rules]
-            sort_frame = (
-                self._source.loc[:, sort_columns]
-                .iloc[source_positions]
-                .copy()
+            sort_columns: list[str] = []
+            keys: dict[str, pd.Series] = {}
+            for index, rule in enumerate(normalized.sort_rules):
+                if rule.formula:
+                    name = f"{helper}formula{index}"
+                    keys[name] = self._sort_formula_values(rule.formula).iloc[source_positions]
+                else:
+                    name = f"{helper}column{index}"
+                    keys[name] = self._source[rule.column].iloc[source_positions]
+                sort_columns.append(name)
+            sort_frame = pd.DataFrame(
+                {name: series.reset_index(drop=True) for name, series in keys.items()}
             )
             sort_frame[helper] = source_positions
             sort_frame = sort_frame.sort_values(
@@ -154,9 +243,11 @@ class TableViewService:
         stop = actual_offset + actual_limit
         window_positions = result.source_positions[actual_offset:stop]
         return RowWindow(
+            # Rows first: copying only the window keeps scrolling through a
+            # large table cheap (a column projection first would copy every row).
             dataframe=(
-                self._source.loc[:, list(selected_columns)]
-                .iloc[window_positions]
+                self._source.iloc[window_positions]
+                .loc[:, list(selected_columns)]
                 .copy()
                 .reset_index(drop=True)
             ),
@@ -249,15 +340,32 @@ class TableViewService:
                 for condition in group.conditions
             )
         sort_columns: list[str] = []
+        sort_formulas: list[str] = []
+        sort_rules: list[SortRule] = []
         for rule in state.sort_rules:
+            if not isinstance(rule, SortRule):
+                raise TableViewError("每条排序规则必须是 SortRule")
+            if rule.formula or not rule.column:
+                text = rule.formula.strip() if isinstance(rule.formula, str) else ""
+                if not text:
+                    raise TableViewError("排序公式不能为空")
+                # Evaluated now (cached) so the editor can point at the rule.
+                self._sort_formula_values(text)
+                sort_formulas.append(text)
+                sort_rules.append(replace(rule, column="", formula=text))
+                continue
             self._require_column(rule.column)
             sort_columns.append(rule.column)
+            sort_rules.append(rule)
         if len(set(sort_columns)) != len(sort_columns):
             raise TableViewError("多列排序不能重复使用同一列")
+        if len(set(sort_formulas)) != len(sort_formulas):
+            raise TableViewError("多列排序不能重复使用同一个公式")
         return replace(
             state,
             conditions=conditions,
             filter=normalized_filter,
+            sort_rules=tuple(sort_rules),
         )
 
     def validate_qc_identity(
@@ -449,6 +557,27 @@ class TableViewService:
     def _normalize_condition(self, condition: FilterCondition) -> FilterCondition:
         if not isinstance(condition, FilterCondition):
             raise TableViewError("每个筛选条件必须是 FilterCondition")
+        if condition.operator.strip().lower() == FORMULA_FILTER_OPERATOR:
+            text = condition.value.strip() if isinstance(condition.value, str) else ""
+            if not text:
+                raise TableViewError("公式条件不能为空")
+            if condition.enabled:
+                # Evaluating here (cached) lets the editor point at the
+                # failing condition; disabled ones only need valid syntax.
+                self._formula_mask(text)
+            else:
+                try:
+                    parsed = FormulaParser().parse(text)
+                except FormulaError as exc:
+                    raise TableViewError(f"公式条件无效：{exc}") from exc
+                for column in parsed.referenced_columns:
+                    self._require_column(column)
+            return replace(
+                condition,
+                column="",
+                operator=FORMULA_FILTER_OPERATOR,
+                value=text,
+            )
         self._require_column(condition.column)
         profile = self._profile_by_name[condition.column]
         operator = condition.operator.strip().lower()
@@ -581,7 +710,100 @@ class TableViewService:
         except (TypeError, ValueError) as exc:
             raise TableViewError(f"列 '{profile.name}' 需要日期/时间，收到: {value!r}") from exc
 
+    def _evaluate_formula(self, text: str, noun: str) -> pd.Series:
+        """Evaluate ``text`` over the whole source; any row error is reported.
+
+        ``noun`` names the use in messages (公式条件 / 排序公式).
+        """
+
+        try:
+            evaluation = FormulaEngine().evaluate(self._source, text)
+        except FormulaError as exc:
+            raise TableViewError(f"{noun}无效：{exc}") from exc
+        errors = evaluation.errors
+        failed = errors.notna()
+        if bool(failed.any()):
+            examples = []
+            identities = (
+                self._source["easyqcid"].astype("string")
+                if "easyqcid" in self._source.columns
+                else None
+            )
+            for position in np.flatnonzero(failed.to_numpy())[:_FORMULA_ERROR_EXAMPLES]:
+                label = (
+                    str(identities.iloc[position])
+                    if identities is not None
+                    else f"第 {position + 1} 行"
+                )
+                examples.append(f"{label}：{errors.iloc[position]}")
+            raise TableViewError(
+                f"{noun}有 {int(failed.sum()):,} 行出错，例如 "
+                + "；".join(examples)
+                + "。可以用 IFERROR 给出错的行一个结果"
+            )
+        values = evaluation.values
+        values.index = self._source.index
+        return values
+
+    def _sort_formula_values(self, text: str) -> pd.Series:
+        """Sort keys from one formula over the whole source (cached)."""
+
+        key = (text, custom_function_registry.version)
+        cache = self._formula_values
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        values = self._evaluate_formula(text, "排序公式")
+        if values.dtype == object:
+            kinds = {
+                "text" if isinstance(value, str)
+                else "boolean" if isinstance(value, (bool, np.bool_))
+                else "number" if isinstance(value, (int, float, np.number))
+                else "date" if isinstance(value, (pd.Timestamp, np.datetime64)) or hasattr(value, "isoformat")
+                else type(value).__name__
+                for value in values.dropna().tolist()
+            }
+            if len(kinds) > 1:
+                raise TableViewError(
+                    "排序公式的结果类型不一致（"
+                    + "、".join(_SORT_KIND_LABELS.get(kind, kind) for kind in sorted(kinds))
+                    + "），无法比较大小；可以用 TEXT 或 VALUE 把结果统一成一种类型"
+                )
+        if len(cache) >= _FORMULA_MASK_CACHE_LIMIT:
+            cache.pop(next(iter(cache)))
+        cache[key] = values
+        return values
+
+    def _formula_mask(self, text: str) -> pd.Series:
+        """Evaluate one boolean formula over the whole source (cached)."""
+
+        key = (text, custom_function_registry.version)
+        cache = self._formula_masks
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        values = self._evaluate_formula(text, "公式条件")
+        present = values.dropna()
+        if not (
+            ptypes.is_bool_dtype(values.dtype)
+            or all(isinstance(value, (bool, np.bool_)) for value in present.tolist())
+        ):
+            raise TableViewError(
+                "公式条件必须得到真或假（例如 [fd_mean] > 0.5），"
+                f"现在得到的是 {values.dtype} 类型的值"
+            )
+        mask = values.astype("boolean").fillna(False).astype(bool)
+        mask.index = self._source.index
+        if len(cache) >= _FORMULA_MASK_CACHE_LIMIT:
+            cache.pop(next(iter(cache)))
+        cache[key] = mask
+        return mask
+
     def _condition_mask(self, frame: pd.DataFrame, condition: FilterCondition) -> pd.Series:
+        if condition.operator == FORMULA_FILTER_OPERATOR:
+            if frame is not self._source:
+                raise TableViewError("公式条件只能在完整源表上计算")
+            return self._formula_mask(str(condition.value))
         series = frame[condition.column]
         operator = condition.operator
         value = condition.value
@@ -682,4 +904,12 @@ class TableViewService:
         return str(value).strip()
 
 
-__all__ = ["QcIdentityError", "TableViewError", "TableViewService"]
+__all__ = [
+    "QcIdentityError",
+    "TableViewError",
+    "TableViewService",
+    "filter_condition_columns",
+    "filter_expression_columns",
+    "filter_expression_custom_functions",
+    "sort_rule_columns",
+]

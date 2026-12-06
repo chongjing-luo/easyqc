@@ -1,6 +1,11 @@
 import json
+import os
+import stat
 import threading
 
+import pytest
+
+from utils import file_utils as file_utils_module
 from utils.file_utils import FileUtils
 
 
@@ -176,3 +181,26 @@ def test_atomic_write_uses_unique_short_same_directory_temps(
         {"writer": 2},
     )
     assert [item for item in tmp_path.iterdir() if item != path] == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_atomic_write_keeps_the_permissions_of_the_file_it_replaces(tmp_path) -> None:
+    shared = tmp_path / "settings.json"
+    shared.write_text("{}", encoding="utf-8")
+    os.chmod(shared, 0o664)
+
+    FileUtils.safe_json_save(shared, {"a": 1})
+
+    assert stat.S_IMODE(os.stat(shared).st_mode) == 0o664
+    assert json.loads(shared.read_text(encoding="utf-8")) == {"a": 1}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_atomic_write_gives_new_files_the_umask_default(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(file_utils_module, "_PROCESS_UMASK", 0o002)
+    created = tmp_path / "new.json"
+
+    FileUtils.atomic_write(created, "{}")
+
+    # Not the private 0o600 of the temporary file.
+    assert stat.S_IMODE(os.stat(created).st_mode) == 0o664

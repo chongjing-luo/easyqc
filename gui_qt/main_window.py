@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
-from pathlib import Path
+from dataclasses import dataclass
 from types import MappingProxyType
 
 import pandas as pd
@@ -33,10 +32,7 @@ from core.app_services import AppServices
 from core.code_executor import CodeExecutor
 from core.configuration_service import ConfigurationSnapshot
 from core.event_bus import Event, EventType
-from core.module_filter import (
-    normalize_module_filter,
-    resolve_module_filter_identities,
-)
+from core.python_table_session import PythonTableRules
 from core.project_context_service import (
     PreparedProjectContext,
     ProjectContextError,
@@ -46,7 +42,8 @@ from core.qc_workflow_service import QcWorkflowService
 from core.table_view_service import TableViewService
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 from gui_qt.command_output_panel import QtCommandOutputPanel
-from gui_qt.filter_dialog import FilterDialog
+from gui_qt.journal_window import JOURNAL_AUTHOR_KEY, QtJournalWindow
+from gui_qt.python_column_page import PythonTabConfig, python_change_summary as _python_summary
 from gui_qt.icons import brand_pixmap, glyph_icon, glyph_pixmap
 from gui_qt.i18n import (
     LanguageController,
@@ -64,36 +61,35 @@ from gui_qt.theme import (
     CONTROL_SPACING,
     NAVIGATION_ROW_HEIGHT,
     PALETTE,
-    SECTION_SPACING,
+    tool_icon,
 )
 from models.derived_formula import DerivedColumnFormula
-from models.qcmodule import QCModule
 from models.qc_row_context import (
     QcModuleMenuEntry,
     QcRecordMenuEntry,
     QcRowContext,
 )
-from models.table_view_state import (
-    FilterExpression,
-    filter_expression_to_json_object,
-)
 
 
 @dataclass
 class _QcFilterTransaction:
-    """One candidate-first replacement bound to an exact live controller."""
+    """One QC launch (then optional viewer start) bound to an exact context.
+
+    The name is historical: the QC window used to replace its controller
+    after editing the module list filter here; that now lives only on the
+    QC module page, and this transaction only launches QC.
+    """
 
     revision: int
     phase: str
     source_controller: QtQcControllerWindow | None
     context_revision: int
     module_name: str
-    dialog: FilterDialog | None = None
-    expression: FilterExpression | None = None
-    identities: tuple[str, ...] = ()
-    candidate_controller: QtQcControllerWindow | None = None
     launch_viewer: bool = False
 
+
+
+PROJECT_NAVIGATION_LINE_GAP = 5
 
 class QtMainWindow(QMainWindow):
     """Own one accepted project context and at most one live QC workflow."""
@@ -144,6 +140,13 @@ class QtMainWindow(QMainWindow):
             raise TypeError("QtMainWindow table source must be a pandas DataFrame or None")
         self.services = services
         self.language = language or get_or_create_language_controller()
+        self.settings = settings if settings is not None else QSettings()
+        self.journal_window: QtJournalWindow | None = None
+        stored_author = self.settings.value(JOURNAL_AUTHOR_KEY, "")
+        services.journal_service.author = (
+            stored_author if isinstance(stored_author, str) else ""
+        )
+        services.journal_service.language = self.language.language
         self.context_service = services.project_context_service
         self._injected_preview = source is not None
         self.initialization_complete = False
@@ -167,8 +170,6 @@ class QtMainWindow(QMainWindow):
         self.context_task_controller.busyChanged.connect(self._set_context_busy)
         self._qc_filter_revision = 0
         self._pending_qc_filter: _QcFilterTransaction | None = None
-        self.qc_filter_dialog: FilterDialog | None = None
-        self._preserve_qc_after_filter_publish = False
         self.qc_filter_task_controller = RevisionedTaskController(self)
         self.qc_filter_task_controller.resultReady.connect(
             self._handle_qc_filter_result
@@ -328,7 +329,7 @@ class QtMainWindow(QMainWindow):
             True,
         )
         project_navigation_row = QHBoxLayout(self.project_navigation_content)
-        project_navigation_row.setContentsMargins(6, 4, 8, 4)
+        project_navigation_row.setContentsMargins(6, 2, 8, 2)
         project_navigation_row.setSpacing(11)
         self.project_navigation_icon = QLabel(self.project_navigation_content)
         self.project_navigation_icon.setObjectName("navigationIcon")
@@ -343,10 +344,13 @@ class QtMainWindow(QMainWindow):
         )
         project_navigation_layout = QVBoxLayout()
         project_navigation_layout.setContentsMargins(0, 0, 0, 0)
-        project_navigation_layout.setSpacing(1)
+        # Breathing room between "项目管理" and the open project's name.
+        project_navigation_layout.setSpacing(PROJECT_NAVIGATION_LINE_GAP)
         project_navigation_row.addLayout(project_navigation_layout, 1)
         self.project_navigation_label = QLabel("", self.project_navigation_content)
         self.project_navigation_label.setObjectName("projectNavigationLabel")
+        # Same size as the other navigation entries.
+        self.project_navigation_label.setFont(self.navigation.font())
         self.project_navigation_context = QLabel("", self.project_navigation_content)
         self.project_navigation_context.setObjectName("projectNavigationContext")
         protect_user_text(self.project_navigation_context, "text")
@@ -366,6 +370,14 @@ class QtMainWindow(QMainWindow):
         settings_layout = QVBoxLayout(self.settings_bar)
         settings_layout.setContentsMargins(0, 12, 0, 0)
         settings_layout.setSpacing(CONTROL_SPACING)
+        self.journal_button = QPushButton("", self.settings_bar)
+        self.journal_button.setObjectName("journalButton")
+        self.journal_button.setIcon(self._navigation_icon("journal"))
+        self.journal_button.setIconSize(
+            QSize(self.NAVIGATION_ICON_SIZE, self.NAVIGATION_ICON_SIZE)
+        )
+        self.journal_button.clicked.connect(lambda _checked=False: self.open_journal())
+        settings_layout.addWidget(self.journal_button)
         self.settings_button = QPushButton("设置", self.settings_bar)
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.setCheckable(True)
@@ -592,6 +604,7 @@ class QtMainWindow(QMainWindow):
         self.results_association_action = QAction("结果关联", self)
         for action, workspace in ((self.association_action, self.table_workspace),
                                   (self.results_association_action, self.results_workspace)):
+            action.setIcon(tool_icon("link"))
             action.triggered.connect(self._open_result_associations)
             workspace.action_toolbar.addAction(action)
         self.results_workspace.deriveBusyChanged.connect(
@@ -682,6 +695,17 @@ class QtMainWindow(QMainWindow):
             self.navigation_rail_buttons.append(button)
             rail_layout.addWidget(button, 0, Qt.AlignHCenter)
         rail_layout.addStretch(1)
+        self.navigation_rail_journal_button = self._navigation_rail_button("journal")
+        self.navigation_rail_journal_button.setCheckable(False)
+        self.navigation_rail_group.removeButton(self.navigation_rail_journal_button)
+        self.navigation_rail_journal_button.clicked.connect(
+            lambda _checked=False: self.open_journal()
+        )
+        rail_layout.addWidget(
+            self.navigation_rail_journal_button,
+            0,
+            Qt.AlignHCenter,
+        )
         self.navigation_rail_settings_button = self._navigation_rail_button("sliders")
         self.navigation_rail_settings_button.clicked.connect(
             self._open_cross_project_settings
@@ -730,6 +754,35 @@ class QtMainWindow(QMainWindow):
     def _navigation_labels(self) -> tuple[str, ...]:
         return tuple(self.language.tr(key) for key in self.NAVIGATION_KEYS)
 
+    def _journal_project(self):
+        if self._injected_preview:
+            return None
+        return self.services.configuration_service.current_project
+
+    def ensure_journal_window(self) -> QtJournalWindow:
+        if self.journal_window is None:
+            self.journal_window = QtJournalWindow(
+                self.services.journal_service,
+                self._journal_project,
+                language=self.language,
+                settings=self.settings,
+            )
+        return self.journal_window
+
+    def open_journal(self) -> QtJournalWindow:
+        """Show the standalone work-journal window for the current project."""
+
+        window = self.ensure_journal_window()
+        window.present()
+        return window
+
+    def write_journal_about(self, identities=(), *, module: str = "") -> QtJournalWindow:
+        """Open the journal with a new entry about the given items."""
+
+        window = self.ensure_journal_window()
+        window.write_about(tuple(identities), module=str(module or ""))
+        return window
+
     @Slot()
     def _open_cross_project_settings(self) -> None:
         self.navigation.blockSignals(True)
@@ -738,6 +791,71 @@ class QtMainWindow(QMainWindow):
         self.cross_project_settings_page.refresh()
         self.workspace_stack.setCurrentIndex(self.cross_project_settings_page_index)
         self._sync_navigation_selection(-1)
+
+    # ---- "新增列 › Python" for the master list and the results view ----
+
+    def _master_python_tab(self) -> PythonTabConfig:
+        context = self.services.project_context_service
+        config = self.services.configuration_service
+        workspace = self.table_workspace
+
+        def source():
+            frame, readonly, revision = context.python_master_source()
+            return frame, PythonTableRules.master(readonly), revision
+
+        def apply(result, code: str, revision):
+            changes = result.changes
+            config.apply_python_changes(
+                result.frame,
+                code=code,
+                added=changes.added,
+                modified=changes.modified_names,
+                expected_revision=revision,
+                notify=False,
+            )
+            return changes
+
+        def on_applied(changes) -> None:
+            page_language = self.language
+            summary = _python_summary(page_language, changes)
+            workspace.derive_status_label.setText(
+                page_language.tr("python.applied.master", summary=summary)
+            )
+            config.publish_subjects_changed()
+
+        return PythonTabConfig(
+            target="master",
+            source=source,
+            apply=apply,
+            on_applied=on_applied,
+            constants=config.constants,
+        )
+
+    def _results_python_tab(self) -> PythonTabConfig:
+        page = self.results_page
+        frame, version = page.wide_frame()
+
+        def source():
+            return frame, PythonTableRules.results(), version
+
+        def apply(result, _code: str, token):
+            return result.frame, result.changes.added, token
+
+        def on_applied(payload) -> None:
+            new_frame, added, token = payload
+            page.add_python_columns(new_frame, added, token)
+            sep = ", " if self.language.language == "en" else "、"
+            page.table_workspace.derive_status_label.setText(
+                self.language.tr("python.applied.results", columns=sep.join(added))
+            )
+
+        return PythonTabConfig(
+            target="results",
+            source=source,
+            apply=apply,
+            on_applied=on_applied,
+            constants=self.services.configuration_service.constants,
+        )
 
     @Slot()
     def _toggle_navigation(self) -> None:
@@ -835,6 +953,13 @@ class QtMainWindow(QMainWindow):
             button.setAccessibleName(label)
         self.navigation_rail_settings_button.setToolTip(settings_description)
         self.navigation_rail_settings_button.setAccessibleName(settings_description)
+        journal_description = self.language.tr("journal.open.tooltip")
+        self.journal_button.setText(self.language.tr("journal.open"))
+        self.journal_button.setToolTip(journal_description)
+        self.journal_button.setAccessibleName(journal_description)
+        self.navigation_rail_journal_button.setToolTip(journal_description)
+        self.navigation_rail_journal_button.setAccessibleName(journal_description)
+        self.services.journal_service.language = self.language.language
         self._update_navigation_toggle_presentation()
         self.table_workspace.retranslate_ui()
         self.results_workspace.retranslate_ui()
@@ -867,7 +992,6 @@ class QtMainWindow(QMainWindow):
         # Stable aliases retained for preview/package/component callers.
         self.table_view_service = self.table_workspace.service
         self.table_result = self.table_workspace.result
-        self.table_window = self.table_workspace.row_window
         self.table_model = self.table_workspace.table_model
         self.table_view = self.table_workspace.table_view
         self.status_label = self.table_workspace.count_label
@@ -1077,6 +1201,20 @@ class QtMainWindow(QMainWindow):
                 )
             else:
                 workspace.set_row_context_actions(None, None, None)
+            workspace.on_write_journal = (
+                (lambda identity: self.write_journal_about((identity,)))
+                if snapshot.has_project
+                else None
+            )
+        python_enabled = snapshot.has_project and not self._injected_preview
+        self.table_workspace.python_tab_factory = (
+            self._master_python_tab if python_enabled else None
+        )
+        self.results_page.table_workspace.python_tab_factory = (
+            self._results_python_tab if python_enabled else None
+        )
+        if self.journal_window is not None:
+            self.journal_window.context_changed()
         self._sync_preview_aliases()
         self._refresh_selectors(snapshot, previous_module if same_project else "")
         self.config_workspace.refresh(
@@ -1176,14 +1314,22 @@ class QtMainWindow(QMainWindow):
             self.project_page_index,
             line_count=2 if name else 1,
         )
+        if name:
+            # The row widget gets the item rect minus the item padding and
+            # margin (18px); never let it squeeze the two lines together.
+            self.project_navigation_content.layout().activate()
+            needed = self.project_navigation_content.sizeHint().height() + 18
+            if item.sizeHint().height() < needed:
+                item.setSizeHint(QSize(0, needed))
 
     def _set_navigation_item_height(self, row: int, *, line_count: int) -> None:
         item = self.navigation.item(int(row))
         if item is None:
             return
+        gaps = (int(line_count) - 1) * (PROJECT_NAVIGATION_LINE_GAP + 2)
         height = max(
             NAVIGATION_ROW_HEIGHT,
-            self.navigation.fontMetrics().lineSpacing() * int(line_count) + 16,
+            self.navigation.fontMetrics().lineSpacing() * int(line_count) + 16 + gaps,
         )
         item.setSizeHint(QSize(0, height))
 
@@ -1241,7 +1387,7 @@ class QtMainWindow(QMainWindow):
     def _derived_subject_preview(self) -> pd.DataFrame:
         """Return master columns plus rating result columns for the derive dialog."""
 
-        return self.services.project_context_service.rating_aware_preview_frame(10)
+        return self.services.project_context_service.rating_aware_preview_frame(None)
 
     def _delete_pre_qc_rows(self, identities: tuple[str, ...]) -> int:
         """Worker-side list-only deletion; UI publication follows on success."""
@@ -1302,35 +1448,11 @@ class QtMainWindow(QMainWindow):
             )
         )
 
-    @staticmethod
-    def _context_with_module_filter(
-        snapshot: ProjectContextSnapshot,
-        module_name: str,
-        expression: FilterExpression,
-    ) -> ProjectContextSnapshot:
-        """Return a detached workflow snapshot carrying one proposed rule."""
-
-        modules = list(deepcopy(snapshot.modules))
-        matches = [
-            index for index, module in enumerate(modules) if module.name == module_name
-        ]
-        if len(matches) != 1:
-            raise ProjectContextError(
-                f"QC module is missing or ambiguous in current context: {module_name}"
-            )
-        module = modules[matches[0]]
-        payload = module.to_legacy_dict()
-        payload["qc_filter"] = filter_expression_to_json_object(expression)
-        payload["select_filter"] = None
-        modules[matches[0]] = QCModule.from_legacy_dict(payload)
-        return replace(snapshot, modules=tuple(modules))
-
     def _prepare_qc_workflow_candidate(
         self,
         snapshot: ProjectContextSnapshot,
         module_name: str,
         current_identity: str,
-        expression: FilterExpression | None = None,
         *,
         require_current_identity: bool = False,
         rater_override: str | None = None,
@@ -1338,22 +1460,11 @@ class QtMainWindow(QMainWindow):
     ) -> tuple[str, int, tuple[str, ...], QcWorkflowService]:
         """Worker-side construction of one exact, nonempty QC workflow."""
 
-        if expression is None:
-            identities = self.context_service.resolve_module_queue(
-                snapshot,
-                module_name,
-            )
-            candidate_snapshot = snapshot
-        else:
-            identities = resolve_module_filter_identities(
-                snapshot.subjects,
-                expression,
-            )
-            candidate_snapshot = self._context_with_module_filter(
-                snapshot,
-                module_name,
-                expression,
-            )
+        identities = self.context_service.resolve_module_queue(
+            snapshot,
+            module_name,
+        )
+        candidate_snapshot = snapshot
         if not identities:
             raise ProjectContextError(
                 f"QC module filter matches no subjects: {module_name}"
@@ -1379,133 +1490,6 @@ class QtMainWindow(QMainWindow):
         )
         return module_name, snapshot.context_revision, identities, workflow
 
-    @Slot()
-    def _open_qc_filter_dialog(self) -> None:
-        sender = self.sender()
-        controller = next(
-            (
-                candidate
-                for candidate in self.qc_controllers
-                if candidate.workspace is sender
-            ),
-            None,
-        )
-        if controller is None:
-            controller = self.qc_controller
-        workflow = (
-            controller.workflow if controller is not None else None
-        )
-        if controller is None or workflow is None:
-            self._set_error("请先启动质控")
-            return
-        if workflow.dirty:
-            controller.workspace.show_filter_error(
-                "请先保存当前修改，再筛选名单"
-            )
-            return
-        if self.qc_filter_task_controller.busy:
-            controller.workspace.show_filter_error(
-                "另一项质控名单筛选任务仍在运行"
-            )
-            return
-        if self.config_workspace.module_filter_write_busy:
-            controller.workspace.show_filter_error(
-                "模块质控名单筛选事务正在完成，请稍候"
-            )
-            return
-        snapshot = self.current_context
-        module_name = str(workflow.current_module.name)
-        self._qc_filter_revision += 1
-        revision = self._qc_filter_revision
-        transaction = _QcFilterTransaction(
-            revision=revision,
-            phase="prepare_dialog",
-            source_controller=controller,
-            context_revision=snapshot.context_revision,
-            module_name=module_name,
-        )
-        self._pending_qc_filter = transaction
-        controller.workspace.show_filter_error("")
-
-        def prepare_dialog():
-            module = next(
-                (item for item in snapshot.modules if item.name == module_name),
-                None,
-            )
-            if module is None:
-                raise ProjectContextError(
-                    f"Unknown QC module in current project: {module_name}"
-                )
-            table_view = TableViewService(snapshot.subjects)
-            expression = normalize_module_filter(module.to_legacy_dict())
-            return (
-                module_name,
-                snapshot.context_revision,
-                table_view.profiles,
-                expression,
-            )
-
-        self.qc_filter_task_controller.submit(revision, prepare_dialog)
-
-    def _qc_filter_dialog_finished(self, dialog: FilterDialog) -> None:
-        pending = self._pending_qc_filter
-        if pending is not None and pending.dialog is dialog:
-            pending.dialog = None
-        if self.qc_filter_dialog is dialog:
-            self.qc_filter_dialog = None
-
-    def _submit_qc_filter_replacement(
-        self,
-        expression: FilterExpression,
-        dialog: FilterDialog,
-    ) -> None:
-        controller = self.qc_controller
-        workflow = self.active_workflow
-        if not isinstance(expression, FilterExpression):
-            dialog.set_error("质控名单筛选窗口返回了无效草稿")
-            return
-        if controller is None or workflow is None:
-            dialog.set_error("当前质控控制器已关闭")
-            return
-        if workflow.dirty:
-            message = "请先保存当前修改，再筛选名单"
-            dialog.set_error(message)
-            controller.workspace.show_filter_error(message)
-            return
-        if self._pending_qc_filter is not None:
-            dialog.set_error("另一项质控名单筛选任务仍在运行")
-            return
-        if self.config_workspace.module_filter_write_busy:
-            dialog.set_error("模块质控名单筛选事务正在完成，请稍候")
-            return
-
-        snapshot = self.current_context
-        module_name = self._active_module_name
-        current_identity = workflow.current_easyqcid
-        self._qc_filter_revision += 1
-        revision = self._qc_filter_revision
-        transaction = _QcFilterTransaction(
-            revision=revision,
-            phase="prepare_candidate",
-            source_controller=controller,
-            context_revision=snapshot.context_revision,
-            module_name=module_name,
-            dialog=dialog,
-            expression=expression,
-        )
-        self._pending_qc_filter = transaction
-        controller.workspace.show_filter_error("")
-
-        def prepare_candidate():
-            return self._prepare_qc_workflow_candidate(
-                snapshot,
-                module_name,
-                current_identity,
-                expression,
-            )
-
-        self.qc_filter_task_controller.submit(revision, prepare_candidate)
-
     @Slot(int, object)
     def _handle_qc_filter_result(self, revision: int, result: object) -> None:
         transaction = self._pending_qc_filter
@@ -1527,44 +1511,7 @@ class QtMainWindow(QMainWindow):
             self._set_error("")
             return
 
-        if transaction.phase == "prepare_dialog":
-            if not isinstance(result, tuple) or len(result) != 4:
-                self._fail_qc_filter_transaction(
-                    ValueError("质控名单筛选准备任务返回了无效结果")
-                )
-                return
-            module_name, context_revision, profiles, expression = result
-            if (
-                module_name != transaction.module_name
-                or context_revision != transaction.context_revision
-                or not isinstance(expression, FilterExpression)
-            ):
-                self._fail_qc_filter_transaction(
-                    ValueError("质控名单筛选准备结果已失效")
-                )
-                return
-            self._pending_qc_filter = None
-            dialog = FilterDialog(
-                tuple(profiles),
-                expression,
-                transaction.source_controller.workspace,
-            )
-            dialog.applyRequested.connect(
-                lambda draft, target=dialog: self._submit_qc_filter_replacement(
-                    draft,
-                    target,
-                )
-            )
-            dialog.finished.connect(
-                lambda _result, target=dialog: self._qc_filter_dialog_finished(
-                    target
-                )
-            )
-            self.qc_filter_dialog = dialog
-            dialog.open()
-            return
-
-        if transaction.phase in {"launch_candidate", "prepare_candidate"}:
+        if transaction.phase == "launch_candidate":
             if not isinstance(result, tuple) or len(result) != 4:
                 self._fail_qc_filter_transaction(
                     ValueError("质控候选工作流任务返回了无效结果")
@@ -1587,105 +1534,44 @@ class QtMainWindow(QMainWindow):
             except Exception as exc:
                 self._fail_qc_filter_transaction(exc)
                 return
-            if transaction.phase == "launch_candidate":
-                self._pending_qc_filter = None
-                self._install_prepared_qc_controller(candidate, module_name)
-                self._updating_controls = True
-                try:
-                    self.module_combo.setCurrentIndex(
-                        self.module_combo.findData(module_name)
-                    )
-                finally:
-                    self._updating_controls = False
-                self.shell_status_label.setText(
-                    f"已启动质控：{module_name}"
+            self._pending_qc_filter = None
+            self._install_prepared_qc_controller(candidate, module_name)
+            self._updating_controls = True
+            try:
+                self.module_combo.setCurrentIndex(
+                    self.module_combo.findData(module_name)
                 )
-                self._set_error("")
-                if transaction.launch_viewer:
-                    transaction.phase = "launch_viewer"
-                    transaction.source_controller = candidate
-                    self._pending_qc_filter = transaction
-                    candidate.workspace.set_filter_busy(True)
-                    candidate.command_output_panel.timer.stop()
-                    candidate.command_output_panel.clear_button.setEnabled(False)
-                    self.qc_filter_task_controller.submit(revision, workflow.launch_viewer)
-                return
-            transaction.phase = "persist_candidate"
-            transaction.identities = identities
-            transaction.candidate_controller = candidate
-            expression = transaction.expression
-            if expression is None:
-                self._fail_qc_filter_transaction(
-                    ValueError("质控名单候选缺少筛选表达式")
-                )
-                return
-            expected_state = (
-                self.services.configuration_service.capture_settings_state()
+            finally:
+                self._updating_controls = False
+            self.shell_status_label.setText(
+                f"已启动质控：{module_name}"
             )
-
-            def persist_candidate():
-                return self.services.configuration_service.save_module_filter(
-                    transaction.module_name,
-                    expression,
-                    notify=False,
-                    expected_identities=identities,
-                    expected_state=expected_state,
-                )
-
-            self.qc_filter_task_controller.submit(revision, persist_candidate)
+            self._set_error("")
+            if transaction.launch_viewer:
+                transaction.phase = "launch_viewer"
+                transaction.source_controller = candidate
+                self._pending_qc_filter = transaction
+                candidate.workspace.set_filter_busy(True)
+                candidate.command_output_panel.timer.stop()
+                candidate.command_output_panel.clear_button.setEnabled(False)
+                self.qc_filter_task_controller.submit(revision, workflow.launch_viewer)
             return
 
-        if transaction.phase != "persist_candidate":
-            self._fail_qc_filter_transaction(
-                ValueError(f"不支持的质控名单筛选阶段: {transaction.phase}")
-            )
-            return
-        saved_identities = tuple(result) if isinstance(result, tuple) else ()
-        if saved_identities != transaction.identities:
-            self._fail_qc_filter_transaction(
-                ValueError("保存后的质控名单与候选工作流不一致")
-            )
-            return
-        candidate = transaction.candidate_controller
-        if candidate is None:
-            self._fail_qc_filter_transaction(
-                ValueError("质控名单候选控制器不存在")
-            )
-            return
-        dialog = transaction.dialog
-        module_name = transaction.module_name
-        self._pending_qc_filter = None
-        self._install_prepared_qc_controller(candidate, module_name)
-        if dialog is not None:
-            dialog.complete_apply()
-        self.shell_status_label.setText(f"已更新质控名单：{module_name}")
-        self._set_error("")
-        self._preserve_qc_after_filter_publish = True
-        self.services.configuration_service.publish_modules_changed()
-
-    def _discard_qc_filter_candidate(
-        self,
-        candidate: QtQcControllerWindow | None,
-    ) -> None:
-        if candidate is None:
-            return
-        candidate.setAttribute(Qt.WA_DeleteOnClose, False)
-        candidate.deleteLater()
+        self._fail_qc_filter_transaction(
+            ValueError(f"不支持的质控启动阶段: {transaction.phase}")
+        )
 
     def _fail_qc_filter_transaction(self, error: object) -> None:
         transaction = self._pending_qc_filter
         if transaction is None:
             return
         self._pending_qc_filter = None
-        self._discard_qc_filter_candidate(transaction.candidate_controller)
         if transaction.phase == "launch_viewer" and transaction.source_controller is not None:
             transaction.source_controller.command_output_panel.timer.start()
             transaction.source_controller.command_output_panel.clear_button.setEnabled(True)
             transaction.source_controller.command_output_panel.set_expanded(True)
             transaction.source_controller.command_output_panel.refresh_output()
         message = str(error).strip() or type(error).__name__
-        if transaction.dialog is not None:
-            transaction.dialog.set_error(message)
         if self.qc_controller is transaction.source_controller:
             if transaction.source_controller is not None:
                 transaction.source_controller.workspace.show_filter_error(message)
@@ -2027,8 +1913,11 @@ class QtMainWindow(QMainWindow):
 
         replacement = QtQcControllerWindow(workflow, language=self.language)
         replacement.workspace.draftStateChanged.connect(self._on_qc_draft_changed)
-        replacement.workspace.filterRequested.connect(
-            self._open_qc_filter_dialog
+        replacement.workspace.journalRequested.connect(
+            lambda identity, module: self.write_journal_about(
+                (identity,) if identity else (),
+                module=module,
+            )
         )
         context_revision = self.current_context.context_revision
         if self.current_context.has_project:
@@ -2047,13 +1936,6 @@ class QtMainWindow(QMainWindow):
             )
         replacement.closed.connect(
             lambda controller=replacement: self._qc_controller_closed(controller)
-        )
-        module_filter = normalize_module_filter(
-            workflow.current_module.to_legacy_dict()
-        )
-        replacement.workspace.set_filter_summary(
-            len(workflow.subject_ids),
-            filtered=bool(module_filter.groups),
         )
         return replacement
 
@@ -2171,16 +2053,10 @@ class QtMainWindow(QMainWindow):
         if self._any_qc_dirty():
             self._set_error("项目内容已改变；请先保存或放弃当前质控修改，再刷新")
             return
-        preserve_qc = bool(
-            self._preserve_qc_after_filter_publish
-            and event.type is EventType.MODULES_CHANGED
-        )
-        if event.type is EventType.MODULES_CHANGED:
-            self._preserve_qc_after_filter_publish = False
         self._submit_context(
             "facts_refresh",
             self.context_service.prepare_initial,
-            preserve_qc=preserve_qc,
+            preserve_qc=False,
         )
 
     def _on_rating_saved(self, event: Event) -> None:
@@ -2230,7 +2106,23 @@ class QtMainWindow(QMainWindow):
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
+        functions = getattr(self.cross_project_settings_page, "custom_functions", None)
+        if functions is not None and functions.has_unsaved_changes():
+            self._open_cross_project_settings()
+            self.cross_project_settings_page.show_custom_functions()
+            if not functions.confirm_leave():
+                event.ignore()
+                return
         self._closing = True
+        if self.journal_window is not None:
+            if self.journal_window.edit_dirty:
+                self.journal_window.present()
+                if not self.journal_window.cancel_edit():
+                    self._closing = False
+                    event.ignore()
+                    return
+            self.journal_window.shutdown()
+            self.journal_window = None
         self._unsubscribe_events()
         self.context_task_controller.cancel()
         self._pending_qc_filter = None

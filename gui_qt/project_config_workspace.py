@@ -8,18 +8,18 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import QSize, Qt, QUrl, Slot
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
     QDesktopServices,
-    QFontDatabase,
     QKeySequence,
     QPainter,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -31,9 +31,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
@@ -56,11 +54,14 @@ from core.module_filter import (
     normalize_module_filter,
 )
 from core.module_repository import ModuleRecord
-from core.table_view_service import TableViewService
+from core.project_clone_service import ProjectCloneError, ProjectCloneService
+from core.table_view_service import TableViewService, filter_expression_custom_functions
 from core.project_template_service import ProjectTemplateService
 from core.template_service import TemplateService
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.filter_dialog import FilterDialog
+from gui_qt.project_clone_dialog import ProjectCloneDialog, describe_clone_issue
+from gui_qt.filter_condition_row import journal_filter_description
 from gui_qt.i18n import (
     LanguageController,
     get_or_create_language_controller,
@@ -361,6 +362,15 @@ class QtProjectConfigWorkspace(QWidget):
             self._open_selected_project_directory,
         )
         (
+            self.clone_project_action,
+            self.clone_project_button,
+        ) = self._add_toolbar_action(
+            self.project_detail_toolbar,
+            "复制项目…",
+            QKeySequence(),
+            self._prompt_clone_project,
+        )
+        (
             self.remove_project_action,
             self.remove_project_button,
         ) = self._add_toolbar_action(
@@ -428,6 +438,10 @@ class QtProjectConfigWorkspace(QWidget):
         layout.addWidget(self.error_label)
 
         self.project_list.currentItemChanged.connect(self._preview_project_item)
+        self.project_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.project_list.customContextMenuRequested.connect(
+            self._show_project_context_menu
+        )
         self.project_combo.currentTextChanged.connect(self.project_combo.setToolTip)
 
     def _add_toolbar_action(
@@ -1067,6 +1081,7 @@ class QtProjectConfigWorkspace(QWidget):
         )
         self.load_project_action.setEnabled(enabled)
         self.open_project_directory_action.setEnabled(enabled)
+        self.clone_project_action.setEnabled(enabled)
         self.remove_project_action.setEnabled(enabled)
 
     def _reload_projects(self) -> None:
@@ -1648,6 +1663,11 @@ class QtProjectConfigWorkspace(QWidget):
                 dialog.set_error(message)
             self._set_error(message)
             return
+        custom = filter_expression_custom_functions(expression)
+        if custom and not self._confirm_custom_filter_functions(custom):
+            if dialog is not None:
+                dialog.set_error("")
+            return
         try:
             expected_state = self.configuration.capture_settings_state()
         except Exception as exc:
@@ -1665,6 +1685,7 @@ class QtProjectConfigWorkspace(QWidget):
             dialog,
         )
         self._set_error("")
+        description = journal_filter_description(expression)
 
         def save_filter():
             identities = self.configuration.save_module_filter(
@@ -1672,10 +1693,24 @@ class QtProjectConfigWorkspace(QWidget):
                 expression,
                 notify=False,
                 expected_state=expected_state,
+                journal_description=description,
             )
             return module_name, expression, identities
 
         self.module_filter_task_controller.submit(revision, save_filter)
+
+    def _confirm_custom_filter_functions(self, names: tuple[str, ...]) -> bool:
+        """Warn that a saved module list depends on this computer's function library."""
+
+        answer = QMessageBox.question(
+            self,
+            "使用了自定义函数",
+            "这个质控名单筛选用到了自定义函数 "
+            + "、".join(names)
+            + "。自定义函数保存在本机的函数库里：换一台电脑、或在函数库中删除或修改这些函数后，"
+            "这个模块的名单可能无法计算或结果不同。仍要保存吗？",
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _clear_module_filter(self) -> None:
         if not self._module_filter_write_allowed():
@@ -1806,6 +1841,76 @@ class QtProjectConfigWorkspace(QWidget):
                 return configuration.snapshot()
 
             self._submit_io("import_project", import_project)
+
+    def _show_project_context_menu(self, position) -> None:
+        item = self.project_list.itemAt(position)
+        if item is None:
+            return
+        self.project_list.setCurrentItem(item)
+        menu = QMenu(self.project_list)
+        menu.setObjectName("projectListContextMenu")
+        menu.addAction(self.load_project_action)
+        clone_action = menu.addAction(translate_ui_text("复制为新项目…"))
+        clone_action.setEnabled(self.clone_project_action.isEnabled())
+        clone_action.triggered.connect(self._prompt_clone_project)
+        menu.addAction(self.open_project_directory_action)
+        menu.addSeparator()
+        menu.addAction(self.remove_project_action)
+        menu.popup(self.project_list.viewport().mapToGlobal(position))
+        self.project_context_menu = menu
+
+    def _open_cloned_project(self, name: str) -> None:
+        items = self.project_list.findItems(name, Qt.MatchExactly)
+        if not items:
+            return
+        self.project_list.setCurrentItem(items[0])
+        self._load_selected_project()
+
+    def _project_clone_service(self) -> ProjectCloneService:
+        return ProjectCloneService(
+            self.configuration.project_service,
+            self.configuration.table_service,
+            journal=self.configuration.journal,
+        )
+
+    def _prompt_clone_project(self) -> None:
+        entry = self._selected_project_entry()
+        if entry is None:
+            return
+        try:
+            dialog = ProjectCloneDialog(
+                self._project_clone_service(),
+                entry.name,
+                language=self.language,
+                parent=self,
+            )
+        except Exception as exc:
+            self._set_error(str(exc))
+            return
+        self.project_clone_dialog = dialog
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self.clone_project(entry.name, dialog.options(), open_after=dialog.open_after)
+
+    def clone_project(self, source_name: str, options, *, open_after: bool = False) -> bool:
+        """Run one clone in the background; refresh, select and optionally open it."""
+
+        service = self._project_clone_service()
+        configuration = self.configuration
+        language = self.language
+
+        def clone_project() -> tuple:
+            try:
+                project = service.clone(source_name, options)
+            except ProjectCloneError as exc:
+                raise RuntimeError(
+                    "; ".join(
+                        describe_clone_issue(language, issue) for issue in exc.issues
+                    )
+                ) from exc
+            return (configuration.snapshot(), project.name, bool(open_after))
+
+        return self._submit_io("clone_project", clone_project)
 
     def _confirm_remove_project(self) -> None:
         entry = self._selected_project_entry()
@@ -2399,6 +2504,7 @@ class QtProjectConfigWorkspace(QWidget):
             "import_module": "正在导入质控模块…",
             "export_module": "正在导出质控模块…",
             "save_module_template": "正在保存模块模板…",
+            "clone_project": "正在复制项目…",
         }
         if operation not in labels:
             raise ValueError(f"Unsupported background operation: {operation}")
@@ -2422,6 +2528,14 @@ class QtProjectConfigWorkspace(QWidget):
                     self.configuration.publish_project_changed()
                 self._selected_module_name = None
                 self.refresh(result)
+            elif operation == "clone_project":
+                snapshot, new_name, open_after = result
+                if not isinstance(snapshot, ConfigurationSnapshot):
+                    raise TypeError("项目复制任务返回了无效快照")
+                self.refresh(snapshot)
+                cloned_items = self.project_list.findItems(new_name, Qt.MatchExactly)
+                if cloned_items:
+                    self.project_list.setCurrentItem(cloned_items[0])
             elif operation == "import_module":
                 if not isinstance(result, tuple):
                     raise TypeError("模块导入任务返回了无效模块列表")
@@ -2441,10 +2555,15 @@ class QtProjectConfigWorkspace(QWidget):
             "import_module": "质控模块导入完成",
             "export_module": "导出完成",
             "save_module_template": "模块模板已保存",
+            "clone_project": "项目复制完成",
         }
         self._pending_io = None
         self._set_error("")
         self.status_label.setText(completion[operation])
+        if operation == "clone_project" and result[2]:
+            # Opening is another background task; start it once this one
+            # has released the controller (see _set_io_busy).
+            self._open_after_clone = str(result[1])
 
     @Slot(int, object)
     def _handle_io_error(self, revision: int, error: object) -> None:
@@ -2456,6 +2575,10 @@ class QtProjectConfigWorkspace(QWidget):
 
     @Slot(bool)
     def _set_io_busy(self, busy: bool) -> None:
+        pending_open = getattr(self, "_open_after_clone", None)
+        if not busy and pending_open:
+            self._open_after_clone = None
+            QTimer.singleShot(0, lambda name=pending_open: self._open_cloned_project(name))
         enabled = not busy and not self.module_filter_write_busy
         self.project_combo.setEnabled(enabled)
         self.project_list.setEnabled(enabled)

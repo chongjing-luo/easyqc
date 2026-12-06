@@ -39,6 +39,7 @@ from models.table_view_state import (
     FilterGroup,
     SortRule,
 )
+from tests.test_gui_qt.table_text import cell, cols, header, rows
 
 
 def _settings(tmp_path, name: str = "language.ini") -> QSettings:
@@ -128,6 +129,16 @@ def test_translation_formatting_is_strict_and_keeps_business_identifiers(tmp_pat
         (
             "已读取 12 条、5 列；尚未写入",
             "Read 12 records and 5 columns; nothing has been written yet.",
+        ),
+        (
+            "这一条的列 fs_dir 为空，命令要用到它，没有启动查看器",
+            "Column fs_dir is empty for this entry and the command uses it; "
+            "the viewer was not started",
+        ),
+        (
+            "这一条的列 路径、mask 为空，命令要用到它，没有启动查看器",
+            "Columns 路径, mask are empty for this entry and the command uses "
+            "them; the viewer was not started",
         ),
         (
             "匹配 12 · 新增 3 · 冲突 1",
@@ -501,10 +512,10 @@ def test_open_table_dialogs_switch_language_without_losing_drafts(qtbot, tmp_pat
     formula_before = derived_dialog.editor.formula()
     preview_before = tuple(
         tuple(
-            derived_dialog.preview_table.item(row, column).text()
-            for column in range(derived_dialog.preview_table.columnCount())
+            cell(derived_dialog.preview_table, row, column)
+            for column in range(cols(derived_dialog.preview_table))
         )
-        for row in range(derived_dialog.preview_table.rowCount())
+        for row in range(rows(derived_dialog.preview_table))
     )
     dialogs = (filter_dialog, sort_dialog, columns_dialog, derived_dialog)
     for dialog in dialogs:
@@ -540,13 +551,13 @@ def test_open_table_dialogs_switch_language_without_losing_drafts(qtbot, tmp_pat
     assert derived_dialog.editor.function_combo.currentData() == "VALUE"
     assert preview_before == tuple(
         tuple(
-            derived_dialog.preview_table.item(row, column).text()
-            for column in range(derived_dialog.preview_table.columnCount())
+            cell(derived_dialog.preview_table, row, column)
+            for column in range(cols(derived_dialog.preview_table))
         )
-        for row in range(derived_dialog.preview_table.rowCount())
+        for row in range(rows(derived_dialog.preview_table))
     )
-    assert derived_dialog.preview_table.horizontalHeaderItem(1).text() == "评分"
-    assert derived_dialog.preview_table.horizontalHeaderItem(4).text() == "Error"
+    assert header(derived_dialog.preview_table, 1) == "评分"
+    assert header(derived_dialog.preview_table, 4) == "Error"
     assert derived_dialog.editor.tabs.tabText(0) == "Quick templates"
     assert derived_dialog.editor.tabs.tabText(1) == "Advanced formula"
     value_spec = next(
@@ -584,8 +595,8 @@ def test_open_table_dialogs_switch_language_without_losing_drafts(qtbot, tmp_pat
     assert derived_dialog.editor.function_description.text() == (
         value_spec.description_zh
     )
-    assert derived_dialog.preview_table.horizontalHeaderItem(1).text() == "评分"
-    assert derived_dialog.preview_table.horizontalHeaderItem(4).text() == "错误"
+    assert header(derived_dialog.preview_table, 1) == "评分"
+    assert header(derived_dialog.preview_table, 4) == "错误"
 
 
 def test_formula_row_errors_switch_to_english_without_translating_data(
@@ -610,9 +621,9 @@ def test_formula_row_errors_switch_to_english_without_translating_data(
     controller.set_language("en")
 
     assert dialog.editor.formula() == "VALUE([评分])"
-    assert dialog.preview_table.horizontalHeaderItem(1).text() == "评分"
-    assert dialog.preview_table.item(0, 1).text() == "无法转换"
-    assert dialog.preview_table.item(0, 3).text() == (
+    assert header(dialog.preview_table, 1) == "评分"
+    assert cell(dialog.preview_table, 0, 1) == "无法转换"
+    assert cell(dialog.preview_table, 0, 3) == (
         "VALUE cannot convert the value to a number"
     )
     assert dialog.error_label.text() == (

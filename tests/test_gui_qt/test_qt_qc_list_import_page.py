@@ -641,20 +641,24 @@ def test_reduced_width_keeps_import_and_apply_actions_reachable(qtbot, tmp_path)
 
 def test_import_preview_actions_share_one_horizontal_layout(qtbot, tmp_path) -> None:
     page, _configuration, _current = _page(qtbot, tmp_path)
-    page.resize(480, 520)
-    qtbot.waitUntil(lambda: page.width() == 480)
+    page._install_draft(pd.DataFrame({"easyqcid": ["SUB003"], "site": ["C"]}))
+    window = page.open_preview_window()
+    window.resize(480, 520)
+    qtbot.waitUntil(lambda: window.width() == 480)
+    # View, column and row actions, in that order, on one toolbar row.
     action_buttons = (
         page.filter_button,
         page.sort_button,
         page.columns_button,
         page.derive_button,
         page.rename_column_button,
-        page.delete_rows_button,
         page.delete_column_button,
+        page.delete_rows_button,
+        page.add_row_button,
     )
 
     action_layout = None
-    page_layout = page.layout()
+    page_layout = window.layout()
     for index in range(page_layout.count()):
         candidate = page_layout.itemAt(index).layout()
         if candidate is not None and candidate.indexOf(action_buttons[0]) >= 0:
@@ -664,7 +668,8 @@ def test_import_preview_actions_share_one_horizontal_layout(qtbot, tmp_path) -> 
     assert action_layout is not None
     assert isinstance(action_layout, QHBoxLayout)
     positions = [action_layout.indexOf(button) for button in action_buttons]
-    assert positions == list(range(positions[0], positions[0] + len(action_buttons)))
+    assert positions == sorted(positions)
+    assert len({button.geometry().top() for button in action_buttons}) == 1
     assert all(button.isVisible() for button in action_buttons)
     assert all(
         button.width() >= button.fontMetrics().horizontalAdvance(button.text())
@@ -963,6 +968,8 @@ def test_import_write_modes_expose_contextual_conflict_policies(
         page.conflict_policy_combo.itemData(index)
         for index in range(page.conflict_policy_combo.count())
     ] == ["deduplicate", "replace"]
+    # The write settings stay on the page now that the rows have a window.
+    assert page.write_details.isVisible()
     assert page.conflict_policy_combo.isVisible()
 
     page.write_mode_combo.setCurrentIndex(
@@ -1011,3 +1018,265 @@ def test_import_append_replace_and_full_replace_follow_selected_policy(
     assert configuration.subjects().to_dict("records") == [
         {"easyqcid": "NEW001", "batch": "X"}
     ]
+
+
+def _match_draft() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "subject_id": [" sub001", "SUB002", "new01", "new02", "NEW02", None],
+            "site": ["A1", "B", "N1", "N2", "N3", "X"],
+            "age": [20, 21, 22, 23, 24, 25],
+        }
+    )
+
+
+def test_match_column_tags_filter_the_preview(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    page._install_draft(pd.DataFrame({"easyqcid": ["SUB001"], "site": ["A"]}))
+    assert page.key_column_combo.currentData() == "easyqcid"
+
+    page._install_draft(_match_draft())
+    assert page.key_column_combo.currentIndex() == -1
+    assert page.match_options() is None
+    assert page.stats_label.text() == "请选择匹配列（对应 easyqcid）"
+    assert all(button.isHidden() for button in page.match_buttons.values())
+
+    page.key_column_combo.setCurrentIndex(page.key_column_combo.findData("subject_id"))
+    assert [button.text() for button in page.match_buttons.values()] == [
+        "匹配 2",
+        "新条目 1",
+        "编号重复 2",
+        "编号为空 1",
+    ]
+    assert page.match_buttons["duplicate"].property("tone") == "warning"
+    assert page.only_in_list_label.text() == "只在名单里 0"
+    assert page.write_columns_button.text() == "写入的列：全部 2 列"
+    assert page.stats_label.text() == "重复列 1 · 保留已有值 · 新增列 1"
+
+    qtbot.mouseClick(page.match_buttons["duplicate"], Qt.LeftButton)
+    assert page.match_buttons["duplicate"].isChecked()
+    assert page.preview_model.rowCount() == 2
+    assert page.draft_position_for_preview_row(1) == 4
+    assert "编号重复" in page.status_label.text()
+    qtbot.mouseClick(page.match_buttons["duplicate"], Qt.LeftButton)
+    assert not page.match_buttons["duplicate"].isChecked()
+    assert page.preview_model.rowCount() == 6
+
+    page.case_checkbox.setChecked(False)
+    assert page.match_buttons["matched"].text() == "匹配 1"
+    assert page.match_buttons["duplicate"].text() == "编号重复 0"
+    assert not page.match_buttons["duplicate"].isEnabled()
+    assert page.only_in_list_label.text() == "只在名单里 1"
+    assert "SUB001" in page.only_in_list_label.toolTip()
+
+    page.write_mode_combo.setCurrentIndex(page.write_mode_combo.findData("append"))
+    assert page.unmatched_combo.isHidden()
+    page.write_mode_combo.setCurrentIndex(page.write_mode_combo.findData("merge_columns"))
+    assert not page.unmatched_combo.isHidden()
+
+
+def test_write_with_match_column_columns_and_ignored_rows(qtbot, tmp_path, monkeypatch) -> None:
+    prompts = []
+
+    def accept(_parent, title, text, *_args):
+        prompts.append(text)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", accept)
+    page, configuration, _current = _page(qtbot, tmp_path)
+    page._install_draft(_match_draft().iloc[:3])
+    qtbot.mouseClick(page.apply_button, Qt.LeftButton)
+    assert page.error_text == "请先选择匹配列：导入表中哪一列对应 easyqcid"
+    assert not prompts
+
+    page.key_column_combo.setCurrentIndex(page.key_column_combo.findData("subject_id"))
+    page.conflict_policy_combo.setCurrentIndex(page.conflict_policy_combo.findData("update"))
+    page.unmatched_combo.setCurrentIndex(page.unmatched_combo.findData("ignore"))
+    assert not page.changes_button.isHidden()
+
+    dialog = page.open_write_columns_dialog()
+    assert [dialog.list_widget.item(i).text() for i in range(dialog.list_widget.count())] == [
+        "site",
+        "age",
+    ]
+    dialog.list_widget.item(1).setCheckState(Qt.CheckState.Unchecked)
+    dialog.accept()
+    assert page.write_columns_button.text() == "写入的列：1/2 列"
+    assert page.match_options().columns == ("site",)
+
+    changes = page.open_changes_dialog()
+    assert changes.summary_label.text() == "共 1 处：site 1 处"
+    assert changes.table.rowCount() == 1
+    assert [changes.table.item(0, column).text() for column in range(4)] == [
+        "SUB001",
+        "site",
+        "A",
+        "A1",
+    ]
+    changes.reject()
+
+    qtbot.mouseClick(page.apply_button, Qt.LeftButton)
+    _wait(page, qtbot)
+    assert not page.error_text
+    assert "将改动已有值 1 处：site 1 处" in prompts[-1]
+    assert "例如 SUB001 的 site：A → A1" in prompts[-1]
+    assert prompts[-1].endswith("是否继续？")
+    assert configuration.subjects().to_dict("list") == {
+        "easyqcid": ["SUB001", "SUB002"],
+        "site": ["A1", "B"],
+    }
+
+
+def test_match_controls_are_translated(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    page._install_draft(_match_draft())
+    page.key_column_combo.setCurrentIndex(page.key_column_combo.findData("subject_id"))
+    language = get_or_create_language_controller()
+    language.register_root(page)
+    try:
+        language.set_language("en")
+        assert page.match_buttons["matched"].text() == "Matched 2"
+        assert page.only_in_list_label.text() == "Only in list 0"
+        assert page.write_columns_button.text() == "Columns written: all 2"
+        assert page.case_checkbox.text() == "Ignore case"
+        assert page.unmatched_combo.itemText(1) == "Ignore"
+        assert page.stats_label.text() == "Shared columns 1 · Keep existing values · new columns 1"
+    finally:
+        language.set_language("zh_CN")
+
+
+def _read_csv_draft(page, qtbot, tmp_path, frame: pd.DataFrame, name: str = "big.csv"):
+    source = tmp_path / name
+    frame.to_csv(source, index=False)
+    qtbot.mouseClick(page.file_mode_button, Qt.LeftButton)
+    page.source_path_edit.setText(str(source))
+    qtbot.mouseClick(page.read_preview_button, Qt.LeftButton)
+    _wait(page, qtbot)
+    return source
+
+
+def test_settings_stay_on_the_page_and_rows_open_in_the_draft_window(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    rows = 1_300
+    frame = pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{index:05d}" for index in range(rows)],
+            "site": ["A" if index % 2 else "B" for index in range(rows)],
+        }
+    )
+    # Before reading: source, an empty draft card, write settings, the dock.
+    assert page.source_panel.isVisible()
+    assert page.write_details.isVisible()
+    assert page.apply_button.isVisible()
+    assert not page.open_window_button.isEnabled()
+    assert page.open_preview_window() is None
+    assert "读取并预览" in page.draft_summary_label.text()
+    for name in ("source_summary_bar", "write_settings_button", "collapse_source_button"):
+        assert not hasattr(page, name)
+
+    _read_csv_draft(page, qtbot, tmp_path, frame)
+
+    # Reading opens the draft window: every row, with the tidy-up tools.
+    window = page.preview_window
+    assert window.isVisible() and not window.isModal()
+    assert window.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+    assert window.isAncestorOf(page.preview_table)
+    assert window.isAncestorOf(page.derive_button)
+    assert window.windowTitle() == "导入草稿 — big.csv"
+    for name in ("previous_button", "next_button", "preview_range_label"):
+        assert not hasattr(page, name)
+    assert page.preview_model.rowCount() == rows
+    model = page.preview_model
+    assert model.data(model.index(rows - 1, 0)) == "SUB01299"
+    assert page.draft_position_for_preview_row(rows - 1) == rows - 1
+    assert page.preview_count_label.text() == "共 1,300 行"
+
+    # The page keeps the settings and a short account of the draft.
+    assert page.source_panel.isVisible()
+    assert page.draft_summary_label.text() == "来源：big.csv · 1,300 行 × 2 列"
+    assert page.draft_steps_label.text().startswith("还没有整理")
+    assert page.match_summary_label.text() == "匹配 0 · 新条目 1,300"
+    window.close()
+    qtbot.mouseClick(page.open_window_button, Qt.LeftButton)
+    assert window.isVisible()
+
+    # A filter narrows the count; clearing the draft closes the window.
+    page.preview_search.setText("SUB0000")
+    assert page.run_preview_search()
+    _wait(page, qtbot)
+    assert page.preview_model.rowCount() == 10
+    assert page.preview_count_label.text() == "显示 10 / 1,300 行"
+    page.clear_draft()
+    assert not window.isVisible()
+    assert page.preview_count_label.text() == ""
+
+
+def test_draft_card_lists_the_tidy_up_steps(qtbot, tmp_path, monkeypatch) -> None:
+    _accept_questions(monkeypatch)
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    page._install_draft(pd.DataFrame({"easyqcid": ["SUB003", "SUB004"], "site": ["C", "D"]}))
+    page.open_preview_window()
+    page._insert_blank_row_after_current()
+    text = page.draft_steps_label.text()
+    assert text.startswith("已做的整理（1 步）：1. ")
+    assert len(page.journal_steps) == 1
+
+
+def test_duplicate_keys_are_flagged_on_the_folded_write_bar(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    frame = pd.DataFrame({"easyqcid": ["SUB001", "sub001", "SUB009", None], "site": ["x", "y", "z", "w"]})
+    _read_csv_draft(page, qtbot, tmp_path, frame, "dupes.csv")
+
+    text = page.match_summary_label.text()
+    assert "编号重复 2" in text and "编号为空 1" in text
+    assert page.match_summary_label.property("tone") == "warning"
+
+
+def test_match_tag_opens_the_draft_window_on_those_rows(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    page._install_draft(pd.DataFrame({"easyqcid": ["SUB001", "SUB009"], "site": ["x", "y"]}))
+    assert not page.preview_window.isVisible()
+
+    assert page.show_match_rows("new")
+    assert page.preview_window.isVisible()
+    assert page.preview_model.rowCount() == 1
+
+
+def test_commit_dock_lights_up_only_while_a_draft_waits(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    assert page.dock.property("state") == "idle"
+
+    page._install_draft(pd.DataFrame({"easyqcid": ["SUB003"], "site": ["C"]}))
+    page.open_preview_window()
+    assert page.dock.property("state") == "ready"
+    assert not page.preview_empty_state.isVisible()
+    # Untouched views read as plain labels, not a row of zero counts.
+    assert page.filter_button.text() == "筛选"
+    assert page.columns_button.text() == "列显示"
+
+    page.clear_draft()
+    assert page.dock.property("state") == "idle"
+    assert not page.preview_window.isVisible()
+
+
+def test_preview_columns_fit_their_content_and_keep_dragged_widths(qtbot, tmp_path) -> None:
+    page, _configuration, _current = _page(qtbot, tmp_path)
+    page._install_draft(
+        pd.DataFrame(
+            {
+                "easyqcid": ["SUB0001_01_rest01", "SUB0001_01_rest02"],
+                "n": [1, 2],
+                "site": ["A", "B"],  # the last column stretches to the edge
+            }
+        )
+    )
+    table = page.preview_table
+    long_text = table.fontMetrics().horizontalAdvance("SUB0001_01_rest01")
+    assert table.columnWidth(0) > long_text
+    assert table.columnWidth(1) < table.columnWidth(0)
+
+    table.setColumnWidth(0, 90)
+    page.preview_search.setText("rest01")
+    assert page.run_preview_search()
+    _wait(page, qtbot)
+    assert table.columnWidth(0) == 90

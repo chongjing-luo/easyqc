@@ -72,7 +72,9 @@ class SortDialog(QDialog):
         rules = self.editor.rules()
         duplicates = sorted(
             column
-            for column, count in Counter(rule.column for rule in rules).items()
+            for column, count in Counter(
+                rule.column for rule in rules if not rule.formula and rule.column
+            ).items()
             if count > 1
         )
         if duplicates:

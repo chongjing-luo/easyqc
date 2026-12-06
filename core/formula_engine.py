@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import operator as scalar_operator
+import re
 from dataclasses import dataclass
 from typing import Final
 
 import numpy as np
 import pandas as pd
 
+from core.custom_functions import (
+    CustomFunction,
+    custom_function_registry,
+    normalize_result_value,
+    row_error_text,
+    typed_result_series,
+)
 from core.formula_parser import (
     FormulaError,
     FormulaNode,
@@ -172,9 +180,9 @@ class FormulaEngine:
 
     @staticmethod
     def function_catalog() -> tuple[FormulaFunctionSpec, ...]:
-        """Return the immutable metadata shared by parser, Core and GUI."""
+        """Return built-in function metadata followed by installed custom ones."""
 
-        return FORMULA_FUNCTION_CATALOG
+        return FORMULA_FUNCTION_CATALOG + custom_function_registry.specs()
 
     def evaluate(
         self,
@@ -392,8 +400,12 @@ class FormulaEngine:
     ) -> FormulaEvaluation:
         name = str(node.value)
         arity = self._ARITY.get(name)
+        custom: CustomFunction | None = None
         if arity is None:
-            raise FormulaValidationError(f"不支持的函数: {name}")
+            custom = custom_function_registry.get(name)
+            if custom is None:
+                raise FormulaValidationError(f"不支持的函数: {name}")
+            arity = (custom.min_args, custom.max_args)
         if not arity[0] <= len(node.children) <= arity[1]:
             expected = (
                 str(arity[0])
@@ -406,6 +418,8 @@ class FormulaEngine:
         if name == "RANDOM":
             return self._random(node, frame)
         args = [self._evaluate_node(child, frame) for child in node.children]
+        if custom is not None:
+            return self._custom(custom, node, args, frame.index)
         if name == "IF":
             return self._if(args)
         if name == "IFERROR":
@@ -433,6 +447,8 @@ class FormulaEngine:
             return self._partition(name, node, args)
         if name == "SUBSTITUTE":
             return self._substitute(node, args)
+        if name in {"REGEXMATCH", "REGEXEXTRACT", "REGEXREPLACE"}:
+            return self._regex(name, node, args)
         if name == "VALUE":
             values, errors = _numeric_operand(
                 args[0],
@@ -644,6 +660,158 @@ class FormulaEngine:
             args[2].errors,
         )
         result = values.str.replace(old_text, new_text, regex=False)
+        return FormulaEvaluation(result.mask(errors.notna(), pd.NA), errors)
+
+    @staticmethod
+    def _custom(
+        function: CustomFunction,
+        node: FormulaNode,
+        args: list[FormulaEvaluation],
+        index: pd.Index,
+    ) -> FormulaEvaluation:
+        """Call one user-defined Python function (row or column convention)."""
+
+        errors = (
+            _combine_errors(*(arg.errors for arg in args))
+            if args
+            else _blank_errors(index)
+        )
+        if function.mode == "column":
+            call_args: list[object] = []
+            for child, arg in zip(node.children, args):
+                if child.kind == "literal":
+                    call_args.append(child.value)
+                else:
+                    call_args.append(arg.values.mask(errors.notna(), pd.NA))
+            try:
+                raw = function.function(*call_args)
+            except Exception as exc:  # noqa: BLE001 - user code
+                raise FormulaValidationError(
+                    f"自定义函数出错 — {row_error_text(function.name, exc)}"
+                ) from exc
+            if isinstance(raw, pd.DataFrame):
+                raise FormulaValidationError(
+                    f"自定义函数 {function.name} 必须返回一列，不能返回表格"
+                )
+            if isinstance(raw, pd.Series):
+                if raw.index.equals(index):
+                    cells = raw.to_numpy(dtype=object, na_value=None)
+                elif len(raw) == len(index):
+                    cells = raw.to_numpy(dtype=object, na_value=None)
+                else:
+                    raise FormulaValidationError(
+                        f"自定义函数 {function.name} 返回了 {len(raw)} 行，表格有 {len(index)} 行"
+                    )
+            elif isinstance(raw, (list, tuple, np.ndarray, pd.api.extensions.ExtensionArray)):
+                if len(raw) != len(index):
+                    raise FormulaValidationError(
+                        f"自定义函数 {function.name} 返回了 {len(raw)} 个值，表格有 {len(index)} 行"
+                    )
+                cells = np.asarray(raw, dtype=object)
+            else:
+                cells = np.full(len(index), raw, dtype=object)
+            normalized = np.empty(len(index), dtype=object)
+            try:
+                for position, value in enumerate(cells):
+                    normalized[position] = normalize_result_value(value)
+            except TypeError as exc:
+                raise FormulaValidationError(
+                    f"自定义函数 {function.name} 的{exc}"
+                ) from exc
+            result = typed_result_series(normalized, index)
+            return FormulaEvaluation(result.mask(errors.notna(), pd.NA), errors)
+
+        columns = [
+            arg.values.to_numpy(dtype=object, na_value=None) for arg in args
+        ]
+        error_cells = errors.to_numpy(dtype=object, na_value=None).copy()
+        normalized = np.full(len(index), None, dtype=object)
+        call = function.function
+        for position in range(len(index)):
+            if error_cells[position] is not None:
+                continue
+            values = [column[position] for column in columns]
+            if any(
+                value is None or (isinstance(value, float) and value != value)
+                for value in values
+            ):
+                continue
+            try:
+                normalized[position] = normalize_result_value(call(*values))
+            except Exception as exc:  # noqa: BLE001 - one row's failure
+                error_cells[position] = row_error_text(function.name, exc)
+        row_errors = pd.Series(
+            pd.array(error_cells, dtype="string"),
+            index=index,
+        )
+        result = typed_result_series(normalized, index)
+        return FormulaEvaluation(result.mask(row_errors.notna(), pd.NA), row_errors)
+
+    @classmethod
+    def _regex(
+        cls,
+        name: str,
+        node: FormulaNode,
+        args: list[FormulaEvaluation],
+    ) -> FormulaEvaluation:
+        """Regular expressions with a fixed pattern (Python ``re`` syntax)."""
+
+        pattern_text = cls._scalar_text(
+            node.children[1],
+            name,
+            "pattern",
+            allow_empty=False,
+        )
+        try:
+            pattern = re.compile(pattern_text)
+        except re.error as exc:
+            raise FormulaValidationError(
+                f"函数 {name} 的正则表达式无效: {exc}"
+            ) from exc
+        values, text_errors = _string_operand(args[0])
+        errors = _combine_errors(text_errors, *(arg.errors for arg in args[1:]))
+        mask = (values.notna() & errors.isna()).to_numpy()
+        texts = values.to_numpy(dtype=object, na_value=None)[mask].tolist()
+        if name == "REGEXMATCH":
+            matched = np.full(len(values), None, dtype=object)
+            matched[mask] = [pattern.search(text) is not None for text in texts]
+            result = pd.Series(pd.array(matched, dtype="boolean"), index=values.index)
+            return FormulaEvaluation(result, errors)
+        if name == "REGEXREPLACE":
+            replacement = cls._scalar_text(
+                node.children[2],
+                name,
+                "replacement",
+                allow_empty=True,
+            )
+            replaced = values.to_numpy(dtype=object, na_value=None).copy()
+            try:
+                replaced[mask] = [pattern.sub(replacement, text) for text in texts]
+            except (re.error, IndexError) as exc:
+                raise FormulaValidationError(
+                    f"函数 REGEXREPLACE 的替换文本无效: {exc}"
+                ) from exc
+            result = pd.Series(pd.array(replaced, dtype="string"), index=values.index)
+            return FormulaEvaluation(result.mask(errors.notna(), pd.NA), errors)
+        group = 1 if pattern.groups else 0
+        if len(node.children) == 3:
+            group = cls._scalar_integer(
+                node.children[2],
+                name,
+                "group",
+                minimum=0,
+            )
+        if group > pattern.groups:
+            raise FormulaValidationError(
+                f"函数 REGEXEXTRACT 的参数 group 超出分组数量（共 {pattern.groups} 组）"
+            )
+        extracted = np.full(len(values), None, dtype=object)
+        missed = np.zeros(len(values), dtype=bool)
+        matches = [pattern.search(text) for text in texts]
+        extracted[mask] = [None if match is None else match.group(group) for match in matches]
+        missed[mask] = [match is None for match in matches]
+        errors = errors.mask(pd.Series(missed, index=values.index), "REGEXEXTRACT 未匹配")
+        result = pd.Series(pd.array(extracted, dtype="string"), index=values.index)
         return FormulaEvaluation(result.mask(errors.notna(), pd.NA), errors)
 
     @classmethod

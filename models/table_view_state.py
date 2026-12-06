@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from enum import Enum
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -17,6 +18,10 @@ MAX_FILTER_GROUPS = 16
 MAX_FILTER_CONDITIONS_PER_GROUP = 64
 MAX_FILTER_CONDITIONS = 256
 FILTER_EXPRESSION_SCHEMA_VERSION = 1
+# A filter that contains at least one formula condition is written as version
+# 2 so that older EasyQC builds refuse it explicitly instead of misreading it.
+FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION = 2
+FORMULA_FILTER_OPERATOR = "formula"
 
 
 class ColumnKind(str, Enum):
@@ -60,8 +65,40 @@ class FilterExpression:
 
 @dataclass(frozen=True)
 class SortRule:
+    """One sort key: a column, or (``column == ""``) a formula's result."""
+
     column: str
     ascending: bool = True
+    formula: str = ""
+
+    @property
+    def is_formula(self) -> bool:
+        return bool(self.formula)
+
+    @property
+    def label(self) -> str:
+        """What the key sorts by, as shown to users."""
+
+        return self.formula if self.formula else self.column
+
+
+# A formula column reference ``[name]`` (``]]`` escapes ``]``) or a string
+# literal ``"..."`` (``""`` escapes ``"``); literals are skipped on rename.
+_FORMULA_TOKEN = re.compile(r'"(?:[^"\r\n]|"")*"|\[(?:[^\]\r\n]|\]\])+\]')
+
+
+def rename_formula_column(text: str, old_name: str, new_name: str) -> str:
+    """Rewrite ``[old_name]`` references in formula text, leaving strings alone."""
+
+    def replace_token(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith('"'):
+            return token
+        if token[1:-1].replace("]]", "]") != old_name:
+            return token
+        return "[" + new_name.replace("]", "]]") + "]"
+
+    return _FORMULA_TOKEN.sub(replace_token, text)
 
 
 @dataclass(frozen=True)
@@ -157,17 +194,30 @@ class TableViewState:
                 hidden=tuple(name for name in columns.hidden if name != new_name),
             )
         expression = self.effective_filter
+
+        def renamed_condition(condition: FilterCondition) -> FilterCondition:
+            if condition.operator == FORMULA_FILTER_OPERATOR and isinstance(condition.value, str):
+                return replace(
+                    condition,
+                    value=rename_formula_column(condition.value, old_name, new_name),
+                )
+            return replace(condition, column=renamed(condition.column))
+
+        def renamed_rule(rule: SortRule) -> SortRule:
+            if rule.formula:
+                return replace(rule, formula=rename_formula_column(rule.formula, old_name, new_name))
+            return replace(rule, column=renamed(rule.column))
+
         return replace(
             self,
             columns=columns,
             conditions=(),
             filter=replace(expression, groups=tuple(
                 replace(group, conditions=tuple(
-                    replace(condition, column=renamed(condition.column))
-                    for condition in group.conditions
+                    renamed_condition(condition) for condition in group.conditions
                 )) for group in expression.groups
             )),
-            sort_rules=tuple(replace(rule, column=renamed(rule.column)) for rule in self.sort_rules),
+            sort_rules=tuple(renamed_rule(rule) for rule in self.sort_rules),
             revision=self.revision + 1,
         )
 
@@ -203,10 +253,7 @@ class TableViewState:
                 "pinned": list(self.columns.pinned),
             },
             "filter": _filter_expression_to_json_body(expression),
-            "sort_rules": [
-                {"column": rule.column, "ascending": rule.ascending}
-                for rule in self.sort_rules
-            ],
+            "sort_rules": [_sort_rule_to_json_object(rule) for rule in self.sort_rules],
             "density": self.density,
             "page_size": self.page_size,
             "revision": self.revision,
@@ -341,7 +388,10 @@ def filter_expression_from_json_object(
         "filter.schema_version",
         minimum=1,
     )
-    if version != FILTER_EXPRESSION_SCHEMA_VERSION:
+    if version not in {
+        FILTER_EXPRESSION_SCHEMA_VERSION,
+        FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION,
+    }:
         raise TableViewStateContractError(
             f"unsupported filter schema_version: {version}"
         )
@@ -352,6 +402,14 @@ def filter_expression_from_json_object(
         }
     )
     _validate_filter_expression_contract(expression)
+    if (
+        version == FILTER_EXPRESSION_SCHEMA_VERSION
+        and filter_expression_uses_formula(expression)
+    ):
+        raise TableViewStateContractError(
+            "formula filter conditions require schema_version "
+            f"{FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION}"
+        )
     return expression if expression.groups else FilterExpression()
 
 
@@ -363,10 +421,25 @@ def filter_expression_to_json_object(
     _validate_filter_expression_contract(expression)
     if not expression.groups:
         expression = FilterExpression()
+    version = (
+        FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION
+        if filter_expression_uses_formula(expression)
+        else FILTER_EXPRESSION_SCHEMA_VERSION
+    )
     return {
-        "schema_version": FILTER_EXPRESSION_SCHEMA_VERSION,
+        "schema_version": version,
         **_filter_expression_to_json_body(expression),
     }
+
+
+def filter_expression_uses_formula(expression: FilterExpression) -> bool:
+    """Return whether any condition (enabled or not) is a formula condition."""
+
+    return any(
+        condition.operator == FORMULA_FILTER_OPERATOR
+        for group in expression.groups
+        for condition in group.conditions
+    )
 
 
 def _columns_from_json_object(value: object) -> ColumnViewState:
@@ -455,9 +528,14 @@ def _condition_from_json_object(
         {"column", "operator", "value", "condition_id", "enabled"},
         label,
     )
+    operator = _text(record["operator"], f"{label}.operator")
     return FilterCondition(
-        column=_text(record["column"], f"{label}.column"),
-        operator=_text(record["operator"], f"{label}.operator"),
+        column=_text(
+            record["column"],
+            f"{label}.column",
+            allow_empty=operator == FORMULA_FILTER_OPERATOR,
+        ),
+        operator=operator,
         value=_json_input_value(record["value"], f"{label}.value"),
         condition_id=_text(
             record["condition_id"],
@@ -515,13 +593,25 @@ def _filter_expression_to_json_body(
     }
 
 
+def _sort_rule_to_json_object(rule: SortRule) -> dict[str, object]:
+    payload: dict[str, object] = {"column": rule.column, "ascending": rule.ascending}
+    if rule.formula:
+        payload["formula"] = rule.formula
+    return payload
+
+
 def _sort_rule_from_json_object(value: object, index: int) -> SortRule:
     label = f"sort_rules[{index}]"
     record = _record(value, label)
-    _require_fields(record, {"column", "ascending"}, label)
+    fields = {"column", "ascending"} | ({"formula"} if "formula" in record else set())
+    _require_fields(record, fields, label)
+    formula = (
+        _text(record["formula"], f"{label}.formula") if "formula" in record else ""
+    )
     return SortRule(
-        column=_text(record["column"], f"{label}.column"),
+        column=_text(record["column"], f"{label}.column", allow_empty=bool(formula)),
         ascending=_boolean(record["ascending"], f"{label}.ascending"),
+        formula=formula,
     )
 
 
@@ -619,8 +709,19 @@ def _validate_filter_expression_contract(
                 raise TableViewStateContractError(
                     f"{condition_label} must be a FilterCondition"
                 )
-            _text(condition.column, f"{condition_label}.column")
+            formula = condition.operator == FORMULA_FILTER_OPERATOR
+            _text(
+                condition.column,
+                f"{condition_label}.column",
+                allow_empty=formula,
+            )
             _text(condition.operator, f"{condition_label}.operator")
+            if formula and (
+                not isinstance(condition.value, str) or not condition.value.strip()
+            ):
+                raise TableViewStateContractError(
+                    f"{condition_label}.value must be a nonblank formula"
+                )
             _text(condition.condition_id, f"{condition_label}.condition_id")
             if condition.condition_id in seen_conditions:
                 raise TableViewStateContractError(
@@ -699,7 +800,9 @@ __all__ = [
     "ColumnKind",
     "ColumnProfile",
     "ColumnViewState",
+    "FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION",
     "FILTER_EXPRESSION_SCHEMA_VERSION",
+    "FORMULA_FILTER_OPERATOR",
     "FilterCondition",
     "FilterExpression",
     "FilterGroup",
@@ -713,5 +816,7 @@ __all__ = [
     "TableViewStateContractError",
     "filter_expression_from_json_object",
     "filter_expression_to_json_object",
+    "filter_expression_uses_formula",
     "normalize_table_view_state_payload",
+    "rename_formula_column",
 ]

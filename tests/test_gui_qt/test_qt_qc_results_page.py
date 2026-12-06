@@ -70,9 +70,9 @@ def test_results_page_is_direct_read_only_shared_table_without_repeated_title(
     assert _visible_toolbar_text(page) == [
         "刷新结果",
         "切换为长表",
-        "筛选 (0)",
-        "排序 (0)",
-        "列显示 (3/3)",
+        "筛选",
+        "排序",
+        "列显示",
         "查找",
         "导出…",
     ]
@@ -124,7 +124,6 @@ def test_results_page_switches_prepared_services_with_independent_mode_state(
             hidden=("AnatQC.rater1.score1",),
         )
     )
-    assert page.table_workspace.set_page_size(50)
 
     assert page.toggle_result_mode() == "long"
 
@@ -144,21 +143,18 @@ def test_results_page_switches_prepared_services_with_independent_mode_state(
             hidden=("notes",),
         )
     )
-    assert page.table_workspace.set_page_size(100)
 
     assert page.toggle_result_mode() == "wide"
     assert page.table_workspace.applied_state.sort_rules == (SortRule("site", False),)
     assert page.table_workspace.applied_state.columns.hidden == (
         "AnatQC.rater1.score1",
     )
-    assert page.table_workspace.applied_state.page_size == 50
 
     assert page.toggle_result_mode() == "long"
     assert page.table_workspace.applied_state.sort_rules == (
         SortRule("module_name", True),
     )
     assert page.table_workspace.applied_state.columns.hidden == ("notes",)
-    assert page.table_workspace.applied_state.page_size == 100
 
     refreshed_wide = TableViewService(_source().assign(scanner=["A", "B", "C"]))
     refreshed_long = TableViewService(_long_source().assign(score2=[1, 2, 3]))
@@ -273,9 +269,8 @@ def test_results_statuses_stay_english_when_state_changes_after_language_switch(
 
     assert table.filter_action.text() == "Filter (1)"
     assert table.sort_action.text() == "Sort (1)"
-    assert table.columns_action.text() == "Columns (3/3)"
+    assert table.columns_action.text() == "Columns"
     assert table.count_label.text() == "2 / 3 rows"
-    assert table.range_label.text() == "Rows 1–2"
     assert table.columns_status_label.text() == "Columns 3/3"
     assert table.selection_status_label.text() == "Selected source row 1"
     assert page.mode_action.text() == "Switch to long view"

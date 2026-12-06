@@ -260,3 +260,105 @@ def test_v2_payload_bounds_group_and_condition_collections() -> None:
 
     with pytest.raises(TableViewStateContractError, match="conditions.*at most"):
         normalize_table_view_state_payload(too_many_conditions)
+
+
+def test_formula_filter_conditions_use_filter_schema_version_two() -> None:
+    from models.table_view_state import (
+        FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION,
+        FILTER_EXPRESSION_SCHEMA_VERSION,
+        FORMULA_FILTER_OPERATOR,
+        filter_expression_from_json_object,
+        filter_expression_to_json_object,
+        filter_expression_uses_formula,
+    )
+
+    plain = FilterExpression(
+        "all", (FilterGroup("g1", "all", (FilterCondition("age", ">", 1, "c1"),)),)
+    )
+    assert filter_expression_to_json_object(plain)["schema_version"] == FILTER_EXPRESSION_SCHEMA_VERSION == 1
+    formula = FilterExpression(
+        "any",
+        (
+            FilterGroup(
+                "g1",
+                "all",
+                (
+                    FilterCondition("", FORMULA_FILTER_OPERATOR, '[site] = "A"', "c1"),
+                    FilterCondition("age", ">", 1, "c2"),
+                ),
+            ),
+        ),
+    )
+    assert filter_expression_uses_formula(formula)
+    assert not filter_expression_uses_formula(plain)
+    payload = filter_expression_to_json_object(formula)
+    assert payload["schema_version"] == FILTER_EXPRESSION_FORMULA_SCHEMA_VERSION == 2
+    stored = payload["groups"][0]["conditions"][0]
+    assert (stored["column"], stored["operator"], stored["value"]) == ("", "formula", '[site] = "A"')
+    assert filter_expression_from_json_object(payload) == formula
+
+    # A version-1 reader never sees formula conditions.
+    payload["schema_version"] = 1
+    with pytest.raises(TableViewStateContractError, match="schema_version 2"):
+        filter_expression_from_json_object(payload)
+
+    blank = FilterExpression(
+        "all", (FilterGroup("g1", "all", (FilterCondition("", "formula", "  ", "c1"),)),)
+    )
+    with pytest.raises(TableViewStateContractError):
+        filter_expression_to_json_object(blank)
+    no_column = FilterExpression(
+        "all", (FilterGroup("g1", "all", (FilterCondition("", "==", "A", "c1"),)),)
+    )
+    with pytest.raises(TableViewStateContractError):
+        filter_expression_to_json_object(no_column)
+
+
+def test_formula_sort_rules_serialize_and_follow_column_renames() -> None:
+    from models.table_view_state import (
+        FORMULA_FILTER_OPERATOR,
+        SortRule,
+        normalize_table_view_state_payload,
+        rename_formula_column,
+    )
+
+    assert rename_formula_column('[fd] > 0.5 AND "[fd]" = [a]]b] & [fd]', "fd", "fd_mean") == (
+        '[fd_mean] > 0.5 AND "[fd]" = [a]]b] & [fd_mean]'
+    )
+    assert rename_formula_column("[a]]b] + 1", "a]b", "x]y") == "[x]]y] + 1"
+
+    formula_rule = SortRule("", False, "ABS([fd] - 0.3)")
+    assert formula_rule.is_formula and formula_rule.label == "ABS([fd] - 0.3)"
+    assert SortRule("fd").label == "fd" and not SortRule("fd").is_formula
+    state = TableViewState(
+        columns=ColumnViewState(order=("easyqcid", "fd", "site")),
+        sort_rules=(formula_rule, SortRule("site")),
+        filter=FilterExpression(
+            "all",
+            (
+                FilterGroup(
+                    "g1",
+                    "all",
+                    (FilterCondition("", FORMULA_FILTER_OPERATOR, '[fd] > 0.5 AND [site] = "fd"', "c1"),),
+                ),
+            ),
+        ),
+    )
+    payload = state.to_json_object()
+    assert payload["sort_rules"] == [
+        {"column": "", "ascending": False, "formula": "ABS([fd] - 0.3)"},
+        {"column": "site", "ascending": True},
+    ]
+    assert normalize_table_view_state_payload(payload).sort_rules == state.sort_rules
+
+    renamed = state.rename_column("fd", "fd_mean")
+    assert renamed.sort_rules == (SortRule("", False, "ABS([fd_mean] - 0.3)"), SortRule("site"))
+    (condition,) = renamed.filter.groups[0].conditions
+    assert condition.value == '[fd_mean] > 0.5 AND [site] = "fd"'
+
+    bad = dict(payload, sort_rules=[{"column": "", "ascending": True}])
+    with pytest.raises(TableViewStateContractError):
+        normalize_table_view_state_payload(bad)
+    bad = dict(payload, sort_rules=[{"column": "", "ascending": True, "formula": " "}])
+    with pytest.raises(TableViewStateContractError):
+        normalize_table_view_state_payload(bad)

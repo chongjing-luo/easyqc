@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -12,11 +13,62 @@ from core.module_repository import (
     ModuleRepository,
     ModuleRepositoryError,
 )
+from core.custom_functions import (
+    CUSTOM_FUNCTION_MODES,
+    CustomFunction,
+    CustomFunctionError,
+    compile_custom_function,
+    custom_function_registry,
+    normalize_function_note,
+)
+from models.formula_function import FORMULA_FUNCTION_NAMES
 from models.qcmodule import QCModule
 from utils.file_utils import FileUtils
 
 
 TEMPLATE_SCHEMA_VERSION = 1
+
+
+@dataclass(frozen=True, slots=True)
+class CustomFunctionEntry:
+    """One stored custom-function definition (not yet executed)."""
+
+    name: str
+    mode: str
+    source: str
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("自定义函数缺少名称")
+        if self.mode not in CUSTOM_FUNCTION_MODES:
+            raise ValueError(f"未知的计算方式: {self.mode!r}")
+        if not isinstance(self.source, str) or not self.source.strip():
+            raise ValueError(f"自定义函数 {self.name} 没有代码")
+        try:
+            object.__setattr__(self, "note", normalize_function_note(self.note))
+        except CustomFunctionError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def to_dict(self) -> dict[str, str]:
+        payload = {"name": self.name, "mode": self.mode, "source": self.source}
+        if self.note:
+            payload["note"] = self.note
+        return payload
+
+    @classmethod
+    def from_dict(cls, payload: object) -> "CustomFunctionEntry":
+        if not isinstance(payload, dict):
+            raise TypeError("自定义函数必须是对象")
+        unknown = set(payload) - {"name", "mode", "source", "note"}
+        if unknown:
+            raise ValueError("包含未知字段: " + ", ".join(sorted(map(str, unknown))))
+        return cls(
+            name=payload.get("name", ""),
+            mode=payload.get("mode", "row"),
+            source=payload.get("source", ""),
+            note=payload.get("note", ""),
+        )
 
 
 class TemplateServiceError(ValueError):
@@ -30,6 +82,7 @@ class TemplateService:
         self.application_root = Path(application_root)
         self.constant_path = self.application_root / "constant_templates.json"
         self.settings_path = self.application_root / "app_settings.json"
+        self.function_path = self.application_root / "custom_functions.json"
         self.module_repository = ModuleRepository(
             self.application_root / "modules",
             scope="template",
@@ -110,6 +163,226 @@ class TemplateService:
             },
         )
         return True
+
+    # ---- custom formula functions (Python) ------------------------------
+
+    def custom_function_entries(self) -> tuple[CustomFunctionEntry, ...]:
+        """Return stored definitions without executing them."""
+
+        return self._read_function_entries(self.function_path)
+
+    def load_custom_functions(
+        self,
+    ) -> tuple[tuple[CustomFunction, ...], dict[str, str]]:
+        """Compile every stored definition; failures are reported per name."""
+
+        compiled: list[CustomFunction] = []
+        failures: dict[str, str] = {}
+        for entry in self.custom_function_entries():
+            try:
+                function = compile_custom_function(
+                    entry.source, mode=entry.mode, note=entry.note
+                )
+            except CustomFunctionError as exc:
+                failures[entry.name] = str(exc)
+                continue
+            if function.name != entry.name:
+                failures[entry.name] = f"代码中的函数名是 {function.name}，与保存的名称不一致"
+                continue
+            compiled.append(function)
+        return tuple(compiled), failures
+
+    def builtin_function_notes(self) -> dict[str, str]:
+        """Return the user's notes on built-in functions (name → note)."""
+
+        return dict(self._read_library(self.function_path)[1])
+
+    def set_builtin_function_note(self, name: str, note: str) -> str:
+        """Save (or with an empty note, remove) the note on one built-in function."""
+
+        if name not in FORMULA_FUNCTION_NAMES:
+            raise TemplateServiceError(f"不是内置函数: {name}")
+        try:
+            text = normalize_function_note(note)
+        except CustomFunctionError as exc:
+            raise TemplateServiceError(str(exc)) from exc
+        entries, notes = self._read_library(self.function_path)
+        notes = dict(notes)
+        if text:
+            notes[name] = text
+        else:
+            notes.pop(name, None)
+        self._write_library(self.function_path, list(entries), notes)
+        return text
+
+    def activate_custom_functions(self) -> dict[str, str]:
+        """Install every valid stored function for formulas; return failures."""
+
+        try:
+            functions, failures = self.load_custom_functions()
+            notes = self.builtin_function_notes()
+        except TemplateServiceError as exc:
+            custom_function_registry.clear()
+            return {"": str(exc)}
+        custom_function_registry.install(functions, builtin_notes=notes)
+        return failures
+
+    def save_custom_function(
+        self,
+        source: str,
+        *,
+        mode: str = "row",
+        note: str = "",
+        old_name: str | None = None,
+        replace: bool = False,
+    ) -> CustomFunction:
+        """Compile, then atomically add, edit/rename, or overwrite one function."""
+
+        try:
+            function = compile_custom_function(source, mode=mode, note=note)
+        except CustomFunctionError as exc:
+            raise TemplateServiceError(str(exc)) from exc
+        stored, notes = self._read_library(self.function_path)
+        entries = list(stored)
+        positions = {entry.name: index for index, entry in enumerate(entries)}
+        entry = CustomFunctionEntry(
+            function.name, function.mode, function.source, function.note
+        )
+        if old_name is not None:
+            if old_name not in positions:
+                raise TemplateServiceError(f"自定义函数不存在: {old_name}")
+            if function.name != old_name and function.name in positions:
+                raise TemplateServiceError(f"自定义函数已存在: {function.name}")
+            entries[positions[old_name]] = entry
+        elif function.name in positions:
+            if not replace:
+                raise TemplateServiceError(f"自定义函数已存在: {function.name}")
+            entries[positions[function.name]] = entry
+        else:
+            entries.append(entry)
+        self._write_library(self.function_path, entries, notes)
+        return function
+
+    def delete_custom_function(self, name: str) -> bool:
+        entries, notes = self._read_library(self.function_path)
+        remaining = [entry for entry in entries if entry.name != name]
+        if len(remaining) == len(entries):
+            return False
+        self._write_library(self.function_path, remaining, notes)
+        return True
+
+    def export_custom_functions(
+        self,
+        path: str | Path,
+        names: tuple[str, ...] | None = None,
+    ) -> Path:
+        """Write selected (default: all) definitions to a shareable JSON file."""
+
+        entries = self.custom_function_entries()
+        if names is not None:
+            wanted = set(names)
+            entries = tuple(entry for entry in entries if entry.name in wanted)
+        if not entries:
+            raise TemplateServiceError("没有可导出的自定义函数")
+        target = Path(path)
+        self._write_library(target, list(entries), {})
+        return target
+
+    def read_custom_function_file(self, path: str | Path) -> tuple[CustomFunctionEntry, ...]:
+        """Read and compile-check a shared file without changing the library."""
+
+        entries = self._read_function_entries(Path(path))
+        for entry in entries:
+            try:
+                function = compile_custom_function(
+                    entry.source, mode=entry.mode, note=entry.note
+                )
+            except CustomFunctionError as exc:
+                raise TemplateServiceError(f"{entry.name}: {exc}") from exc
+            if function.name != entry.name:
+                raise TemplateServiceError(
+                    f"{entry.name}: 代码中的函数名是 {function.name}"
+                )
+        return entries
+
+    def import_custom_functions(
+        self,
+        path: str | Path,
+        *,
+        replace: bool = False,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Add functions from a shared file; return (imported, skipped names)."""
+
+        incoming = self.read_custom_function_file(path)
+        stored, notes = self._read_library(self.function_path)
+        entries = list(stored)
+        positions = {entry.name: index for index, entry in enumerate(entries)}
+        imported: list[str] = []
+        skipped: list[str] = []
+        for entry in incoming:
+            if entry.name in positions:
+                if not replace:
+                    skipped.append(entry.name)
+                    continue
+                entries[positions[entry.name]] = entry
+            else:
+                positions[entry.name] = len(entries)
+                entries.append(entry)
+            imported.append(entry.name)
+        if imported:
+            self._write_library(self.function_path, entries, notes)
+        return tuple(imported), tuple(skipped)
+
+    def _read_function_entries(self, path: Path) -> tuple[CustomFunctionEntry, ...]:
+        return self._read_library(path)[0]
+
+    def _read_library(
+        self,
+        path: Path,
+    ) -> tuple[tuple[CustomFunctionEntry, ...], dict[str, str]]:
+        if not path.exists():
+            return (), {}
+        payload = self._load_object(path)
+        raw_notes = payload.get("builtin_notes", {})
+        if not isinstance(raw_notes, dict) or not all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in raw_notes.items()
+        ):
+            raise TemplateServiceError(f"builtin_notes must map names to text: {path}")
+        notes = {
+            key: value
+            for key, value in raw_notes.items()
+            if key in FORMULA_FUNCTION_NAMES and value.strip()
+        }
+        items = payload.get("functions")
+        if not isinstance(items, list):
+            raise TemplateServiceError(f"functions must be a list: {path}")
+        entries: list[CustomFunctionEntry] = []
+        seen: set[str] = set()
+        for index, item in enumerate(items):
+            try:
+                entry = CustomFunctionEntry.from_dict(item)
+            except (TypeError, ValueError) as exc:
+                raise TemplateServiceError(f"{path}: functions[{index}]: {exc}") from exc
+            if entry.name in seen:
+                raise TemplateServiceError(f"{path}: 自定义函数重名: {entry.name}")
+            seen.add(entry.name)
+            entries.append(entry)
+        return tuple(entries), notes
+
+    @staticmethod
+    def _write_library(
+        path: Path,
+        entries: list[CustomFunctionEntry],
+        notes: dict[str, str],
+    ) -> None:
+        payload: dict[str, Any] = {
+            "schema_version": TEMPLATE_SCHEMA_VERSION,
+            "functions": [entry.to_dict() for entry in entries],
+        }
+        if notes:
+            payload["builtin_notes"] = dict(sorted(notes.items()))
+        FileUtils.safe_json_save(path, payload)
 
     def modules(self) -> ModuleCatalogSnapshot:
         """Return valid module templates plus path-scoped catalog errors."""

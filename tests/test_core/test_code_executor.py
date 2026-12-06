@@ -1163,6 +1163,11 @@ def test_close_current_processes_finalizes_before_forgetting_every_exit_path(
         if event.kind == "exit"
     ] == [expected_returncode]
     assert executor.current_processes == []
+    assert [
+        event.stop_requested
+        for event in journal.events_since(0).events
+        if event.kind == "exit"
+    ] == [mode != "completed"]
     assert executor._process_execution_ids == {}
     journal.close()
 

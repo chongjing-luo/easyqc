@@ -15,6 +15,7 @@ import pandas as pd
 from core.rating_write_lock import RatingWriteLockError, rating_write_lock
 from core.table_type_metadata import describe_table_types, read_typed_csv
 from models.project import Project
+from utils.file_utils import match_replacement_mode
 
 
 TABLE_ALL: Final = "easyqc_all"
@@ -150,6 +151,7 @@ class TableService:
                 }))
                 handle.flush()
                 os.fsync(handle.fileno())
+            match_replacement_mode(temp_path, types_path)
             os.replace(temp_path, types_path)
             cls._fsync_directory(path.parent)
         finally:
@@ -286,6 +288,7 @@ class TableService:
                 # Equal CSV bytes can still have different text/number types.
                 # In that case the atomic JSON replace is the sole commit.
                 if candidate_digest != digest:
+                    match_replacement_mode(temp_path, path)
                     os.replace(temp_path, path)
                     self._fsync_directory(path.parent)
                 return self._typed_revision(candidate_digest, schema)

@@ -247,3 +247,10 @@ def test_rating_state_cache_hits_until_a_rating_changes(tmp_path, monkeypatch):
 
     context.rating_aware_preview_frame()
     assert calls["count"] == 2
+
+    # The derive dialog previews every row: None means no row limit.
+    everything = context.rating_aware_preview_frame(None)
+    assert len(everything) == len(configuration.subjects())
+    assert len(context.rating_aware_preview_frame(1)) == 1
+    assert "AnatQC.rater1.score1" in everything.columns
+    assert calls["count"] == 2

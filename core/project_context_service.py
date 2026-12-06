@@ -31,7 +31,7 @@ from core.rating_identity import (
     validate_rater,
     validate_rating_identity,
 )
-from core.rating_service import RatingService
+from core.rating_service import LoadedRatingsState, RatingService
 from core.project_service import PreparedProjectLoad, Project
 from core.table_service import TABLE_ALL
 from core.table_view_service import TableViewService
@@ -448,20 +448,42 @@ class ProjectContextService:
             notify=notify,
         )
 
-    def rating_aware_preview_frame(self, limit: int = 10) -> pd.DataFrame:
-        """Return up to ``limit`` rows of master plus rating result columns.
+    def python_master_source(
+        self,
+    ) -> tuple[pd.DataFrame, frozenset[str], str | None]:
+        """Return master list plus read-only rating columns for a Python run.
+
+        Output: the full frame, the rating result column names (read-only for
+        the script) and the master-list revision a later write must match.
+        """
+        project = self.configuration_service.current_project
+        if project is None:
+            raise ProjectContextError("未打开项目，无法运行 Python")
+        subjects, revision = self.configuration_service.python_session_source()
+        loaded = self._load_rating_state(project, subjects)
+        frame = self._professional_table_source(subjects, loaded.qctable)
+        subject_columns = {str(column) for column in subjects.columns}
+        readonly = frozenset(
+            str(column) for column in frame.columns if str(column) not in subject_columns
+        )
+        return frame, readonly, revision
+
+    def rating_aware_preview_frame(self, limit: int | None = 10) -> pd.DataFrame:
+        """Return master plus rating result columns (``limit`` rows; None: all).
 
         Dialog preview source only: commits re-validate against the live
         context revision, so this frame is never an input of record.
         """
-        limit = max(int(limit), 0)
         subjects = self.configuration_service.subjects()
         project = self.configuration_service.current_project
         if project is None:
-            return subjects.head(limit).copy(deep=True)
-        loaded = self._load_rating_state(project, subjects)
-        frame = self._professional_table_source(subjects, loaded.qctable)
-        return frame.head(limit).copy(deep=True)
+            frame = subjects
+        else:
+            loaded = self._load_rating_state(project, subjects)
+            frame = self._professional_table_source(subjects, loaded.qctable)
+        if limit is not None:
+            frame = frame.head(max(int(limit), 0))
+        return frame.copy(deep=True)
 
     @staticmethod
     def _validated_easyqcid(value: Any) -> str:

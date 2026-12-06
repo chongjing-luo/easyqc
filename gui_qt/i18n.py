@@ -21,13 +21,13 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemView,
     QApplication,
     QComboBox,
     QGroupBox,
     QLabel,
     QLineEdit,
     QListWidget,
-    QListWidgetItem,
     QPlainTextEdit,
     QTabWidget,
     QTableWidget,
@@ -149,8 +149,533 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "等待命令输出",
         "en": "Waiting for command output",
     },
+    "clone.browse": {"zh_CN": "浏览…", "en": "Browse…"},
+    "clone.cancel": {"zh_CN": "取消", "en": "Cancel"},
+    "clone.constants": {"zh_CN": "项目常量", "en": "Project constants"},
+    "clone.constants.name": {"zh_CN": "常量名", "en": "Name"},
+    "clone.constants.value": {"zh_CN": "值", "en": "Value"},
+    "clone.constants_hint": {
+        "zh_CN": "勾选要复制的常量；值可以直接修改，例如换成新项目的数据路径。",
+        "en": "Tick the constants to copy. Values can be edited, for example to point at the new project's data.",
+    },
+    "clone.intro": {
+        "zh_CN": "以「{source}」为基础创建一个新项目。源项目不会被修改。",
+        "en": "Create a new project based on “{source}”. The source project is not changed.",
+    },
+    "clone.issue.constant_invalid": {
+        "zh_CN": "常量名不合法：{name}",
+        "en": "Invalid constant name: {name}",
+    },
+    "clone.issue.constant_path_missing": {
+        "zh_CN": "常量 {name} 指向的路径在本机不存在：{path}",
+        "en": "Constant {name} points to a path that does not exist on this computer: {path}",
+    },
+    "clone.issue.constant_path_missing_many": {
+        "zh_CN": "{count} 个常量指向的路径在本机不存在：{names}",
+        "en": "{count} constants point to paths that do not exist on this computer: {names}",
+    },
+    "clone.issue.filter_columns_missing_many": {
+        "zh_CN": "{count} 个模块的质控名单筛选引用了新项目中不存在的列：{items}",
+        "en": "The list filters of {count} modules use columns missing in the new project: {items}",
+    },
+    "clone.issue.disk_space": {
+        "zh_CN": "磁盘空间不足：需要约 {required}，可用 {available}",
+        "en": "Not enough disk space: about {required} needed, {available} available",
+    },
+    "clone.issue.failed": {"zh_CN": "复制失败：{error}", "en": "Clone failed: {error}"},
+    "clone.issue.filter_columns_missing": {
+        "zh_CN": "模块 {module} 的质控名单筛选引用了新项目中不存在的列：{columns}",
+        "en": "The list filter of module {module} uses columns missing in the new project: {columns}",
+    },
+    "clone.issue.location_missing": {
+        "zh_CN": "存放位置不存在：{path}",
+        "en": "Location does not exist: {path}",
+    },
+    "clone.issue.master_list_missing": {
+        "zh_CN": "源项目没有质控总名单，只能选择“不复制”。",
+        "en": "The source project has no master QC list; choose “Do not copy”.",
+    },
+    "clone.issue.master_list_mode": {
+        "zh_CN": "无效的名单复制方式：{mode}",
+        "en": "Invalid list copy mode: {mode}",
+    },
+    "clone.issue.module_missing": {
+        "zh_CN": "源项目中找不到模块：{module_id}",
+        "en": "Module not found in the source project: {module_id}",
+    },
+    "clone.issue.name_exists": {
+        "zh_CN": "已有同名项目：{name}",
+        "en": "A project with this name already exists: {name}",
+    },
+    "clone.issue.name_invalid": {
+        "zh_CN": "项目名不合法：只能使用字母、数字、下划线、点和连字符。",
+        "en": "Invalid project name: use only letters, digits, underscores, dots and hyphens.",
+    },
+    "clone.issue.path_registered": {
+        "zh_CN": "该目录已登记为其他项目：{path}",
+        "en": "This folder is already registered as another project: {path}",
+    },
+    "clone.issue.source_missing": {
+        "zh_CN": "源项目未登记：{name}",
+        "en": "Source project is not registered: {name}",
+    },
+    "clone.issue.table_missing": {
+        "zh_CN": "源项目中找不到表格：{file}",
+        "en": "Table not found in the source project: {file}",
+    },
+    "clone.issue.target_is_file": {
+        "zh_CN": "目标路径是一个文件：{path}",
+        "en": "The target path is a file: {path}",
+    },
+    "clone.issue.target_not_empty": {
+        "zh_CN": "目标目录已存在且不为空：{path}",
+        "en": "The target folder already exists and is not empty: {path}",
+    },
+    "clone.keep_filters": {
+        "zh_CN": "保留模块的质控名单筛选",
+        "en": "Keep module list filters",
+    },
+    "clone.keep_raters": {"zh_CN": "保留评分人", "en": "Keep raters"},
+    "clone.location": {"zh_CN": "存放位置", "en": "Location"},
+    "clone.master.full": {
+        "zh_CN": "完整复制质控总名单（{size}）",
+        "en": "Copy the full master QC list ({size})",
+    },
+    "clone.master.none": {
+        "zh_CN": "不复制质控总名单（新项目名单为空）",
+        "en": "Do not copy the master QC list (start empty)",
+    },
+    "clone.master.structure": {
+        "zh_CN": "只复制总名单的列结构（0 行，保留列类型）",
+        "en": "Copy master list columns only (0 rows, types kept)",
+    },
+    "clone.modules": {"zh_CN": "质控模块", "en": "QC modules"},
+    "clone.name": {"zh_CN": "项目名称", "en": "Project name"},
+    "clone.open_after": {
+        "zh_CN": "完成后打开新项目",
+        "en": "Open the new project when done",
+    },
+    "clone.other_settings": {
+        "zh_CN": "复制其他项目设置（变量、旧版名单筛选等）",
+        "en": "Copy other project settings (variables, legacy list filter, …)",
+    },
+    "clone.other_tables": {
+        "zh_CN": "其他表格（勾选要复制的）",
+        "en": "Other tables (tick to copy)",
+    },
+    "clone.ratings": {
+        "zh_CN": "同时复制所选模块的评分结果（约 {size}）",
+        "en": "Also copy ratings of the selected modules (about {size})",
+    },
+    "clone.section.target": {"zh_CN": "新项目", "en": "New project"},
+    "clone.submit": {"zh_CN": "复制项目", "en": "Clone project"},
+    "clone.summary": {
+        "zh_CN": "检查通过：将创建 {files} 个文件，约 {size}",
+        "en": "Ready: {files} files, about {size}",
+    },
+    "clone.tables": {"zh_CN": "表格与设置", "en": "Tables and settings"},
+    "clone.target_path": {"zh_CN": "将创建：{path}", "en": "Will create: {path}"},
+    "clone.title": {"zh_CN": "复制项目", "en": "Clone project"},
+    "command_output.accessible.summary": {
+        "zh_CN": "最近命令状态",
+        "en": "Latest command status",
+    },
+    "command_output.state.attention": {"zh_CN": "需要注意", "en": "Needs attention"},
+    "command_output.state.failed": {"zh_CN": "上次命令失败", "en": "Last command failed"},
+    "command_output.state.idle": {"zh_CN": "空闲", "en": "Idle"},
+    "command_output.state.running": {"zh_CN": "命令运行中", "en": "Command running"},
+    "command_output.state.stopped": {"zh_CN": "上次命令已关闭", "en": "Last command closed"},
+    "command_output.state.success": {"zh_CN": "上次命令已完成", "en": "Last command finished"},
+    "command_output.summary.failed": {
+        "zh_CN": "上次命令失败（退出码 {code}）· {time}",
+        "en": "Last command failed (exit {code}) · {time}",
+    },
+    "command_output.summary.finished": {
+        "zh_CN": "上次命令已完成 · {time}",
+        "en": "Last command finished · {time}",
+    },
+    "command_output.summary.log_unavailable": {
+        "zh_CN": "文件日志不可用",
+        "en": "File log unavailable",
+    },
+    "command_output.summary.refresh_failed": {
+        "zh_CN": "输出刷新失败",
+        "en": "Output refresh failed",
+    },
+    "command_output.summary.running": {
+        "zh_CN": "{name} 运行中",
+        "en": "{name} running",
+    },
+    "command_output.summary.stopped": {
+        "zh_CN": "上次命令已关闭 · {time}",
+        "en": "Last command closed · {time}",
+    },
+    "command_output.summary.warning": {
+        "zh_CN": "有警告，展开查看",
+        "en": "Warning, expand to view",
+    },
     "command_output.title": {"zh_CN": "命令输出", "en": "Command output"},
     "field.easyqcid": {"zh_CN": "easyqcid", "en": "easyqcid"},
+    "journal.title": {"zh_CN": "工作日志", "en": "Work journal"},
+    "journal.open": {"zh_CN": "工作日志", "en": "Work journal"},
+    "journal.open.tooltip": {"zh_CN": "打开工作日志：查看和书写项目记录", "en": "Open the work journal to read and write project entries"},
+    "journal.qc.button": {"zh_CN": "工作日志", "en": "Journal"},
+    "journal.qc.tooltip": {"zh_CN": "为当前条目写工作日志（Ctrl+J）", "en": "Write a journal entry about the current item (Ctrl+J)"},
+    "journal.menu.write": {"zh_CN": "写工作日志…", "en": "Write journal entry…"},
+    "journal.author": {"zh_CN": "记录人", "en": "Recorder"},
+    "journal.author.hint": {"zh_CN": "自动记录和手写记录都使用这个名字；留空则使用系统登录名", "en": "Used for automatic and written entries; leave empty to use your login name"},
+    "journal.search": {"zh_CN": "搜索标题、内容、记录人或 easyqcid", "en": "Search title, content, recorder or easyqcid"},
+    "journal.new": {"zh_CN": "新建记录", "en": "New entry"},
+    "journal.new.tooltip": {"zh_CN": "新建一条工作日志（Ctrl+N）", "en": "Write a new journal entry (Ctrl+N)"},
+    "journal.new.heading": {"zh_CN": "新建记录", "en": "New entry"},
+    "journal.edit.heading": {"zh_CN": "编辑记录", "en": "Edit entry"},
+    "journal.list": {"zh_CN": "工作日志列表", "en": "Journal entries"},
+    "journal.list.ids": {"zh_CN": "{count} 个条目", "en": "{count} items"},
+    "journal.filter": {"zh_CN": "记录类型", "en": "Entry type"},
+    "journal.filter.all": {"zh_CN": "全部记录", "en": "All entries"},
+    "journal.filter.manual": {"zh_CN": "手写记录", "en": "Written entries"},
+    "journal.filter.auto": {"zh_CN": "自动记录", "en": "Automatic entries"},
+    "journal.filter.and": {"zh_CN": "且", "en": "and"},
+    "journal.filter.or": {"zh_CN": "或", "en": "or"},
+    "journal.edit": {"zh_CN": "编辑", "en": "Edit"},
+    "journal.delete": {"zh_CN": "删除", "en": "Delete"},
+    "journal.delete.confirm": {"zh_CN": "删除记录“{title}”？此操作不能撤销。", "en": "Delete the entry \"{title}\"? This cannot be undone."},
+    "journal.discard": {"zh_CN": "放弃尚未保存的记录？", "en": "Discard the unsaved entry?"},
+    "journal.field.type": {"zh_CN": "类型", "en": "Type"},
+    "journal.field.title": {"zh_CN": "标题", "en": "Title"},
+    "journal.field.ids": {"zh_CN": "关联条目", "en": "Items"},
+    "journal.field.ids.placeholder": {"zh_CN": "easyqcid，多个用逗号分隔", "en": "easyqcid; separate several with commas"},
+    "journal.field.module": {"zh_CN": "模块", "en": "Module"},
+    "journal.field.text": {"zh_CN": "内容", "en": "Content"},
+    "journal.cancel": {"zh_CN": "取消", "en": "Cancel"},
+    "journal.save": {"zh_CN": "保存", "en": "Save"},
+    "journal.edit.hint": {"zh_CN": "Ctrl+S 保存 · Esc 取消", "en": "Ctrl+S to save · Esc to cancel"},
+    "journal.empty.title": {"zh_CN": "还没有工作日志", "en": "No journal entries yet"},
+    "journal.empty.hint": {"zh_CN": "导入名单、新增或删除变量时会自动记录；也可以随时新建记录。", "en": "Imports and column changes are recorded automatically; you can also write an entry at any time."},
+    "journal.empty.no_project.title": {"zh_CN": "未打开项目", "en": "No project open"},
+    "journal.empty.no_project.hint": {"zh_CN": "请先在主窗口打开项目。", "en": "Open a project in the main window first."},
+    "journal.empty.no_match.title": {"zh_CN": "没有匹配的记录", "en": "No matching entries"},
+    "journal.empty.no_match.hint": {"zh_CN": "换个关键词或类型试试。", "en": "Try another keyword or type."},
+    "journal.count": {"zh_CN": "共 {total} 条", "en": "{total} entries"},
+    "journal.count.filtered": {"zh_CN": "显示 {shown} / {total} 条", "en": "Showing {shown} of {total}"},
+    "journal.error.load": {"zh_CN": "无法读取工作日志：{message}", "en": "Cannot read the work journal: {message}"},
+    "journal.error.auto": {"zh_CN": "最近一次自动记录没有写入：{message}", "en": "The last automatic entry was not saved: {message}"},
+    "journal.placeholder.no_project": {"zh_CN": "请先在主窗口打开项目", "en": "Open a project in the main window first"},
+    "journal.placeholder.select": {"zh_CN": "选择左侧的一条记录查看", "en": "Select an entry on the left to view it"},
+    "journal.placeholder.empty": {"zh_CN": "还没有记录。点击“新建记录”写第一条。", "en": "No entries yet. Click \"New entry\" to write the first one."},
+    "journal.kind.auto": {"zh_CN": "自动记录", "en": "Automatic"},
+    "journal.kind.manual": {"zh_CN": "手写记录", "en": "Written"},
+    "journal.related.ids": {"zh_CN": "关联条目：{ids}", "en": "Items: {ids}"},
+    "journal.related.module": {"zh_CN": "模块：{module}", "en": "Module: {module}"},
+    "journal.auto.hint": {"zh_CN": "自动记录不能修改；需要补充说明时可以新建一条记录。", "en": "Automatic entries are read-only; write a new entry to add notes."},
+    "journal.tag.table.create": {"zh_CN": "创建表格", "en": "Create table"},
+    "journal.tag.table.merge": {"zh_CN": "并入新表格", "en": "Merge table"},
+    "journal.tag.table.replace": {"zh_CN": "替换表格", "en": "Replace table"},
+    "journal.tag.column.add": {"zh_CN": "新增变量", "en": "Add column"},
+    "journal.tag.column.delete": {"zh_CN": "删除变量", "en": "Delete column"},
+    "journal.tag.column.rename": {"zh_CN": "重命名变量", "en": "Rename column"},
+    "journal.tag.row.delete": {"zh_CN": "删除行", "en": "Delete rows"},
+    "journal.tag.note": {"zh_CN": "自由记录", "en": "Note"},
+    "journal.tag.issue": {"zh_CN": "数据问题", "en": "Data issue"},
+    "journal.tag.meeting": {"zh_CN": "会议纪要", "en": "Meeting notes"},
+    "journal.tag.change": {"zh_CN": "变更", "en": "Change"},
+    "journal.template.issue": {"zh_CN": "现象：\n影响范围：\n处理建议：\n状态：", "en": "Observation:\nScope:\nSuggested action:\nStatus:"},
+    "journal.template.meeting": {"zh_CN": "参会人：\n讨论事项：\n决定：\n待办：", "en": "Attendees:\nTopics:\nDecisions:\nTo do:"},
+    "journal.template.change": {"zh_CN": "变更内容：\n原因：\n影响的模块或数据：\n生效时间：", "en": "Change:\nReason:\nAffected modules or data:\nEffective from:"},
+    "journal.step.derive": {"zh_CN": "新增变量 {name} = {expression}", "en": "Add column {name} = {expression}"},
+    "journal.step.insert_row": {"zh_CN": "插入 1 个空行", "en": "Insert 1 blank row"},
+    "journal.step.delete_rows": {"zh_CN": "按条件删除 {count} 行：{condition}", "en": "Delete {count} rows where {condition}"},
+    "journal.step.delete_columns": {"zh_CN": "删除变量 {names}", "en": "Delete columns {names}"},
+    "journal.step.rename": {"zh_CN": "重命名变量 {old} → {new}", "en": "Rename column {old} → {new}"},
+    "journal.source.text": {"zh_CN": "粘贴的文本", "en": "Pasted text"},
+    "journal.tag.python.run": {"zh_CN": "Python 命令", "en": "Python command"},
+    "journal.tag.constant.add": {"zh_CN": "新增常量", "en": "Add constant"},
+    "journal.tag.constant.change": {"zh_CN": "修改常量", "en": "Change constant"},
+    "journal.tag.constant.delete": {"zh_CN": "删除常量", "en": "Delete constant"},
+    "journal.tag.module.add": {"zh_CN": "新增模块", "en": "Add module"},
+    "journal.tag.module.change": {"zh_CN": "修改模块", "en": "Change module"},
+    "journal.tag.module.filter": {"zh_CN": "模块名单筛选", "en": "Module list filter"},
+    "journal.tag.module.delete": {"zh_CN": "删除模块", "en": "Delete module"},
+    "journal.tag.project.clone": {"zh_CN": "复制项目", "en": "Project copied"},
+    "journal.export": {"zh_CN": "导出", "en": "Export"},
+    "journal.export.tooltip": {
+        "zh_CN": "把列表中当前显示的记录导出为 Markdown 或 JSON 文件",
+        "en": "Export the entries shown in the list as a Markdown or JSON file",
+    },
+    "journal.export.title": {"zh_CN": "导出工作日志", "en": "Export work journal"},
+    "journal.export.done": {
+        "zh_CN": "已导出 {count} 条记录到 {path}",
+        "en": "Exported {count} entries to {path}",
+    },
+    "journal.export.failed": {"zh_CN": "导出失败：{message}", "en": "Export failed: {message}"},
+    "python.help.master": {
+        "zh_CN": (
+            "df 是质控总名单的副本（含只读的评分结果列，easyqcid 为文本），还可用 pd、np、re、math、"
+            "const（项目常量）和自定义函数。可以增加列、修改已有列；不能增删行、删除列或修改 easyqcid。"
+            "每次运行都从当前表格重新开始；应用时这段代码会记入工作日志。代码以本机 Python 的完整权限运行。"
+        ),
+        "en": (
+            "df is a copy of the master QC list (rating result columns are read-only; easyqcid is text); "
+            "pd, np, re, math, const (project constants) and custom functions are also available. You can "
+            "add columns and change existing ones, but not add or remove rows, delete columns or change "
+            "easyqcid. Every run starts again from the current table, and the code is recorded in the work "
+            "journal when applied. The code runs with the full rights of Python on this computer."
+        ),
+    },
+    "python.help.draft": {
+        "zh_CN": (
+            "df 是导入临时表的副本，还可用 pd、np、re、math、const（项目常量）和自定义函数。可以任意增删行列、"
+            "改列名；应用后仍在临时表中，并入主表时一起写入，这段代码会记为一个临时区步骤。"
+            "代码以本机 Python 的完整权限运行。"
+        ),
+        "en": (
+            "df is a copy of the import draft; pd, np, re, math, const (project constants) and custom "
+            "functions are also available. You can add or remove rows and columns and rename columns; the "
+            "result stays in the draft until it is merged, and the code is recorded as a staging step. "
+            "The code runs with the full rights of Python on this computer."
+        ),
+    },
+    "python.help.results": {
+        "zh_CN": (
+            "df 是质控结果宽表的副本，还可用 pd、np、re、math、const（项目常量）和自定义函数。只能增加新列；"
+            "新列只出现在结果视图中，用于导出，不会写入评分文件或总名单；结果刷新后需要重新运行。"
+            "代码以本机 Python 的完整权限运行。"
+        ),
+        "en": (
+            "df is a copy of the wide QC results table; pd, np, re, math, const (project constants) and "
+            "custom functions are also available. You can only add columns; they appear in the results view "
+            "for export and are not written to rating files or the master list. Run again after the results "
+            "are refreshed. The code runs with the full rights of Python on this computer."
+        ),
+    },
+    "python.output_placeholder": {
+        "zh_CN": "运行输出：print 的内容和错误信息会显示在这里。",
+        "en": "Run output: printed text and errors appear here.",
+    },
+    "python.placeholder.master": {
+        "zh_CN": "# 例如：从 easyqcid 提取站点，再看各站点的行数\ndf['site'] = df['easyqcid'].str.extract(r'^([A-Z]+)')[0]\ndf['site'].value_counts()",
+        "en": "# For example: extract the site from easyqcid, then count rows per site\ndf['site'] = df['easyqcid'].str.extract(r'^([A-Z]+)')[0]\ndf['site'].value_counts()",
+    },
+    "python.placeholder.draft": {
+        "zh_CN": "# 例如：去掉重复行，统一列名\ndf = df.drop_duplicates()\ndf.columns = [c.strip().lower() for c in df.columns]",
+        "en": "# For example: drop duplicate rows and tidy column names\ndf = df.drop_duplicates()\ndf.columns = [c.strip().lower() for c in df.columns]",
+    },
+    "python.placeholder.results": {
+        "zh_CN": "# 例如：两位评分者的分数差\ndf['diff'] = df['Anat.r1.score1'] - df['Anat.r2.score1']",
+        "en": "# For example: score difference between two raters\ndf['diff'] = df['Anat.r1.score1'] - df['Anat.r2.score1']",
+    },
+    "python.apply.master": {"zh_CN": "应用到总名单", "en": "Apply to master list"},
+    "python.apply.draft": {"zh_CN": "应用到临时表", "en": "Apply to draft"},
+    "python.apply.results": {"zh_CN": "添加到结果视图", "en": "Add to results view"},
+    "python.run": {"zh_CN": "运行", "en": "Run"},
+    "python.run_tip": {"zh_CN": "运行代码（Ctrl+Enter）", "en": "Run the code (Ctrl+Enter)"},
+    "python.stop": {"zh_CN": "停止", "en": "Stop"},
+    "python.history": {"zh_CN": "历史代码…", "en": "History…"},
+    "python.running": {"zh_CN": "运行中…", "en": "Running…"},
+    "python.stopping": {"zh_CN": "正在停止…", "en": "Stopping…"},
+    "python.done": {"zh_CN": "完成 · {seconds} 秒", "en": "Done · {seconds} s"},
+    "python.failed": {"zh_CN": "出错 · {seconds} 秒", "en": "Error · {seconds} s"},
+    "python.stopped": {"zh_CN": "已停止", "en": "Stopped"},
+    "python.stopped_note": {"zh_CN": "（已停止）", "en": "(Stopped)"},
+    "python.output_truncated": {"zh_CN": "（输出过长，已截断）", "en": "(Output truncated)"},
+    "python.load_failed": {"zh_CN": "无法载入表格", "en": "Could not load the table"},
+    "python.no_run": {
+        "zh_CN": "运行代码后，这里会显示将要应用的变化。",
+        "en": "After a run, the changes to apply appear here.",
+    },
+    "python.fix_error": {
+        "zh_CN": "代码出错或被停止，修改后重新运行。",
+        "en": "The code failed or was stopped; fix it and run again.",
+    },
+    "python.no_changes": {
+        "zh_CN": "df 与当前表格相同，没有需要应用的变化。",
+        "en": "df matches the current table; nothing to apply.",
+    },
+    "python.code_edited": {
+        "zh_CN": "（代码已修改，请重新运行后再应用）",
+        "en": "(The code changed; run it again before applying)",
+    },
+    "python.will_add": {"zh_CN": "新增列：{columns}", "en": "New columns: {columns}"},
+    "python.will_modify": {"zh_CN": "修改列：{columns}", "en": "Changed columns: {columns}"},
+    "python.will_drop": {"zh_CN": "删除列：{columns}", "en": "Removed columns: {columns}"},
+    "python.rows": {"zh_CN": "行：{before} → {after}", "en": "Rows: {before} → {after}"},
+    "python.reordered": {"zh_CN": "调整了列顺序", "en": "Column order changed"},
+    "python.confirm_modify": {
+        "zh_CN": "将修改总名单中已有列的值：{columns}。\n这段代码会记入工作日志。确定应用？",
+        "en": "This changes values in existing master-list columns: {columns}.\nThe code is recorded in the work journal. Apply now?",
+    },
+    "python.applied.master": {"zh_CN": "已应用 Python：{summary}", "en": "Python applied: {summary}"},
+    "python.applied.draft": {"zh_CN": "已在临时表应用 Python：{summary}；尚未写入", "en": "Python applied to the draft: {summary}; not written yet"},
+    "python.applied.results": {
+        "zh_CN": "已添加到结果视图：{columns}（只用于查看和导出，刷新结果后需重新运行）",
+        "en": "Added to the results view: {columns} (for viewing and export only; run again after refreshing results)",
+    },
+    "python.results_cleared": {
+        "zh_CN": "结果已刷新，Python 添加的列（{columns}）已清除；可在新增列 › Python 的历史代码中重新运行",
+        "en": "Results refreshed; the columns added by Python ({columns}) were cleared. Run the code again from New column › Python › History",
+    },
+    "python.results_stale": {
+        "zh_CN": "结果在运行后已刷新，请重新运行后再添加",
+        "en": "The results were refreshed after the run; run the code again before adding",
+    },
+    "journal.step.python": {
+        "zh_CN": "运行 Python（{summary}）：\n{code}",
+        "en": "Run Python ({summary}):\n{code}",
+    },
+    "cross.custom_functions_tab": {"zh_CN": "函数库", "en": "Function library"},
+    "func.intro": {
+        "zh_CN": (
+            "这里是“新增列 › 高级公式”可用的全部函数，所有项目通用。内置函数的名字和计算方式固定，"
+            "可以给它写备注；也可以用 Python 新建函数，和内置函数一样在公式中嵌套使用。"
+        ),
+        "en": (
+            "Every function available in “New column › Advanced formula”, shared by all projects. "
+            "Built-in functions have a fixed name and calculation, and you can add a note to them; "
+            "you can also write new functions in Python and nest them like built-in ones."
+        ),
+    },
+    "func.search_placeholder": {"zh_CN": "搜索函数名、用法或备注", "en": "Search names, usage or notes"},
+    "func.category.all": {"zh_CN": "全部类别", "en": "All categories"},
+    "func.category.custom": {"zh_CN": "自定义", "en": "Custom"},
+    "func.category.text": {"zh_CN": "文本", "en": "Text"},
+    "func.category.numeric": {"zh_CN": "数值", "en": "Numeric"},
+    "func.category.aggregate": {"zh_CN": "统计", "en": "Statistics"},
+    "func.category.path": {"zh_CN": "路径", "en": "Path"},
+    "func.category.control": {"zh_CN": "条件与空值", "en": "Conditions and blanks"},
+    "func.section": {"zh_CN": "{category} · {count}", "en": "{category} · {count}"},
+    "func.no_match": {"zh_CN": "没有符合条件的函数", "en": "No matching functions"},
+    "func.new": {"zh_CN": "新建函数 ▾", "en": "New function ▾"},
+    "func.new_title": {"zh_CN": "新函数", "en": "New function"},
+    "func.starter.blank_row": {"zh_CN": "空白函数（逐行）", "en": "Blank function (per row)"},
+    "func.starter.blank_column": {"zh_CN": "空白函数（整列）", "en": "Blank function (whole column)"},
+    "func.starter.tonumber": {
+        "zh_CN": "示例：TONUMBER 带单位文本转数字",
+        "en": "Example: TONUMBER, text with units to number",
+    },
+    "func.starter.contains_any": {
+        "zh_CN": "示例：CONTAINS_ANY 包含任意关键词",
+        "en": "Example: CONTAINS_ANY, contains any keyword",
+    },
+    "func.starter.zscore_by": {
+        "zh_CN": "示例：ZSCORE_BY 组内 z 分数（整列）",
+        "en": "Example: ZSCORE_BY, z-score within groups (whole column)",
+    },
+    "func.more": {"zh_CN": "更多 ▾", "en": "More ▾"},
+    "func.import": {"zh_CN": "导入函数…", "en": "Import functions…"},
+    "func.export": {"zh_CN": "导出自定义函数…", "en": "Export custom functions…"},
+    "func.badge_builtin": {"zh_CN": "内置", "en": "Built-in"},
+    "func.badge_custom": {"zh_CN": "自定义", "en": "Custom"},
+    "func.badge_new": {"zh_CN": "未保存", "en": "Unsaved"},
+    "func.badge_failed": {"zh_CN": "⚠ 不可用", "en": "⚠ Unavailable"},
+    "func.badge_row": {"zh_CN": "逐行", "en": "Per row"},
+    "func.badge_column": {"zh_CN": "整列", "en": "Whole column"},
+    "func.edit": {"zh_CN": "编辑", "en": "Edit"},
+    "func.collapse": {"zh_CN": "收起", "en": "Close"},
+    "func.note_prefix": {"zh_CN": "备注：{note}", "en": "Note: {note}"},
+    "func.example_line": {"zh_CN": "示例：{example}", "en": "Example: {example}"},
+    "func.note": {"zh_CN": "备注", "en": "Note"},
+    "func.builtin_note_placeholder": {
+        "zh_CN": "例如：本组只用它处理 site 列",
+        "en": "For example: we only use this for the site column",
+    },
+    "func.note_placeholder": {
+        "zh_CN": "这个函数做什么、怎么用；会显示在公式编辑器里",
+        "en": "What the function does and how to use it; shown in the formula editor",
+    },
+    "func.builtin_locked": {
+        "zh_CN": "内置函数的名字和计算方式是固定的，只能修改备注。备注会显示在公式编辑器的函数说明里。",
+        "en": "Built-in functions have a fixed name and calculation; only the note can be changed. The note is shown with the function in the formula editor.",
+    },
+    "func.clear_note": {"zh_CN": "清除备注", "en": "Clear note"},
+    "func.save_note": {"zh_CN": "保存备注", "en": "Save note"},
+    "func.name": {"zh_CN": "名称", "en": "Name"},
+    "func.name_placeholder": {"zh_CN": "大写字母开头，例如 TONUMBER", "en": "Starts with a letter, e.g. TONUMBER"},
+    "func.code": {
+        "zh_CN": "Python 代码（一个 def；可直接用 re、math、np、pd，以本机 Python 的完整权限运行）",
+        "en": "Python code (one def; re, math, np and pd are available; runs with the full rights of Python on this computer)",
+    },
+    "func.name_mismatch": {
+        "zh_CN": "名称 {name} 和代码里的 def {code} 不一致",
+        "en": "The name {name} does not match def {code} in the code",
+    },
+    "func.saved": {"zh_CN": "已保存 {name}，所有项目的高级公式都可以使用", "en": "Saved {name}; advanced formulas in every project can use it"},
+    "func.unsaved_title": {"zh_CN": "尚未保存", "en": "Not saved"},
+    "func.unsaved_text": {"zh_CN": "{name} 的修改还没有保存。要保存吗？", "en": "Changes to {name} are not saved yet. Save them?"},
+    "func.unsaved_save": {"zh_CN": "保存", "en": "Save"},
+    "func.unsaved_discard": {"zh_CN": "不保存", "en": "Don't save"},
+    "func.unsaved_keep": {"zh_CN": "继续编辑", "en": "Keep editing"},
+    "func.delete": {"zh_CN": "删除", "en": "Delete"},
+    "func.delete_confirm": {
+        "zh_CN": "删除自定义函数 {name}？用它生成过的列不受影响，但以后的公式不能再用它。",
+        "en": "Delete custom function {name}? Columns it produced are kept, but formulas can no longer use it.",
+    },
+    "func.import_conflict": {
+        "zh_CN": "这些函数已经存在：{names}。\n是：用文件中的版本替换；否：保留现有的，只导入其他函数。",
+        "en": "These functions already exist: {names}.\nYes: replace them with the file's version; No: keep the existing ones and import the rest.",
+    },
+    "func.imported": {
+        "zh_CN": "已导入 {count} 个函数，跳过 {skipped} 个",
+        "en": "Imported {count} functions, skipped {skipped}",
+    },
+    "func.exported": {"zh_CN": "已导出到 {path}", "en": "Exported to {path}"},
+    "func.column_mode": {"zh_CN": "按整列计算", "en": "Whole-column function"},
+    "func.column_mode_tip": {
+        "zh_CN": "不勾选：每行调用一次，空值行直接返回空，某行出错只标记这一行（可用 IFERROR 处理）。勾选：参数是整列数据（pandas Series），函数返回同样长度的一列，用于分组统计、站点内离群等跨行计算",
+        "en": "Unchecked: called once per row; empty rows return empty and an error marks only that row (use IFERROR). Checked: arguments are whole columns (pandas Series) and the function returns a column of the same length, for cross-row calculations such as group statistics",
+    },
+    "func.mode_row": {"zh_CN": "逐行", "en": "per row"},
+    "func.mode_column": {"zh_CN": "整列", "en": "whole column"},
+    "func.usage": {"zh_CN": "公式中写作 {signature} · {mode}", "en": "Use in formulas as {signature} · {mode}"},
+    "func.trial": {"zh_CN": "试算", "en": "Try"},
+    "func.trial_run": {"zh_CN": "试算", "en": "Try"},
+    "func.trial_placeholder_row": {
+        "zh_CN": '参数，例如 "0.35mm"',
+        "en": 'Arguments, e.g. "0.35mm"',
+    },
+    "func.trial_placeholder_column": {
+        "zh_CN": '整列参数用列表，例如 [0.1, 0.3, 0.2], ["a", "a", "b"]',
+        "en": 'Use lists for columns, e.g. [0.1, 0.3, 0.2], ["a", "a", "b"]',
+    },
+    "func.trial_bad_args": {
+        "zh_CN": "参数写法不对（用 Python 字面量，逗号分隔）：{error}",
+        "en": "Arguments must be Python literals separated by commas: {error}",
+    },
+    "func.save": {"zh_CN": "保存", "en": "Save"},
+    "import.preview_count_all": {"zh_CN": "共 {total} 行", "en": "{total} rows"},
+    "import.preview_count": {"zh_CN": "显示 {shown} / {total} 行", "en": "Showing {shown} of {total} rows"},
+    "import.source_summary": {
+        "zh_CN": "来源：{source} · {rows} 行 × {columns} 列",
+        "en": "Source: {source} · {rows} rows × {columns} columns",
+    },
+    "import.match_summary": {"zh_CN": "匹配 {matched} · 新条目 {new}", "en": "Matched {matched} · new {new}"},
+    "import.match_duplicate": {"zh_CN": "编号重复 {count}", "en": "Duplicate IDs {count}"},
+    "import.match_blank": {"zh_CN": "编号为空 {count}", "en": "Blank IDs {count}"},
+    "import.draft_empty": {
+        "zh_CN": "还没有读取导入数据。选择来源后点「读取并预览」。",
+        "en": "Nothing has been read yet. Choose a source, then click Read and preview.",
+    },
+    "import.draft_steps": {
+        "zh_CN": "已做的整理（{count} 步）：{steps}",
+        "en": "Tidy-up so far ({count} steps): {steps}",
+    },
+    "import.draft_no_steps": {
+        "zh_CN": "还没有整理。在「预览与整理」窗口里可以筛选、排序、新增列、删除行；这些只改导入草稿，不改质控总名单。",
+        "en": "No tidy-up yet. In Preview and tidy up you can filter, sort, add columns or delete rows; this changes only the import draft, not the Master QC list.",
+    },
+    "import.empty_title": {"zh_CN": "还没有导入数据", "en": "Nothing imported yet"},
+    "import.empty_hint": {
+        "zh_CN": "选择文件、文件夹或直接输入名单，点「读取并预览」后，全部行会显示在这里，可先整理再写入质控总名单。",
+        "en": "Choose a file or folder, or type a list, then click Read and preview. Every row appears here so you can tidy it before writing to the Master QC list.",
+    },
+    "derive.preview_empty_title": {"zh_CN": "还没有预览", "en": "No preview yet"},
+    "derive.preview_empty_hint": {
+        "zh_CN": "点「预览结果」，对全部行计算这一列，出错和为空的行会单独标出。",
+        "en": "Click Preview results to compute this column for every row; rows with errors or empty results are marked.",
+    },
+    "derive.preview_python_hint": {
+        "zh_CN": "运行代码后，这里显示新增或改动的列。",
+        "en": "Run the code to see the added or changed columns here.",
+    },
     "language.label": {"zh_CN": "语言", "en": "Language"},
     "language.switch_to_english": {
         "zh_CN": "将界面切换为英文",
@@ -517,18 +1042,6 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "nav.pre_qc": {"zh_CN": "质控总名单", "en": "Master QC list"},
     "nav.projects": {"zh_CN": "项目管理", "en": "Project management"},
     "nav.results": {"zh_CN": "质控结果", "en": "QC results"},
-    "qc.header.module": {
-        "zh_CN": "{module} · {rater}",
-        "en": "{module} · {rater}",
-    },
-    "qc.header.position": {
-        "zh_CN": "{module} · {rater} · 第 {index} / {total} 项",
-        "en": "{module} · {rater} · item {index} of {total}",
-    },
-    "qc.header.progress": {
-        "zh_CN": "已评 {rated} / {total}",
-        "en": "Rated {rated} / {total}",
-    },
     "qc.header.shortcuts": {
         "zh_CN": "{save_next} 保存并下一个 · {previous} / {next} 切换条目",
         "en": "{save_next} save and next · {previous} / {next} switch item",
@@ -544,10 +1057,6 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         ),
     },
     "qc.score.key_hint": {"zh_CN": "键盘 {keys}", "en": "Keys {keys}"},
-    "qc.state.rated": {"zh_CN": "已评", "en": "Rated"},
-    "qc.state.read_only": {"zh_CN": "只读", "en": "Read-only"},
-    "qc.state.unrated": {"zh_CN": "未评", "en": "Not rated"},
-    "qc.state.unsaved": {"zh_CN": "未保存", "en": "Unsaved"},
     "startup.version": {"zh_CN": "版本 {version}", "en": "Version {version}"},
     "startup.accessible": {"zh_CN": "EasyQC 启动", "en": "EasyQC startup"},
     "startup.loading_project": {
@@ -583,6 +1092,9 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
 # lets them participate in runtime switching while owners are migrated to stable
 # message keys. Longer phrases are applied before shorter terms.
 SOURCE_TRANSLATIONS: Mapping[str, str] = {
+    "工作日志": "Journal",
+    "为当前条目写工作日志": "Write a journal entry about the current item",
+    "写工作日志…": "Write journal entry…",
     "公式": "Formula",
     "新增列方式": "New column mode",
     "评分者名单": "Rater list",
@@ -647,7 +1159,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "打开质控页": "Open QC page",
     "仅执行命令": "Execute command only",
     "打开质控页并执行命令": "Open QC page and execute command",
-    "增加空行": "Add empty row",
     "命令或项目任务正在启动，请稍候": "A command or project task is starting. Please wait.",
     "结果关联": "Result associations",
     "关联规则": "Association rules",
@@ -840,6 +1351,62 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "现有评分记录不会被删除。是否继续？": "Existing rating records will not be deleted. Continue?",
     "匹配 {matched} · 新增 {added} · 草稿问题 {issues} · 重复行 {duplicates} · {policy} · 新增列 {columns}": "Matched {matched} · new {added} · draft issues {issues} · duplicate rows {duplicates} · {policy} · new columns {columns}",
     "确认写入质控总名单": "Confirm Master QC list write",
+    "重复列 {overlap} · {policy} · 新增列 {columns}": "Shared columns {overlap} · {policy} · new columns {columns}",
+    "{policy} · 新增列 {columns}": "{policy} · new columns {columns}",
+    "替换现有名单 · {before} 行 → {after} 行": "Replace current list · {before} → {after} rows",
+    "请选择匹配列（对应 easyqcid）": "Choose the match column (for easyqcid)",
+    "请先选择匹配列：导入表中哪一列对应 easyqcid": "Choose the match column first: which import column holds easyqcid",
+    "没匹配上的行": "Unmatched rows",
+    "作为新条目加入": "Add as new entries",
+    "忽略": "Ignore",
+    "匹配列": "Match column",
+    "对应 easyqcid 的匹配列": "Match column for easyqcid",
+    "导入表中的哪一列对应质控总名单的 easyqcid；写入时这一列的值作为 easyqcid。": (
+        "Which import column corresponds to easyqcid in the Master QC list; its values are written as easyqcid."
+    ),
+    "选择对应 easyqcid 的列": "Choose the column for easyqcid",
+    "忽略首尾空格": "Ignore surrounding spaces",
+    "忽略大小写": "Ignore case",
+    "大小写不同的编号也算同一条；匹配上的行沿用质控总名单里原来的写法。": (
+        "IDs that differ only in case match; matched rows keep the Master QC list's spelling."
+    ),
+    "选择要写入质控总名单的列": "Choose the columns written to the Master QC list",
+    "只在预览中显示这些行；再点一次显示全部": "Show only these rows in the preview; click again to show all",
+    "查看会改动的值…": "Show values that change…",
+    "匹配 {count}": "Matched {count}",
+    "新条目 {count}": "New {count}",
+    "编号重复 {count}": "Duplicate IDs {count}",
+    "编号为空 {count}": "Blank IDs {count}",
+    "只在名单里 {count}": "Only in list {count}",
+    "质控总名单中有、导入表中没有的条目：{ids}": "Entries in the Master QC list but not in the import: {ids}",
+    "质控总名单的条目都在导入表中": "Every Master QC list entry is in the import",
+    "写入的列：全部 {count} 列": "Columns written: all {count}",
+    "写入的列：{written}/{total} 列": "Columns written: {written}/{total}",
+    "预览显示全部 {count} 行": "Preview shows all {count} rows",
+    "预览只显示“{tag}”的 {count} 行；再点一次显示全部": "Preview shows only the {count} “{tag}” rows; click again to show all",
+    "匹配": "Matched",
+    "新条目": "New",
+    "编号重复": "Duplicate IDs",
+    "编号为空": "Blank IDs",
+    "写入的列": "Columns to write",
+    "只写入勾选的列；不勾选的列留在导入表中，不写入质控总名单。": (
+        "Only checked columns are written; unchecked columns stay in the import and are not written."
+    ),
+    "全不选": "Select none",
+    "会改动的已有值": "Existing values that change",
+    "共 {count} 处：{columns}": "{count} cells: {columns}",
+    "{column} {count} 处": "{column} {count} cells",
+    "写入不会改动质控总名单中已有的值。": "Writing changes no existing values in the Master QC list.",
+    "原来的值": "Current value",
+    "导入后的值": "Value after import",
+    "只显示前 {count} 处": "Only the first {count} cells are shown",
+    "不会改动质控总名单中已有的值。": "No existing values in the Master QC list change.",
+    "等 {count} 列": " and more ({count} columns)",
+    "将改动已有值 {count} 处：{columns}": "{count} existing values change: {columns}",
+    "例如 {identity} 的 {column}：{old} → {new}": "For example {column} of {identity}: {old} → {new}",
+    "可以先用“查看会改动的值…”查看全部。": "Use “Show values that change…” to see all of them first.",
+    "（空）": "(blank)",
+    "、": ", ",
     "名单删除状态": "List deletion status",
     "质控名单导入": "QC list import",
     "质控名单筛选信息仍在加载": "QC-list filter information is still loading.",
@@ -1011,7 +1578,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     ),
     "新建 EasyQC 项目": "Create EasyQC project",
     "选择 EasyQC 项目目录": "Select EasyQC project folder",
-    "选择项目上级目录": "Select parent folder for project",
     "选择包含名单目录的文件夹": "Select the folder containing list files",
     "选择 CSV、TSV、Excel、TXT 或 LIST 文件": (
         "Select a CSV, TSV, Excel, TXT or LIST file"
@@ -1024,6 +1590,10 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "Shell 执行（shell=True）": "Shell execution (shell=True)",
     "新建项目": "New project",
     "导入项目": "Import project",
+    "复制项目…": "Clone project…",
+    "复制为新项目…": "Clone as new project…",
+    "正在复制项目…": "Cloning project…",
+    "项目复制完成": "Project cloned",
     "打开项目": "Open project",
     "项目管理": "Project management",
     "项目列表": "Projects",
@@ -1094,7 +1664,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "未选择模块": "No module selected",
     "请先保存模块": "Save the module first",
     "质控名单": "QC list",
-    "筛选名单": "Filter list",
     "只读": "Read only",
     "只读模式": "Read-only mode",
     "上一个": "Previous",
@@ -1155,6 +1724,28 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "结尾为": "Ends with",
     "为空": "Is empty",
     "不为空": "Is not empty",
+    "公式为真": "Formula is true",
+    "用公式排序…": "Sort by formula…",
+    "例如 ABS([fd_mean] - 0.3)": "For example ABS([fd_mean] - 0.3)",
+    "按公式的结果排序，写法与“新增列 › 高级公式”相同；只影响当前视图，不改表格。": (
+        "Sort by the formula's result, written like “New column › Advanced formula”; "
+        "only the current view changes, not the table."
+    ),
+    "排序规则太多": "Too many sort rules",
+    "公式条件不能为空": "The formula condition is empty",
+    "排序公式不能为空": "The sort formula is empty",
+    "多列排序不能重复使用同一列": "A column can be used only once when sorting",
+    "多列排序不能重复使用同一个公式": "A formula can be used only once when sorting",
+    "使用了自定义函数": "Custom functions used",
+    "公式函数备注": "Formula function note",
+    "用公式筛选…": "Filter by formula…",
+    '例如 [fd_mean] > 0.5 AND [site] = "A"': 'For example [fd_mean] > 0.5 AND [site] = "A"',
+    "写法与“新增列 › 高级公式”相同，结果为真的行会保留；"
+    "可以使用内置函数和“设置 › 函数库”中的自定义函数。": (
+        "Written like “New column › Advanced formula”; rows where it is true are "
+        "kept. Built-in functions and custom functions from “Settings › Function "
+        "library” can be used."
+    ),
     "大于": "Greater than",
     "大于或等于": "Greater than or equal",
     "小于": "Less than",
@@ -1183,11 +1774,11 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
         "Create a new column with a quick template or EasyQC Formula"
     ),
     "例如：scan_key 或 QC 分组": "For example: scan_key or QC group",
-    "快捷模板和高级公式共用同一套安全计算规则。公式、模板和中间结果不会保存；"
-    "只写入最终普通列。": (
-        "Quick templates and advanced formulas use the same safe calculation "
-        "rules. Formulas, templates and intermediate results are not saved; "
-        "only the final ordinary column is written."
+    "快捷模板和高级公式共用同一套计算规则，只写入最终普通列。"
+    "需要的函数没有时，可以在“设置 › 函数库”里用 Python 添加。": (
+        "Quick templates and advanced formulas use the same calculation rules; "
+        "only the final ordinary column is written. If a function you need is "
+        "missing, add it in Python under Settings › Function library."
     ),
     "新增列公式编辑器": "New-column formula editor",
     "预览新增列结果和逐行错误": (
@@ -1270,9 +1861,10 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
         "Random seed must be an integer from 0 to 4294967295"
     ),
     "当前公式": "Current formula",
-    "公式只计算当前表格中的值；不会运行 Python、SQL、正则或文件操作。": (
-        "The formula calculates only values in the current table; it cannot "
-        "run Python, SQL, regular expressions or file operations."
+    "公式只计算当前表格中的值；除内置函数（含 REGEX 正则函数）外，还可以使用“设置 › 函数库”中用 Python 添加的函数。": (
+        "The formula calculates only values in the current table. Besides the "
+        "built-in functions (including the REGEX functions), you can use functions "
+        "added in Python under Settings › Function library."
     ),
     "当前 EasyQC 公式": "Current EasyQC Formula",
     '例如：IF([site] = "A", UPPER([filename]), [filename])': (
@@ -1430,12 +2022,38 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "直接输入": "Direct input",
     "读取并预览": "Read and preview",
     "导入方式": "Import mode",
+    "导入来源": "Import source",
+    "导入草稿": "Import draft",
+    "新增列预览": "Column preview",
+    "点「运行」后，新增或改动的列可以在单独窗口中查看。": "After you click Run, the added or changed columns can be viewed in a separate window.",
+    "查看全部行…": "View all rows…",
+    "在单独窗口中查看新增列全部行预览": "View every row of the new-column preview in a separate window",
+    "在可最大化的窗口中查看每一行的结果和错误": "See every row's result and error in a window you can maximize",
+    "点「预览结果」对全部行计算；结果和逐行错误在单独窗口中查看。": "Click Preview results to compute every row; see results and row errors in a separate window.",
+    "预览与整理…": "Preview and tidy up…",
+    "在独立窗口中查看全部行，并筛选、排序、新增列或删除行；只改导入草稿": "See every row in a separate window and filter, sort, add columns or delete rows; only the import draft changes",
+    "导入草稿：查看与整理": "Import draft: view and tidy up",
+    "这里的整理只改导入草稿；写入在「质控名单导入」页面完成。": "Changes here affect only the import draft; write to the list from the QC list import page.",
     "按 easyqcid 合并列": "Merge columns by easyqcid",
     "追加行": "Append rows",
     "增加空行": "Add blank row",
     "删除选中行": "Delete selected rows",
     "清空导入数据": "Clear import data",
     "写入前需包含 easyqcid": "easyqcid is required before writing",
+    "预览（全部行）": "Preview (all rows)",
+    "显示全部行": "All rows",
+    "只看出错的行": "Rows with errors",
+    "只看结果为空的行": "Rows with empty results",
+    "预览显示哪些行": "Rows shown in the preview",
+    "对全部行计算并预览新增列结果和逐行错误": "Compute the new column for every row and preview results and row errors",
+    "新增列全部行预览": "New column preview of every row",
+    "收起": "Collapse",
+    "更换来源…": "Change source…",
+    "收起导入来源，把空间留给预览": "Fold the import source to give the preview more room",
+    "新窗口查看": "Open in window",
+    "在可最大化的独立窗口中查看导入预览": "View the import preview in a separate window that can be maximized",
+    "写入设置": "Write settings",
+    "展开或收起写入方式、匹配列和写入的列": "Show or hide the write mode, match column and written columns",
     "导入预览": "Import preview",
     "前 10 行预览": "First 10 rows",
     "名称": "Name",
@@ -1485,9 +2103,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "请先启动质控": "Start QC first.",
     "请先选择一行": "Select a row first.",
     "请先读取导入数据": "Read import data first.",
-    "请先保存当前修改，再筛选名单": (
-        "Save the current changes before filtering the list."
-    ),
     "请先保存当前修改，再进入只读模式": (
         "Save the current changes before entering read-only mode."
     ),
@@ -1662,23 +2277,34 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
 
 
 _SOURCE_PATTERNS = (
+    (re.compile(r"^导入草稿 — (?P<name>.+)$"), "Import draft — {name}"),
+    (re.compile(r"^新增列预览 — (?P<name>.+)$"), "Column preview — {name}"),
+    (re.compile(r"^示例：(?P<row>.*) → (?P<value>.*)$"), "Example: {row} → {value}"),
     (
         re.compile(
-            r"^预览统计（前(?P<preview>[0-9]+)行）: (?P<stats>.*) ｜ "
+            r"^共 (?P<rows>[0-9,]+) 行 · 出错 (?P<errors>[0-9,]+) 行 · "
+            r"结果为空 (?P<empty>[0-9,]+) 行$"
+        ),
+        "{rows} rows · {errors} with errors · {empty} empty",
+    ),
+    (re.compile(r"^共 (?P<rows>[0-9,]+) 行$"), "{rows} rows"),
+    (
+        re.compile(
+            r"^预览统计（全部 (?P<preview>[0-9,]+) 行）: (?P<stats>.*) ｜ "
             r"全表 (?P<rows>[0-9]+) 行 × 每图 (?P<per>[0-9]+) 人 ≈ "
             r"每人 (?P<expected>[0-9]+) 张 ｜ 按 (?P<strata>.*) 分层（层内均衡）$"
         ),
-        "Preview stats (first {preview} rows): {stats} | {rows} rows × "
+        "Preview stats (all {preview} rows): {stats} | {rows} rows × "
         "{per} raters/image ≈ {expected} per rater | stratified by "
         "{strata}, balanced within each stratum",
     ),
     (
         re.compile(
-            r"^预览统计（前(?P<preview>[0-9]+)行）: (?P<stats>.*) ｜ "
+            r"^预览统计（全部 (?P<preview>[0-9,]+) 行）: (?P<stats>.*) ｜ "
             r"全表 (?P<rows>[0-9]+) 行 × 每图 (?P<per>[0-9]+) 人 ≈ "
             r"每人 (?P<expected>[0-9]+) 张$"
         ),
-        "Preview stats (first {preview} rows): {stats} | {rows} rows × "
+        "Preview stats (all {preview} rows): {stats} | {rows} rows × "
         "{per} raters/image ≈ {expected} per rater",
     ),
     (
@@ -1807,6 +2433,8 @@ _SOURCE_PATTERNS = (
     (re.compile(r"^已启动质控：(?P<value>.*)$"), "QC started: {value}"),
     (re.compile(r"^已更新质控名单：(?P<value>.*)$"), "QC list updated: {value}"),
     (re.compile(r"^已生成列：(?P<value>.*)$"), "Column created: {value}"),
+    (re.compile(r"^备注：(?P<value>.*)$", re.S), "Note: {value}"),
+    (re.compile(r"^(?P<value>[A-Z][A-Z0-9_]*)（自定义）$"), "{value} (custom)"),
     (
         re.compile(r"^已生成质控总名单列：(?P<value>.*)$"),
         "Master QC list column created: {value}",
@@ -1871,6 +2499,19 @@ _SOURCE_PATTERNS = (
         "Value for filter condition {suffix}",
     ),
     (
+        re.compile(r"^筛选条件 (?P<suffix>.+) 的公式$"),
+        "Formula for filter condition {suffix}",
+    ),
+    (
+        re.compile(
+            r"^这个质控名单筛选用到了自定义函数 (?P<names>.+)。自定义函数保存在本机的函数库里："
+            r"换一台电脑、或在函数库中删除或修改这些函数后，这个模块的名单可能无法计算或结果不同。仍要保存吗？$"
+        ),
+        "This QC list filter uses the custom functions {names}. Custom functions live in this "
+        "computer's function library: on another computer, or after they are deleted or changed "
+        "there, this module's list may fail to calculate or give different results. Save anyway?",
+    ),
+    (
         re.compile(r"^筛选条件 (?P<suffix>.+) 的多个值，每行一个$"),
         "Values for filter condition {suffix}, one per line",
     ),
@@ -1933,6 +2574,20 @@ _SOURCE_PATTERNS = (
     (
         re.compile(r"^排序优先级 (?P<priority>\d+) 的方向$"),
         "Direction for sort priority {priority}",
+    ),
+    (
+        re.compile(r"^排序优先级 (?P<priority>\d+) 的公式$"),
+        "Formula for sort priority {priority}",
+    ),
+    (re.compile(r"^匹配 (?P<count>[\d,]+)$"), "Matched {count}"),
+    (re.compile(r"^新条目 (?P<count>[\d,]+)$"), "New {count}"),
+    (re.compile(r"^编号重复 (?P<count>[\d,]+)$"), "Duplicate IDs {count}"),
+    (re.compile(r"^编号为空 (?P<count>[\d,]+)$"), "Blank IDs {count}"),
+    (re.compile(r"^只在名单里 (?P<count>[\d,]+)$"), "Only in list {count}"),
+    (re.compile(r"^写入的列：全部 (?P<count>\d+) 列$"), "Columns written: all {count}"),
+    (
+        re.compile(r"^写入的列：(?P<written>\d+)/(?P<total>\d+) 列$"),
+        "Columns written: {written}/{total}",
     ),
     (
         re.compile(r"^列设置中包含未知列：(?P<value>.*)$"),
@@ -2211,6 +2866,9 @@ _SOURCE_PATTERNS = (
 )
 
 _HAN_RE = re.compile(r"[\u3400-\u9fff]")
+_EMPTY_COMMAND_COLUMNS_RE = re.compile(
+    r"\u8fd9\u4e00\u6761\u7684\u5217 (?P<columns>.+) \u4e3a\u7a7a\uff0c\u547d\u4ee4\u8981\u7528\u5230\u5b83\uff0c\u6ca1\u6709\u542f\u52a8\u67e5\u770b\u5668"
+)
 _DIRECT_SHELL_WARNING_RE = re.compile(
     r"直接执行不支持 Shell 分隔符 "
     r"(?P<separators>(?:「[;&|]」|「换行」)(?:、(?:「[;&|]」|「换行」))*)"
@@ -2225,6 +2883,24 @@ _FORMULA_ROW_ERROR_RE = re.compile(
 )
 _FORMULA_ROW_EXAMPLE_RE = re.compile(
     r"^索引 (?P<index>[^:]+): (?P<message>.*)$"
+)
+_FORMULA_FILTER_INVALID_RE = re.compile(
+    r"^(?P<noun>公式条件|排序公式)无效：(?P<detail>.+)$", re.S
+)
+_FORMULA_NOUNS = {"公式条件": "formula condition", "排序公式": "sort formula"}
+_FORMULA_SORT_KINDS_RE = re.compile(
+    r"^排序公式的结果类型不一致（(?P<kinds>.+)），无法比较大小；"
+    r"可以用 TEXT 或 VALUE 把结果统一成一种类型$"
+)
+_FORMULA_SORT_KIND_NAMES = {"文本": "text", "数字": "numbers", "真假": "true/false", "日期": "dates"}
+_FORMULA_FILTER_ROWS_RE = re.compile(
+    r"^(?P<noun>公式条件|排序公式)有 (?P<count>[\d,]+) 行出错，例如 (?P<examples>.+)。"
+    r"可以用 IFERROR 给出错的行一个结果$",
+    re.S,
+)
+_FORMULA_FILTER_BOOLEAN_RE = re.compile(
+    r"^公式条件必须得到真或假（例如 \[fd_mean\] > 0\.5），"
+    r"现在得到的是 (?P<dtype>.+) 类型的值$"
 )
 
 
@@ -2393,6 +3069,43 @@ class LanguageController(QObject):
                 f"Formula cannot process {count} {noun} "
                 f"({'; '.join(translated_examples)})"
             )
+        filter_invalid = _FORMULA_FILTER_INVALID_RE.fullmatch(source)
+        if filter_invalid is not None:
+            noun = _FORMULA_NOUNS[filter_invalid.group("noun")]
+            return f"Invalid {noun}: " + self.translate_source(
+                filter_invalid.group("detail")
+            )
+        sort_kinds = _FORMULA_SORT_KINDS_RE.fullmatch(source)
+        if sort_kinds is not None:
+            kinds = ", ".join(
+                _FORMULA_SORT_KIND_NAMES.get(kind, kind)
+                for kind in sort_kinds.group("kinds").split("、")
+            )
+            return (
+                f"The sort formula gives values of different types ({kinds}) that cannot be "
+                "compared; use TEXT or VALUE to give them one type"
+            )
+        filter_rows = _FORMULA_FILTER_ROWS_RE.fullmatch(source)
+        if filter_rows is not None:
+            examples = []
+            for example in filter_rows.group("examples").split("；"):
+                label, separator, message = example.partition("：")
+                if separator:
+                    label = re.sub(r"^第 (\d+) 行$", r"row \1", label)
+                    examples.append(f"{label}: {self.translate_source(message)}")
+                else:
+                    examples.append(example)
+            noun = _FORMULA_NOUNS[filter_rows.group("noun")]
+            return (
+                f"The {noun} fails on {filter_rows.group('count')} rows, "
+                f"for example {'; '.join(examples)}. Use IFERROR to give failing rows a result"
+            )
+        filter_boolean = _FORMULA_FILTER_BOOLEAN_RE.fullmatch(source)
+        if filter_boolean is not None:
+            return (
+                "A formula condition must give true or false (for example "
+                f"[fd_mean] > 0.5); it gives values of type {filter_boolean.group('dtype')}"
+            )
         shell_warning = _DIRECT_SHELL_WARNING_RE.fullmatch(source)
         if shell_warning:
             separators = shell_warning.group("separators").replace("换行", "newline").replace("、", ", ")
@@ -2400,6 +3113,15 @@ class LanguageController(QObject):
                 f"Direct execution does not interpret Shell separators {separators}. "
                 "Use separate command groups, MULTICMD with ;|, or Shell execution. "
                 "Quoted characters are treated as literal arguments."
+            )
+        empty_columns = _EMPTY_COMMAND_COLUMNS_RE.fullmatch(source)
+        if empty_columns:
+            names = empty_columns.group("columns").split("、")
+            single = len(names) == 1
+            return (
+                f"{'Column' if single else 'Columns'} {', '.join(names)} "
+                f"{'is' if single else 'are'} empty for this entry and the command "
+                f"uses {'it' if single else 'them'}; the viewer was not started"
             )
         exact = SOURCE_TRANSLATIONS.get(source)
         if exact is not None:
@@ -2539,6 +3261,17 @@ class LanguageController(QObject):
             self._localize_tabs(obj)
         if isinstance(obj, QTableWidget):
             self._localize_table_headers(obj)
+        elif isinstance(obj, QAbstractItemView):
+            # Models that carry interface text (e.g. preview headers "行" /
+            # "错误") translate themselves through this controller.
+            localize = getattr(obj.model(), "localize", None)
+            if callable(localize):
+                localize(self)
+        # Painted widgets (e.g. empty-state overlays) follow whichever
+        # controller localizes their window.
+        follow = getattr(obj, "follow_language", None)
+        if callable(follow):
+            follow(self)
 
     def _localize_property(self, obj, name, getter, setter) -> None:
         if self._is_user_text_property(obj, name):

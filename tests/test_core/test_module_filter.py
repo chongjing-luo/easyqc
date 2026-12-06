@@ -144,7 +144,7 @@ def test_unsupported_legacy_filter_fails_loudly(legacy_filter: str) -> None:
 
 def test_standalone_filter_payload_rejects_wrong_schema_and_duplicate_ids() -> None:
     payload = filter_expression_to_json_object(_grouped_expression())
-    payload["schema_version"] = 2
+    payload["schema_version"] = 3
 
     with pytest.raises(TableViewStateContractError, match="schema_version"):
         filter_expression_from_json_object(payload)
@@ -154,3 +154,31 @@ def test_standalone_filter_payload_rejects_wrong_schema_and_duplicate_ids() -> N
 
     with pytest.raises(TableViewStateContractError, match="condition_id"):
         filter_expression_from_json_object(duplicate_ids)
+
+
+def test_module_filter_formula_reads_the_columns_it_names() -> None:
+    import pandas as pd
+
+    from core.module_filter import resolve_module_filter_identities
+
+    subjects = pd.DataFrame(
+        {
+            "easyqcid": ["S1", "S2", "S3"],
+            "fd_mean": [0.1, 0.6, 0.7],
+            "site": ["A", "A", "B"],
+            "unused": ["x", "y", "z"],
+        }
+    )
+    expression = FilterExpression(
+        "all",
+        (
+            FilterGroup(
+                "g1",
+                "all",
+                (FilterCondition("", "formula", '[fd_mean] > 0.5 AND [site] = "A"', "f1"),),
+            ),
+        ),
+    )
+    payload = filter_expression_to_json_object(expression)
+    assert normalize_module_filter({"qc_filter": payload}) == expression
+    assert resolve_module_filter_identities(subjects, expression) == ("S2",)

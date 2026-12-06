@@ -15,7 +15,6 @@ from typing import Any
 
 import pandas as pd
 
-from utils.logger import log_warning
 
 
 class SessionState:

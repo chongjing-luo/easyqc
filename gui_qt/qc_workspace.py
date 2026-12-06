@@ -13,6 +13,7 @@ from PySide6.QtCore import (
     QTimer,
     Qt,
     Signal,
+    Slot,
 )
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import (
@@ -27,7 +28,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QMenu,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -51,7 +51,7 @@ from gui_qt.table_clipboard import (
     copy_selected_cells, create_copy_menu, install_table_copy_shortcut,
     prepare_cell_context_selection, selected_cell_count,
 )
-from gui_qt.theme import CONTROL_HEIGHT, PALETTE, set_button_role, set_label_tone
+from gui_qt.theme import CONTROL_HEIGHT, PALETTE, set_button_role
 from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowContext
 
 
@@ -66,7 +66,9 @@ COMMAND_OUTPUT_HEIGHT_KEY = "qc/command_output_height"
 
 
 MAX_POSITIONAL_SCORE_KEYS = 9
-GROUP_CONTENT_MARGINS = (8, 6, 8, 6)
+# Score, tag and notes groups are drawn flat (title above, no frame), so their
+# controls line up with the title instead of sitting in a white card.
+GROUP_CONTENT_MARGINS = (0, 4, 0, 2)
 _SHORTCUT_KEY_NAMES = (("Return", "Enter"), ("Left", "←"), ("Right", "→"))
 
 
@@ -289,7 +291,8 @@ class QtQcWorkspace(QWidget):
     """Render one compact QC draft; Core owns viewer and rating side effects."""
 
     draftStateChanged = Signal(bool)
-    filterRequested = Signal()
+    # (easyqcid, module name): write a work-journal entry about this item.
+    journalRequested = Signal(str, str)
 
     def __init__(
         self,
@@ -331,9 +334,6 @@ class QtQcWorkspace(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
-
-        self._build_session_header()
-        layout.addWidget(self.session_header)
 
         top = QWidget(self)
         top.setObjectName("qcQueueAndActions")
@@ -390,11 +390,12 @@ class QtQcWorkspace(QWidget):
         self.read_only_box = QCheckBox("只读", self.action_column)
         self.read_only_box.setAccessibleName("只读模式")
         action_layout.addWidget(self.read_only_box)
-        self.filter_action, self.filter_button = self._add_action_button(
-            "筛选名单",
-            QKeySequence("Ctrl+F"),
-            self._prompt_queue_filter,
+        self.journal_action, self.journal_button = self._add_action_button(
+            "工作日志",
+            QKeySequence("Ctrl+J"),
+            self.request_journal,
         )
+        self.journal_button.setObjectName("qcJournalButton")
         self.previous_action, self.previous_button = self._add_action_button(
             "上一个",
             QKeySequence("Alt+Left"),
@@ -419,7 +420,7 @@ class QtQcWorkspace(QWidget):
         set_button_role(self.save_next_button, "primary")
         self.action_controls = (
             self.read_only_box,
-            self.filter_button,
+            self.journal_button,
             self.previous_button,
             self.next_button,
             self.save_button,
@@ -601,46 +602,6 @@ class QtQcWorkspace(QWidget):
         self.read_only_box.toggled.connect(self._read_only_changed)
         self.notes_edit.textChanged.connect(self._notes_changed)
 
-    def _build_session_header(self) -> None:
-        """One compact row: current item, module/rater, progress and state."""
-
-        self.session_header = QWidget(self)
-        self.session_header.setObjectName("qcSessionHeader")
-        header_layout = QHBoxLayout(self.session_header)
-        header_layout.setContentsMargins(2, 0, 2, 0)
-        header_layout.setSpacing(10)
-        self.current_item_label = _AdaptiveLabel(
-            self.session_header,
-            minimum_chars=16,
-        )
-        self.current_item_label.setObjectName("qcCurrentItem")
-        protect_user_text(self.current_item_label, "text", "toolTip")
-        header_layout.addWidget(self.current_item_label, 0)
-        self.session_meta_label = _AdaptiveLabel(
-            self.session_header,
-            minimum_chars=3,
-        )
-        self.session_meta_label.setObjectName("qcSessionMeta")
-        protect_user_text(self.session_meta_label, "text", "toolTip")
-        header_layout.addWidget(self.session_meta_label, 1)
-        self.progress_label = _AdaptiveLabel(
-            self.session_header,
-            elide=False,
-            minimum_chars=0,
-        )
-        self.progress_label.setObjectName("qcProgressText")
-        protect_user_text(self.progress_label, "text")
-        header_layout.addWidget(self.progress_label, 0, Qt.AlignVCenter)
-        self.progress_bar = QProgressBar(self.session_header)
-        self.progress_bar.setObjectName("qcProgress")
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedWidth(64)
-        header_layout.addWidget(self.progress_bar, 0, Qt.AlignVCenter)
-        self.session_state_label = QLabel("", self.session_header)
-        self.session_state_label.setObjectName("qcSessionState")
-        self.session_state_label.setProperty("role", "pill")
-        header_layout.addWidget(self.session_state_label, 0, Qt.AlignVCenter)
-
     def _install_score_shortcuts(self, module) -> None:
         """Bind number keys to the options of a single-score module.
 
@@ -707,57 +668,18 @@ class QtQcWorkspace(QWidget):
             return f"{keys[0]}–{keys[-1]}"
         return "/".join(keys)
 
-    def _rated_count(self) -> int:
-        return sum(
-            1
-            for identity in self.workflow.subject_ids
-            if any(self.workflow.queue_summary(identity))
-        )
+    def window_title_text(self) -> str:
+        """Window title: EasyQC, module, rater, then the current item.
 
-    def _update_session_header(self, *, recount: bool = True) -> None:
+        ``[*]`` is Qt's placeholder that shows an unsaved-changes marker
+        while the window is flagged as modified.
+        """
+
         workflow = self.workflow
         module = workflow.current_module
-        total = len(workflow.subject_ids)
-        position = (workflow.current_index or 0) + 1 if total else 0
         rater = str(module.rater).strip() if module.rater is not None else ""
-        module_text = str(module.label or module.name)
-        self.current_item_label.set_full_text(workflow.current_easyqcid)
-        self.session_meta_label.set_variants(
-            self.language.tr(
-                "qc.header.position",
-                module=module_text,
-                rater=rater or "—",
-                index=position,
-                total=total,
-            ),
-            self.language.tr(
-                "qc.header.module",
-                module=module_text,
-                rater=rater or "—",
-            ),
-        )
-        if recount:
-            rated = self._rated_count()
-            long_progress = self.language.tr(
-                "qc.header.progress",
-                rated=rated,
-                total=total,
-            )
-            self.progress_label.set_variants(long_progress, f"{rated} / {total}")
-            self.progress_bar.setRange(0, max(1, total))
-            self.progress_bar.setValue(rated)
-            self.progress_bar.setToolTip(long_progress)
-            self.progress_bar.setAccessibleName(long_progress)
-        if self._effective_read_only():
-            state, tone = "qc.state.read_only", None
-        elif workflow.dirty:
-            state, tone = "qc.state.unsaved", "warning"
-        elif any(workflow.queue_summary(workflow.current_easyqcid)):
-            state, tone = "qc.state.rated", "success"
-        else:
-            state, tone = "qc.state.unrated", None
-        self.session_state_label.setText(self.language.tr(state))
-        set_label_tone(self.session_state_label, "pill", tone)
+        identity = str(workflow.current_easyqcid or "").strip() or "—"
+        return f"EasyQC · {module.name} · {rater or '—'} · {identity}[*]"
 
     def _update_shortcut_presentation(self) -> None:
         navigation_keys = {
@@ -773,7 +695,6 @@ class QtQcWorkspace(QWidget):
             )
         else:
             summary = self.language.tr("qc.header.shortcuts", **navigation_keys)
-        self.session_header.setToolTip(summary)
         if self.score_key_hint_label is not None:
             if self.score_shortcut_keys:
                 self.score_key_hint_label.set_variants(
@@ -786,6 +707,7 @@ class QtQcWorkspace(QWidget):
                 self.score_key_hint_label.setToolTip(summary)
             self.score_key_hint_label.setVisible(bool(self.score_shortcut_keys))
         for action, button, source in (
+            (self.journal_action, self.journal_button, "为当前条目写工作日志"),
             (self.previous_action, self.previous_button, "上一个"),
             (self.next_action, self.next_button, "下一个"),
             (self.save_action, self.save_button, "保存"),
@@ -809,8 +731,6 @@ class QtQcWorkspace(QWidget):
         )
         return (
             margins.top()
-            + self.session_header.sizeHint().height()
-            + own_layout.spacing()
             + self.queue_table.minimumHeight()
             + own_layout.spacing()
             + editor.sizeHint().height()
@@ -836,7 +756,6 @@ class QtQcWorkspace(QWidget):
         return action, button
 
     def retranslate_ui(self, _language: str | None = None) -> None:
-        self._update_session_header()
         self._update_shortcut_presentation()
         self.language.localize_widget_tree(self)
         self.queue_model._retranslate_headers(self.language.language)
@@ -931,11 +850,6 @@ class QtQcWorkspace(QWidget):
                 self.save_next_button,
                 not read_only and not self._filter_busy and next_identity is not None,
             )
-            self._set_action_enabled(
-                self.filter_action,
-                self.filter_button,
-                not self._filter_busy,
-            )
             self.queue_model.refresh_identity(self.workflow.current_easyqcid)
             current_row = self.queue_model.current_visible_row()
             if current_row is None:
@@ -946,7 +860,6 @@ class QtQcWorkspace(QWidget):
                 self.queue_table.scrollTo(current)
         finally:
             self._loading = False
-        self._update_session_header()
         self.draftStateChanged.emit(self.workflow.dirty)
 
     def _read_only_changed(self, checked: bool) -> None:
@@ -977,7 +890,6 @@ class QtQcWorkspace(QWidget):
             return
         self._set_error("")
         self.queue_model.refresh_identity(self.workflow.current_easyqcid)
-        self._update_session_header()
         self.draftStateChanged.emit(True)
 
     def _tag_changed(self, key: str, checked: bool) -> None:
@@ -994,7 +906,6 @@ class QtQcWorkspace(QWidget):
             return
         self._set_error("")
         self.queue_model.refresh_identity(self.workflow.current_easyqcid)
-        self._update_session_header()
         self.draftStateChanged.emit(True)
 
     def _notes_changed(self) -> None:
@@ -1010,7 +921,6 @@ class QtQcWorkspace(QWidget):
             self._refresh()
             return
         self._set_error("")
-        self._update_session_header(recount=False)
         self.draftStateChanged.emit(True)
 
     def _save(self) -> None:
@@ -1046,6 +956,14 @@ class QtQcWorkspace(QWidget):
         )
         if identity is not None:
             self._open_identity(identity)
+
+    def request_journal(self, identity: str | None = None) -> None:
+        """Ask the owner to open the work journal about one queue item."""
+
+        target = identity if isinstance(identity, str) else None
+        if target is None:
+            target = str(self.workflow.current_easyqcid or "")
+        self.journalRequested.emit(target, str(self.workflow.current_module.name))
 
     def _queue_double_clicked(self, index: QModelIndex) -> None:
         if index.isValid():
@@ -1107,6 +1025,7 @@ class QtQcWorkspace(QWidget):
                 if self.on_execute_qc_module is not None else None,
                 on_open_execute=(lambda entry, callback=self.on_open_execute_qc_module: callback(identity, entry))
                 if self.on_open_execute_qc_module is not None else None,
+                on_journal=lambda: self.request_journal(identity),
                 parent=self.queue_table,
                 language=self.language,
             )
@@ -1141,27 +1060,9 @@ class QtQcWorkspace(QWidget):
         self._set_error("")
         self._refresh()
 
-    def _prompt_queue_filter(self) -> None:
-        if self.workflow.dirty:
-            self._set_error("请先保存当前修改，再筛选名单")
-            return
-        if self._filter_busy:
-            self._set_error("质控名单筛选事务正在完成，请稍候")
-            return
-        self._set_error("")
-        self.filterRequested.emit()
-
     def set_filter_busy(self, busy: bool) -> None:
         self._filter_busy = bool(busy)
         self._refresh()
-
-    def set_filter_summary(self, matched_total: int, *, filtered: bool) -> None:
-        count = int(matched_total)
-        self.filter_button.setToolTip(
-            f"当前模块筛选匹配 {count} 条"
-            if filtered
-            else f"全部质控名单 · {count} 条"
-        )
 
     def show_filter_error(self, message: str) -> None:
         self._set_error(str(message))
@@ -1202,14 +1103,13 @@ class QtQcControllerWindow(QMainWindow):
         self.setObjectName("qtQcControllerWindow")
         self.setAccessibleName("EasyQC 质控控制器窗口")
         self.setAttribute(Qt.WA_DeleteOnClose, True)
-        module = workflow.current_module
-        rater = str(module.rater).strip() if module.rater is not None else ""
-        self.setWindowTitle(f"EasyQC · {module.name} · {rater or '—'}")
         self.workspace = QtQcWorkspace(
             workflow,
             self,
             language=self.language,
         )
+        self._update_window_title()
+        self.workspace.draftStateChanged.connect(self._update_window_title)
         self.command_output_panel = QtCommandOutputPanel(
             workflow,
             language=self.language,
@@ -1257,6 +1157,12 @@ class QtQcControllerWindow(QMainWindow):
             if normalized in {"0", "false", "no", "off"}:
                 return False
         return False
+
+    @Slot()
+    @Slot(bool)
+    def _update_window_title(self, *_args) -> None:
+        self.setWindowTitle(self.workspace.window_title_text())
+        self.setWindowModified(bool(self.workspace.workflow.dirty))
 
     def _read_command_output_height(self) -> int:
         value = self.settings.value(
