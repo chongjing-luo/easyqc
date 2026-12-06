@@ -15,6 +15,7 @@ import pandas as pd
 from core.assignment import add_group_column, assign_raters
 from core.code_executor import CodeExecutorError, validate_module_command_template
 from core.event_bus import Event, EventType
+from core.journal_service import JournalService
 from core.module_filter import resolve_module_filter_identities
 from core.project_service import (
     ProjectDiskStateConflictError,
@@ -28,16 +29,27 @@ from core.rating_identity import (
     validate_module_name,
     validate_rater,
 )
-from core.table_service import TABLE_ALL, TableService, TableSnapshot
+from core.table_service import (
+    TABLE_ALL,
+    TableService,
+    TableSnapshot,
+    TableStateConflictError,
+)
 from core.table_transform import TableTransformEngine, TableTransformError
+from core.subject_import import (
+    ImportChanges,
+    ImportMatchOptions,
+    SubjectImportError,
+    ignores_unmatched,
+    import_changes,
+    prepare_import,
+)
 from core.table_view_service import TableViewError
 from models.derived_formula import DerivedColumnFormula
 from models.folder_match import FolderMatchRequest
 from models.project import Project
 from models.qcmodule import (
     QCModule,
-    Score,
-    Tag,
     normalize_module_commands,
     ordered_command_groups,
 )
@@ -95,14 +107,27 @@ class SubjectImportSummary:
     matching_identities: int
     new_identities: int
     overlapping_columns: tuple[str, ...]
+    # Rows left out because they matched no entry (merge, "ignore").
+    ignored_rows: int = 0
+    # The data columns written when only some were chosen; None means all.
+    written_columns: tuple[str, ...] | None = None
 
 
 class ConfigurationService:
     """Provide typed, atomic operations for project configuration pages."""
 
-    def __init__(self, project_service: ProjectService, table_service: TableService) -> None:
+    def __init__(
+        self,
+        project_service: ProjectService,
+        table_service: TableService,
+        *,
+        journal: JournalService | None = None,
+    ) -> None:
         self.project_service = project_service
         self.table_service = table_service
+        # Optional work journal; master-list changes append automatic entries
+        # after the table write succeeds. Recording never raises.
+        self.journal = journal
 
     def projects(self) -> tuple[str, ...]:
         return tuple(self.project_service.list_all())
@@ -469,14 +494,75 @@ class ConfigurationService:
             raise TypeError("expected_revision must be a revision string or None")
         validated = self.validate_subjects(frame)
         self._validate_association_list_candidate(validated)
+        project = self._require_project()
         self.table_service.save_table(
-            self._require_project(),
+            project,
             TABLE_ALL,
             validated,
             expected_revision=expected_revision,
         )
         if notify:
             self.publish_subjects_changed()
+
+
+    def python_session_source(self) -> tuple[pd.DataFrame, str | None]:
+        """Return a detached master list plus the revision a write must match."""
+
+        snapshot = self._subjects_snapshot()
+        assert snapshot.dataframe is not None
+        return snapshot.dataframe.copy(deep=True), snapshot.revision
+
+    def apply_python_changes(
+        self,
+        frame: pd.DataFrame,
+        *,
+        code: str,
+        added: tuple[str, ...],
+        modified: tuple[str, ...],
+        expected_revision: str | None,
+        notify: bool = True,
+    ) -> tuple[pd.DataFrame, str | None]:
+        """Persist one Python-window candidate and journal the code.
+
+        The caller (PythonTableSession) has already limited the candidate to
+        added and changed columns; this boundary re-validates identities and
+        names and refuses to write over a table that changed since the run.
+        """
+
+        if not isinstance(frame, pd.DataFrame):
+            raise ConfigurationError("Python 写回内容必须是表格")
+        if not added and not modified:
+            raise ConfigurationError("没有需要写入的列变化")
+        try:
+            validated = self.validate_subjects(frame)
+            self._validate_association_list_candidate(validated)
+        except (TypeError, ValueError) as exc:
+            if isinstance(exc, ConfigurationError):
+                raise
+            raise ConfigurationError(str(exc)) from exc
+        project = self._require_project()
+        try:
+            self.table_service.save_table(
+                project,
+                TABLE_ALL,
+                validated,
+                expected_revision=expected_revision,
+            )
+        except TableStateConflictError as exc:
+            raise ConfigurationError(
+                "质控总名单在运行后已被修改（例如其他窗口或其他电脑的操作）；"
+                "请重新运行 Python 代码后再应用"
+            ) from exc
+        if self.journal is not None:
+            self.journal.record_python_run(
+                project,
+                code,
+                added=tuple(added),
+                modified=tuple(modified),
+            )
+        if notify:
+            self.publish_subjects_changed()
+        return self.python_session_source()
 
     def delete_subject_rows(
         self,
@@ -514,9 +600,13 @@ class ConfigurationService:
         )
         self.replace_subjects(
             candidate,
-            notify=notify,
+            notify=False,
             expected_revision=snapshot.revision,
         )
+        if self.journal is not None:
+            self.journal.record_row_delete(self.current_project, normalized)
+        if notify:
+            self.publish_subjects_changed()
         return len(normalized)
 
     def delete_subject_columns(
@@ -559,9 +649,13 @@ class ConfigurationService:
             raise ConfigurationError(str(exc)) from exc
         self.replace_subjects(
             candidate,
-            notify=notify,
+            notify=False,
             expected_revision=snapshot.revision,
         )
+        if self.journal is not None:
+            self.journal.record_column_delete(self.current_project, normalized)
+        if notify:
+            self.publish_subjects_changed()
         return len(normalized)
 
     def rename_subject_column(
@@ -592,7 +686,11 @@ class ConfigurationService:
         if new_name in frame.columns or new_name in self.constants():
             raise ConfigurationError(f"列名与已有列或常量冲突: {new_name}")
         candidate = TableTransformEngine().rename_columns(frame, {old_name: new_name})
-        self.replace_subjects(candidate, notify=notify, expected_revision=snapshot.revision)
+        self.replace_subjects(candidate, notify=False, expected_revision=snapshot.revision)
+        if self.journal is not None:
+            self.journal.record_column_rename(self.current_project, old_name, new_name)
+        if notify:
+            self.publish_subjects_changed()
         return 1
 
     def derive_subject_column(
@@ -626,6 +724,12 @@ class ConfigurationService:
             frame,
             expected_revision=snapshot.revision,
         )
+        if self.journal is not None:
+            self.journal.record_column_formula(
+                self.current_project,
+                column_name,
+                request.expression,
+            )
         if notify:
             self.publish_subjects_changed()
         return column_name
@@ -693,6 +797,7 @@ class ConfigurationService:
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ConfigurationError(str(exc)) from exc
+        replaced_existing = column_name in frame.columns
         candidate = frame.copy()
         if column_name in candidate.columns:
             candidate = candidate.drop(columns=[column_name])
@@ -708,6 +813,14 @@ class ConfigurationService:
             candidate,
             expected_revision=snapshot.revision,
         )
+        if self.journal is not None:
+            self.journal.record_column_formula(
+                self.current_project,
+                column_name,
+                request.expression,
+                uses_results=True,
+                overwrite=replaced_existing,
+            )
         if notify:
             self.publish_subjects_changed()
         return column_name
@@ -752,6 +865,14 @@ class ConfigurationService:
             candidate,
             expected_revision=snapshot.revision,
         )
+        if self.journal is not None:
+            self.journal.record_column_group(
+                self.current_project,
+                column,
+                size=size,
+                order=order,
+                seed=seed,
+            )
         if notify:
             self.publish_subjects_changed()
         return column
@@ -820,6 +941,7 @@ class ConfigurationService:
         *,
         mode: str,
         conflict_policy: str | None,
+        options: ImportMatchOptions | None = None,
     ) -> SubjectImportSummary:
         """Validate one explicit import policy without changing project data."""
 
@@ -827,8 +949,31 @@ class ConfigurationService:
             incoming,
             mode=mode,
             conflict_policy=conflict_policy,
+            options=options,
         )
         return summary
+
+    def preview_subject_import_changes(
+        self,
+        incoming: pd.DataFrame,
+        *,
+        mode: str,
+        conflict_policy: str | None,
+        options: ImportMatchOptions | None = None,
+    ) -> ImportChanges:
+        """Existing list values the import would change (nothing is written)."""
+
+        current = self.validate_subjects(self.subjects())
+        candidate, _summary = self._subject_import_candidate(
+            incoming,
+            mode=mode,
+            conflict_policy=conflict_policy,
+            current=current,
+            options=options,
+        )
+        if mode == "replace":
+            return import_changes(current.iloc[0:0], candidate)
+        return import_changes(current, candidate)
 
     def import_subjects(
         self,
@@ -837,27 +982,70 @@ class ConfigurationService:
         mode: str,
         conflict_policy: str | None,
         notify: bool = True,
+        journal_source: str = "",
+        journal_source_detail: str = "",
+        journal_steps: tuple[str, ...] = (),
+        options: ImportMatchOptions | None = None,
     ) -> SubjectImportSummary:
         """Atomically apply one explicit subject-list import policy.
 
         Input is one detached table plus a compatible mode/policy pair. Output
-        is the validated impact summary. The only persistent side effect is one
-        ``TABLE_ALL`` replacement followed by an optional success event.
+        is the validated impact summary. The persistent side effects are one
+        ``TABLE_ALL`` replacement, then one automatic work-journal entry that
+        carries the optional source description and staging steps, then an
+        optional success event.
         """
 
         snapshot = self._subjects_snapshot()
         assert snapshot.dataframe is not None
+        current = snapshot.dataframe
         candidate, summary = self._subject_import_candidate(
             incoming,
             mode=mode,
             conflict_policy=conflict_policy,
-            current=snapshot.dataframe,
+            current=current,
+            options=options,
+        )
+        changes = (
+            import_changes(current, candidate)
+            if mode != "replace" and len(current)
+            else None
         )
         self.replace_subjects(
             candidate,
-            notify=notify,
+            notify=False,
             expected_revision=snapshot.revision,
         )
+        if self.journal is not None:
+            self.journal.record_import(
+                self.current_project,
+                created=len(current) == 0,
+                mode=mode,
+                conflict_policy=conflict_policy,
+                source=journal_source or TABLE_ALL,
+                source_detail=journal_source_detail,
+                before_rows=summary.current_rows,
+                incoming_rows=summary.incoming_rows,
+                after_rows=summary.result_rows,
+                new_rows=summary.new_identities,
+                matching_rows=summary.matching_identities,
+                new_columns=tuple(
+                    str(column)
+                    for column in candidate.columns
+                    if column not in current.columns
+                ),
+                steps=tuple(journal_steps),
+                key_column=options.key_column if options is not None else None,
+                trim=options.trim if options is not None else False,
+                ignore_case=options.ignore_case if options is not None else False,
+                ignored_rows=summary.ignored_rows,
+                written_columns=summary.written_columns,
+                changed=tuple(
+                    (change.column, change.count) for change in changes.columns
+                ) if changes is not None else (),
+            )
+        if notify:
+            self.publish_subjects_changed()
         return summary
 
     def _subject_import_candidate(
@@ -867,6 +1055,7 @@ class ConfigurationService:
         mode: str,
         conflict_policy: str | None,
         current: pd.DataFrame | None = None,
+        options: ImportMatchOptions | None = None,
     ) -> tuple[pd.DataFrame, SubjectImportSummary]:
         policies = {
             "replace": {None},
@@ -879,10 +1068,29 @@ class ConfigurationService:
             raise ConfigurationError(
                 f"质控名单导入方式 {mode} 不支持冲突策略: {conflict_policy}"
             )
-        incoming = self.validate_subjects(incoming)
         current = self.validate_subjects(
             self.subjects() if current is None else current
         )
+        ignored_rows = 0
+        written_columns: tuple[str, ...] | None = None
+        if options is not None:
+            try:
+                prepared, match = prepare_import(
+                    incoming,
+                    current["easyqcid"].tolist(),
+                    options,
+                    mode=mode,
+                )
+            except SubjectImportError as exc:
+                raise ConfigurationError(str(exc)) from exc
+            if ignores_unmatched(options, mode):
+                ignored_rows = len(match.new)
+            if options.columns is not None:
+                written_columns = tuple(
+                    str(column) for column in prepared.columns if column != "easyqcid"
+                )
+            incoming = prepared
+        incoming = self.validate_subjects(incoming)
         current_ids = current["easyqcid"].tolist()
         incoming_ids = incoming["easyqcid"].tolist()
         current_id_set = set(current_ids)
@@ -924,6 +1132,8 @@ class ConfigurationService:
             matching_identities=len(matching),
             new_identities=len(new_ids),
             overlapping_columns=overlapping,
+            ignored_rows=ignored_rows,
+            written_columns=written_columns,
         )
         return candidate, summary
 
@@ -1079,6 +1289,7 @@ class ConfigurationService:
 
     def _validate_association_list_candidate(self, frame: pd.DataFrame) -> None:
         """Protect rule dependencies before a list write, without reading ratings."""
+        from core.table_view_service import filter_condition_columns
         from models.table_view_state import filter_expression_from_json_object
 
         columns = set(frame.columns)
@@ -1086,8 +1297,13 @@ class ConfigurationService:
             required = {rule.source_key, rule.target_key}
             for payload in (rule.source_filter, rule.target_filter):
                 expression = filter_expression_from_json_object(payload)
-                required.update(condition.column for group in expression.groups
-                                for condition in group.conditions if condition.enabled)
+                required.update(
+                    column
+                    for group in expression.groups
+                    for condition in group.conditions
+                    if condition.enabled
+                    for column in (filter_condition_columns(condition) or ())
+                )
             missing = required - columns
             collisions = {name for _, name in rule.fields} & columns
             if missing or collisions:
@@ -1186,11 +1402,14 @@ class ConfigurationService:
             constants[normalized] = value
             try:
                 self.project_service.commit_settings(candidate)
-                return
             except ProjectDiskStateConflictError as exc:
                 if retried:
                     raise ConfigurationDiskConflictError(str(exc)) from exc
                 self.project_service.reload_settings()
+                continue
+            if self.journal is not None:
+                self.journal.record_constant_add(self.current_project, normalized, value)
+            return
 
     def update_constant(
         self,
@@ -1206,6 +1425,7 @@ class ConfigurationService:
         constants = candidate.setdefault("constants", {})
         if source_name not in constants:
             raise ConfigurationError(f"Constant does not exist: {source_name}")
+        old_value = deepcopy(constants[source_name])
         if normalized != source_name:
             if normalized in constants:
                 raise ConfigurationError(
@@ -1218,6 +1438,10 @@ class ConfigurationService:
             del constants[source_name]
         constants[normalized] = value
         self.project_service.commit_settings(candidate)
+        if self.journal is not None:
+            self.journal.record_constant_change(
+                self.current_project, source_name, normalized, old_value, value
+            )
 
     def set_constant(
         self,
@@ -1240,8 +1464,10 @@ class ConfigurationService:
         constants = candidate.setdefault("constants", {})
         if name not in constants:
             return False
-        del constants[name]
+        old_value = constants.pop(name)
         self.project_service.commit_settings(candidate)
+        if self.journal is not None:
+            self.journal.record_constant_delete(self.current_project, name, old_value)
         return True
 
     def modules(self) -> tuple[QCModule, ...]:
@@ -1346,6 +1572,7 @@ class ConfigurationService:
         *,
         index: int | None,
         notify: bool,
+        journal_source: str = "",
     ) -> None:
         """Append one normalized module; heal one external disk write and retry.
 
@@ -1371,11 +1598,16 @@ class ConfigurationService:
             payloads.insert(position, normalized)
             try:
                 self._commit_module_payloads(payloads, notify=notify)
-                return
             except ConfigurationDiskConflictError:
                 if retried:
                     raise
                 self.project_service.reload_settings()
+                continue
+            if self.journal is not None:
+                self.journal.record_module_add(
+                    self.current_project, normalized, source=journal_source
+                )
+            return
         raise AssertionError("module append must return or raise within retries")
 
     def add_module(self, name: str, label: str, *, index: int | None = None) -> None:
@@ -1432,8 +1664,11 @@ class ConfigurationService:
         )
         if index is None:
             raise ConfigurationError(f"Unknown module: {original_name}")
+        before = payloads[index]
         payloads[index] = payload
         self._commit_module_payloads(payloads)
+        if self.journal is not None:
+            self.journal.record_module_change(self.current_project, before, payload)
 
     def save_module_filter(
         self,
@@ -1443,11 +1678,14 @@ class ConfigurationService:
         notify: bool = True,
         expected_identities: tuple[str, ...] | None = None,
         expected_state: ProjectSettingsState | None = None,
+        journal_description: str = "",
     ) -> tuple[str, ...]:
         """Validate and atomically save only one module's structured filter.
 
         When ``expected_identities`` is supplied, the current complete list
         must still resolve to that exact ordered tuple before settings commit.
+        ``journal_description`` is the readable filter text written to the
+        work journal (the caller formats it in the interface language).
         """
 
         if not isinstance(module_name, str) or not module_name.strip():
@@ -1503,6 +1741,14 @@ class ConfigurationService:
             )
         except ProjectStateConflictError as exc:
             raise ConfigurationError(str(exc)) from exc
+        if self.journal is not None:
+            self.journal.record_module_filter(
+                self.current_project,
+                name,
+                description=journal_description,
+                matches=len(identities),
+                cleared=not any(group.conditions for group in expression.groups),
+            )
         return identities
 
     def remove_module(self, name: str) -> None:
@@ -1510,6 +1756,8 @@ class ConfigurationService:
         if len(payloads) == len(self.modules()):
             raise ConfigurationError(f"Unknown module: {name}")
         self._commit_module_payloads(payloads)
+        if self.journal is not None:
+            self.journal.record_module_delete(self.current_project, name)
 
     def move_module(self, name: str, delta: int) -> bool:
         payloads = [module.to_legacy_dict() for module in self.modules()]
@@ -1529,12 +1777,14 @@ class ConfigurationService:
         *,
         index: int | None = None,
         notify: bool = True,
+        journal_source: str = "",
     ) -> None:
         normalized = self._normalized_module_payload(payload)
         self._append_module_with_disk_reload(
             normalized,
             index=index,
             notify=notify,
+            journal_source=journal_source,
         )
 
     def import_module_file(
@@ -1547,7 +1797,12 @@ class ConfigurationService:
         payload = FileUtils.safe_json_load(path)
         if not isinstance(payload, dict):
             raise ConfigurationError("Module file must contain one object")
-        self.import_module_payload(payload, index=index, notify=notify)
+        self.import_module_payload(
+            payload,
+            index=index,
+            notify=notify,
+            journal_source=str(path),
+        )
 
     def export_module(self, name: str, path: str | Path) -> None:
         self.project_service.export_module(name, path)

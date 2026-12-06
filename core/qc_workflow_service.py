@@ -11,7 +11,7 @@ from typing import Any, Mapping
 
 import pandas as pd
 
-from core.code_executor import CodeExecutor
+from core.code_executor import CodeExecutor, template_variable_names
 from core.command_output import CommandOutputBatch, ViewerExecutionContext
 from core.event_bus import Event, EventBus, EventType
 from core.rating_identity import (
@@ -38,6 +38,29 @@ class QcIdentityError(QcSessionError):
 
 class QcReadOnlyError(QcSessionError):
     """Raised when a mutation is attempted in enforced watch mode."""
+
+
+class QcEmptyValueError(QcSessionError):
+    """The command uses list columns that are empty for the current entry."""
+
+    def __init__(self, columns: tuple[str, ...]) -> None:
+        self.columns = tuple(columns)
+        super().__init__(
+            f"这一条的列 {'、'.join(self.columns)} 为空，命令要用到它，没有启动查看器"
+        )
+
+
+def _is_empty_cell(value: Any) -> bool:
+    """A list cell that would be written into a command as nan/None/<NA> or nothing."""
+
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -434,7 +457,21 @@ class QcWorkflowService:
                 "Viewer variables conflict between project constants and "
                 f"list columns: {collisions}"
             )
-        variables = {**row.to_dict(), **self._constants}
+        row_values = row.to_dict()
+        used_templates = (
+            [group.code or "" for group in groups] if uses_groups else [template]
+        )
+        used_names = set().union(
+            *(template_variable_names(text) for text in used_templates)
+        )
+        empty = tuple(
+            str(name)
+            for name in row.index
+            if str(name) in used_names and _is_empty_cell(row_values[name])
+        )
+        if empty:
+            raise QcEmptyValueError(empty)
+        variables = {**row_values, **self._constants}
         shells: dict[int, bool] | None = None
         if uses_groups:
             rendered_parts: list[str] = []
@@ -629,6 +666,7 @@ class QcWorkflowService:
 
 
 __all__ = [
+    "QcEmptyValueError",
     "QcIdentityError",
     "QcReadOnlyError",
     "QcSessionError",

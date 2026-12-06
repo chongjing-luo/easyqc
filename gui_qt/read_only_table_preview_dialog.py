@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 from core.table_view_service import TableViewService
 from gui_qt.i18n import LanguageController, get_or_create_language_controller
 from gui_qt.table_workspace import QtTableWorkspace
+from gui_qt.theme import size_window_to_screen
 from models.table_view_state import TableViewState
 
 
@@ -51,7 +52,7 @@ class ReadOnlyTablePreviewDialog(QDialog):
             "只读名单；筛选和排序作用于完整结果。"
         )
         layout.addWidget(self.table_workspace, 1)
-        self.resize(980, 680)
+        size_window_to_screen(self, width_ratio=0.85, height_ratio=0.85)
         self.language.register_root(self)
         self._retranslate_title()
         self.language.languageChanged.connect(self._retranslate_title)

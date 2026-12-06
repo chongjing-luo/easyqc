@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, Signal
-from PySide6.QtGui import QDoubleValidator
+from PySide6.QtGui import QDoubleValidator, QFontDatabase
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -22,7 +22,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from models.table_view_state import ColumnKind, ColumnProfile, FilterCondition
+from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
+from models.table_view_state import (
+    FORMULA_FILTER_OPERATOR,
+    ColumnKind,
+    ColumnProfile,
+    FilterCondition,
+    FilterExpression,
+)
 
 
 _OPERATORS_BY_KIND = {
@@ -66,7 +73,11 @@ _OPERATORS_BY_KIND = {
     ),
 }
 
+# Column-combo data of the trailing "filter by formula" entry.
+FORMULA_COLUMN_KEY = "\x00formula"
+
 _OPERATOR_LABELS = {
+    FORMULA_FILTER_OPERATOR: "公式为真",
     "==": "等于",
     "!=": "不等于",
     "contains": "包含",
@@ -148,7 +159,13 @@ class FilterConditionRow(QFrame):
         self._set_accessible_names()
 
     @property
+    def is_formula(self) -> bool:
+        return self.column_combo.currentData() == FORMULA_COLUMN_KEY
+
+    @property
     def profile(self) -> ColumnProfile:
+        if self.is_formula:
+            raise ValueError("A formula condition has no single column profile")
         return self._profiles[str(self.column_combo.currentData())]
 
     @property
@@ -157,6 +174,8 @@ class FilterConditionRow(QFrame):
 
     def _build_ui(self) -> None:
         layout = QGridLayout(self)
+        self._grid = layout
+        self._formula_layout = False
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setHorizontalSpacing(8)
         layout.setVerticalSpacing(5)
@@ -215,6 +234,15 @@ class FilterConditionRow(QFrame):
         datetime_range_layout.addWidget(QLabel("到", self.datetime_range_widget))
         datetime_range_layout.addWidget(self.datetime_range_end)
         self.no_value_label = QLabel("无需填写值", self.value_stack)
+        self.formula_edit = QLineEdit(self.value_stack)
+        self.formula_edit.setObjectName("filterFormula")
+        self.formula_edit.setClearButtonEnabled(True)
+        self.formula_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.formula_edit.setPlaceholderText('例如 [fd_mean] > 0.5 AND [site] = "A"')
+        self.formula_edit.setToolTip(
+            "写法与“新增列 › 高级公式”相同，结果为真的行会保留；"
+            "可以使用内置函数和“设置 › 函数库”中的自定义函数。"
+        )
 
         for widget in (
             self.literal_edit,
@@ -224,6 +252,7 @@ class FilterConditionRow(QFrame):
             self.datetime_edit,
             self.datetime_range_widget,
             self.no_value_label,
+            self.formula_edit,
         ):
             self.value_stack.addWidget(widget)
 
@@ -256,6 +285,7 @@ class FilterConditionRow(QFrame):
         self.operator_combo.activated.connect(self._mark_touched)
         self.enabled_checkbox.toggled.connect(self._mark_touched)
         self.literal_edit.textEdited.connect(self._mark_touched)
+        self.formula_edit.textEdited.connect(self._mark_touched)
         self.choice_combo.activated.connect(self._mark_touched)
         self.membership_edit.textChanged.connect(self._mark_touched)
         self.range_start.textEdited.connect(self._mark_touched)
@@ -274,6 +304,7 @@ class FilterConditionRow(QFrame):
         self.column_combo.setAccessibleName(f"筛选条件 {suffix} 的列")
         self.operator_combo.setAccessibleName(f"筛选条件 {suffix} 的判断方式")
         self.literal_edit.setAccessibleName(f"筛选条件 {suffix} 的值")
+        self.formula_edit.setAccessibleName(f"筛选条件 {suffix} 的公式")
         self.choice_combo.setAccessibleName(f"筛选条件 {suffix} 的选项")
         self.membership_edit.setAccessibleName(
             f"筛选条件 {suffix} 的多个值，每行一个"
@@ -293,10 +324,16 @@ class FilterConditionRow(QFrame):
     def _populate_columns(self) -> None:
         for profile in self._profiles.values():
             self.column_combo.addItem(profile.name, profile.name)
+        self.column_combo.insertSeparator(self.column_combo.count())
+        self.column_combo.addItem("用公式筛选…", FORMULA_COLUMN_KEY)
 
     def _refresh_operators(self) -> None:
         current = self.operator_combo.currentData()
-        self.operator_codes = _OPERATORS_BY_KIND[self.profile.kind]
+        self.operator_codes = (
+            (FORMULA_FILTER_OPERATOR,)
+            if self.is_formula
+            else _OPERATORS_BY_KIND[self.profile.kind]
+        )
         self.operator_combo.blockSignals(True)
         self.operator_combo.clear()
         for code in self.operator_codes:
@@ -308,11 +345,18 @@ class FilterConditionRow(QFrame):
 
     def _refresh_value_control(self) -> None:
         operator = str(self.operator_combo.currentData())
-        profile = self.profile
         self.literal_edit.setValidator(None)
         self.literal_edit.setCompleter(None)
         self.range_start.setValidator(None)
         self.range_end.setValidator(None)
+        formula = operator == FORMULA_FILTER_OPERATOR
+        self._set_formula_layout(formula)
+        self.value_label.setText("公式" if formula else "值")
+        if formula:
+            self.value_control_kind = "formula"
+            self.value_stack.setCurrentWidget(self.formula_edit)
+            return
+        profile = self.profile
 
         if operator in {"isna", "notna"}:
             self.value_control_kind = "none"
@@ -364,8 +408,26 @@ class FilterConditionRow(QFrame):
                     self.literal_edit.setCompleter(completer)
             self.value_stack.setCurrentWidget(self.literal_edit)
 
+    def _set_formula_layout(self, formula: bool) -> None:
+        """Give a formula the operator's space too; it has no operator to pick."""
+
+        if formula == self._formula_layout:
+            return
+        self._formula_layout = formula
+        grid = self._grid
+        for widget in (self.value_label, self.value_stack):
+            grid.removeWidget(widget)
+        self.operator_label_widget.setVisible(not formula)
+        self.operator_combo.setVisible(not formula)
+        if formula:
+            grid.addWidget(self.value_label, 0, 2, 1, 2)
+            grid.addWidget(self.value_stack, 1, 2, 1, 3)
+        else:
+            grid.addWidget(self.value_label, 0, 3)
+            grid.addWidget(self.value_stack, 1, 3, 1, 2)
+
     def set_column(self, column: str) -> None:
-        index = self.column_combo.findData(column)
+        index = self.column_combo.findData(column or FORMULA_COLUMN_KEY)
         if index < 0:
             raise ValueError(f"Unknown filter column: {column}")
         self.column_combo.setCurrentIndex(index)
@@ -381,6 +443,9 @@ class FilterConditionRow(QFrame):
     def set_value(self, value: Any) -> None:
         self._touched = True
         if self.value_control_kind == "none":
+            return
+        if self.value_control_kind == "formula":
+            self.formula_edit.setText("" if value is None else str(value))
             return
         if self.value_control_kind == "datetime_range":
             values = tuple(value or ()) if not isinstance(value, str) else ()
@@ -429,7 +494,11 @@ class FilterConditionRow(QFrame):
         self.condition_id = condition.condition_id or self.condition_id
         self._set_accessible_names()
         self.enabled_checkbox.setChecked(condition.enabled)
-        self.set_column(condition.column)
+        self.set_column(
+            FORMULA_COLUMN_KEY
+            if condition.operator == FORMULA_FILTER_OPERATOR
+            else condition.column
+        )
         self.set_operator(condition.operator)
         self.set_value(condition.value)
 
@@ -449,6 +518,8 @@ class FilterConditionRow(QFrame):
             "datetime_range",
         }:
             return False
+        if self.value_control_kind == "formula":
+            return not self.formula_edit.text().strip()
         if self.value_control_kind == "range":
             return not self.range_start.text().strip() and not self.range_end.text().strip()
         if self.value_control_kind == "multi":
@@ -457,6 +528,14 @@ class FilterConditionRow(QFrame):
 
     def condition(self) -> FilterCondition:
         operator = str(self.operator_combo.currentData())
+        if operator == FORMULA_FILTER_OPERATOR:
+            return FilterCondition(
+                column="",
+                operator=FORMULA_FILTER_OPERATOR,
+                value=self.formula_edit.text().strip(),
+                condition_id=self.condition_id,
+                enabled=self.enabled_checkbox.isChecked(),
+            )
         value: Any = None
         if self.value_control_kind == "datetime_range":
             value = (
@@ -493,4 +572,90 @@ class FilterConditionRow(QFrame):
         )
 
 
-__all__ = ["FilterConditionRow", "operator_label"]
+_OPERATOR_SYMBOLS = {
+    "==": "=",
+    "!=": "≠",
+    ">": ">",
+    ">=": "≥",
+    "<": "<",
+    "<=": "≤",
+}
+
+
+def _describe_value(value: object) -> str:
+    if isinstance(value, str):
+        return f'"{value}"'
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def describe_filter_condition(condition: FilterCondition) -> str:
+    """Return one readable condition such as ``[fd_mean] > 0.5``."""
+
+    operator = condition.operator
+    if operator == FORMULA_FILTER_OPERATOR:
+        return str(condition.value)
+    column = f"[{condition.column}]"
+    if operator in _OPERATOR_SYMBOLS:
+        return f"{column} {_OPERATOR_SYMBOLS[operator]} {_describe_value(condition.value)}"
+    label = translate_ui_text(operator_label(operator))
+    if operator in {"isna", "notna"}:
+        return f"{column} {label}"
+    if operator == "between" and isinstance(condition.value, (list, tuple)) and len(condition.value) == 2:
+        low, high = condition.value
+        return f"{column} {label} {_describe_value(low)}–{_describe_value(high)}"
+    if operator in {"in", "not_in"} and isinstance(condition.value, (list, tuple)):
+        values = ", ".join(_describe_value(item) for item in condition.value)
+        return f"{column} {label} ({values})"
+    return f"{column} {label} {_describe_value(condition.value)}"
+
+
+def describe_filter_expression(
+    expression: FilterExpression,
+    *,
+    and_word: str = "且",
+    or_word: str = "或",
+) -> str:
+    """Return one line describing the enabled conditions of ``expression``."""
+
+    def joined(parts: list[str], join: str) -> str:
+        word = and_word if join == "all" else or_word
+        return f" {word} ".join(parts)
+
+    groups: list[str] = []
+    for group in expression.groups:
+        parts = [
+            describe_filter_condition(condition)
+            for condition in group.conditions
+            if condition.enabled
+        ]
+        if parts:
+            groups.append(joined(parts, group.join))
+    if len(groups) > 1:
+        groups = [f"({group})" if (" " + and_word + " ") in group or (" " + or_word + " ") in group else group for group in groups]
+    return joined(groups, expression.group_join)
+
+
+def journal_filter_description(expression: FilterExpression) -> str:
+    """The filter as one line for the work journal, in the interface language."""
+
+    try:
+        language = get_or_create_language_controller()
+        return describe_filter_expression(
+            expression,
+            and_word=language.tr("journal.filter.and"),
+            or_word=language.tr("journal.filter.or"),
+        )
+    except (KeyError, RuntimeError):
+        return ""
+
+
+__all__ = [
+    "FORMULA_COLUMN_KEY",
+    "journal_filter_description",
+    "FilterConditionRow",
+    "describe_filter_condition",
+    "describe_filter_expression",
+    "operator_label",
+]

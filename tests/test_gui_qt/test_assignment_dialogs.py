@@ -9,6 +9,7 @@ from core.configuration_service import ConfigurationService
 from core.project_service import ProjectService
 from core.table_service import TableService
 from gui_qt.table_workspace import QtTableWorkspace
+from tests.test_gui_qt.table_text import cols, header, rows
 
 
 def config_for(tmp_path):
@@ -126,7 +127,7 @@ def test_assignment_tab_preview_shows_stats(qtbot, tmp_path):
     dialog.assign_raters_edit.setText("甲, 乙")
     qtbot.mouseClick(dialog.preview_button, Qt.LeftButton)
 
-    assert dialog.preview_table.rowCount() > 0
+    assert rows(dialog.preview_table) > 0
     assert "每人" in dialog.assign_stats_label.text()
 
 
@@ -162,11 +163,11 @@ def test_assignment_strata_preview_mentions_stratum_and_passes_it(qtbot, tmp_pat
     qtbot.mouseClick(dialog.preview_button, Qt.LeftButton)
 
     assert "按 site 分层" in dialog.assign_stats_label.text()
-    assert dialog.preview_table.rowCount() > 0
+    assert rows(dialog.preview_table) > 0
     # 预览表透传分层列，便于核查层内均衡
     headers = [
-        dialog.preview_table.horizontalHeaderItem(c).text()
-        for c in range(dialog.preview_table.columnCount())
+        header(dialog.preview_table, c)
+        for c in range(cols(dialog.preview_table))
     ]
     assert "site" in headers
 
@@ -234,7 +235,10 @@ def test_mode_tabs_hidden_without_handlers(qtbot, tmp_path):
     dialog = ws.open_derived_column_dialog()
     assert dialog.mode_tabs.indexOf(dialog.group_page) == -1
     assert dialog.mode_tabs.indexOf(dialog.assignment_page) == -1
-    assert dialog.mode_tabs.count() == 1
+    assert [dialog.mode_tabs.tabText(i) for i in range(dialog.mode_tabs.count())] == [
+        "快捷模板",
+        "高级公式",
+    ]
 
 
 # ---- group order modes (dialog end-to-end) ----

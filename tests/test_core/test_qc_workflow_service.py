@@ -19,6 +19,7 @@ from core.command_output import (
 )
 from core.code_executor import CodeExecutor
 from core.qc_workflow_service import (
+    QcEmptyValueError,
     QcIdentityError,
     QcReadOnlyError,
     QcSessionError,
@@ -435,6 +436,59 @@ def test_viewer_plan_rejects_project_constant_row_column_collision(tmp_path) -> 
         workflow.viewer_plan()
 
     assert workflow.current_module.code_exe is None
+
+
+def test_viewer_plan_stops_when_a_used_column_is_empty(tmp_path) -> None:
+    subjects = _subjects().assign(
+        image=["/data/1.nii.gz", float("nan"), "  "],
+        note=[None, None, None],
+    )
+    subjects["count"] = pd.array([1, None, 3], dtype="Int64")
+    module = _module()
+    module["code"] = "freeview {image} --n $count"
+    executor = _FakeExecutor()
+    workflow = QcWorkflowService(
+        module,
+        subjects,
+        rating_dir=tmp_path / "ratings",
+        code_executor=executor,
+    )
+
+    # Unused empty columns (note) never block; the first entry is complete.
+    assert workflow.viewer_plan().commands == {0: "freeview /data/1.nii.gz --n 1"}
+
+    workflow.navigate_to("SUB002")
+    with pytest.raises(QcEmptyValueError) as caught:
+        workflow.launch_viewer()
+    assert caught.value.columns == ("image", "count")
+    assert str(caught.value) == "这一条的列 image、count 为空，命令要用到它，没有启动查看器"
+    assert executor.started == []
+    assert workflow.current_module.code_exe is None
+
+    workflow.navigate_to("SUB003")  # whitespace-only text counts as empty
+    with pytest.raises(QcEmptyValueError, match="image"):
+        workflow.viewer_plan()
+
+
+def test_viewer_plan_checks_every_command_group_for_empty_columns(tmp_path) -> None:
+    subjects = _subjects().assign(mask=["/m/1.nii.gz", None, "/m/3.nii.gz"])
+    module = _module()
+    module["code"] = None
+    module["commands"] = {
+        "first": {"code": "freeview {image}", "interper": "direct"},
+        "second": {"code": "fsleyes ${mask}", "interper": "direct"},
+    }
+    workflow = QcWorkflowService(
+        module,
+        subjects,
+        rating_dir=tmp_path / "ratings",
+        initial_easyqcid="SUB002",
+        code_executor=_FakeExecutor(),
+    )
+
+    with pytest.raises(QcEmptyValueError) as caught:
+        workflow.viewer_plan()
+    assert caught.value.columns == ("mask",)
 
 
 def test_partial_viewer_launch_failure_cleans_started_processes(tmp_path) -> None:

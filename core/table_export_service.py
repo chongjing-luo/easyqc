@@ -12,6 +12,7 @@ from threading import Event
 
 from core.table_view_service import TableViewService
 from models.table_view_state import TableViewResult
+from utils.file_utils import match_replacement_mode
 
 
 DEFAULT_EXPORT_CHUNK_ROWS = 1_000
@@ -122,6 +123,7 @@ class TableExportService:
             self._raise_if_cancelled(token)
             output_hash = self._sha256_file(temporary_path)
             self._raise_if_cancelled(token)
+            match_replacement_mode(temporary_path, output_path)
             os.replace(temporary_path, output_path)
             return ExportReceipt(
                 destination=output_path,

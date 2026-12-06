@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 from shiboken6 import isValid
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -138,7 +139,7 @@ def test_compact_qc_controller_is_top_level_with_exact_table_and_action_order(
     assert isinstance(controller, QMainWindow)
     assert controller.isWindow()
     assert controller.parent() is None
-    assert controller.windowTitle() == "EasyQC · AnatQC · rater1"
+    assert controller.windowTitle() == "EasyQC · AnatQC · rater1 · SUB001[*]"
     assert controller.centralWidget() is controller.splitter
     assert isinstance(controller.splitter, QSplitter)
     assert controller.splitter.orientation() == Qt.Vertical
@@ -158,7 +159,7 @@ def test_compact_qc_controller_is_top_level_with_exact_table_and_action_order(
     assert workspace.queue_table.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOn
     assert [control.text() for control in workspace.action_controls] == [
         "只读",
-        "筛选名单",
+        "工作日志",
         "上一个",
         "下一个",
         "保存",
@@ -266,7 +267,7 @@ def test_qc_controller_switches_language_without_losing_unsaved_rating(
         ] == ["No.", "easyqcid", "Rating", "Tags"]
         assert [control.text() for control in workspace.action_controls] == [
             "Read only",
-            "Filter list",
+            "Journal",
             "Previous",
             "Next",
             "Save",
@@ -430,45 +431,20 @@ def test_switching_cases_auto_saves_dirty_draft(
     assert len(list(rating_dir.glob("*.json"))) == 1
 
 
-def test_filter_action_requests_structured_transaction_and_dirty_draft_blocks_it(
-    qtbot,
-    tmp_path,
-) -> None:
+def test_qc_window_has_no_list_filter(qtbot, tmp_path) -> None:
+    """The module list filter is set on the QC module page, not in QC windows."""
+
     controller = _controller_class()(_workflow(tmp_path))
     qtbot.addWidget(controller)
-    controller.show()
     workspace = controller.workspace
-    requests = []
-    workspace.filterRequested.connect(lambda: requests.append(True))
-
-    qtbot.mouseClick(workspace.filter_button, Qt.LeftButton)
-
-    assert requests == [True]
-    assert not hasattr(workspace, "set_queue_filter")
-
-    qtbot.mouseClick(workspace.score_buttons["1"]["Good"], Qt.LeftButton)
-    qtbot.mouseClick(workspace.filter_button, Qt.LeftButton)
-
-    assert requests == [True]
-    assert "请先保存当前修改" in workspace.error_text
-
-
-def test_dirty_draft_rejects_structured_filter_request_without_changing_queue(
-    qtbot,
-    tmp_path,
-) -> None:
-    workspace = QtQcWorkspace(_workflow(tmp_path))
-    qtbot.addWidget(workspace)
-    requests = []
-    workspace.filterRequested.connect(lambda: requests.append(True))
-    qtbot.mouseClick(workspace.score_buttons["1"]["Good"], Qt.LeftButton)
-    qtbot.mouseClick(workspace.filter_button, Qt.LeftButton)
-
-    assert requests == []
-    assert workspace.queue_model.rowCount() == 2
-    assert workspace.workflow.current_easyqcid == "SUB001"
-    assert workspace.workflow.dirty
-    assert "请先保存" in workspace.error_text
+    assert not hasattr(workspace, "filter_button")
+    assert not hasattr(workspace, "filterRequested")
+    texts = {button.text() for button in workspace.findChildren(QPushButton)}
+    assert "筛选名单" not in texts
+    shortcuts = {
+        action.shortcut().toString() for action in workspace.findChildren(QAction)
+    }
+    assert "Ctrl+F" not in shortcuts
 
 
 def test_prepared_queue_save_next_stays_inside_workflow_identities(
@@ -844,7 +820,6 @@ def test_qt_qc_workspace_resizes_with_long_text_and_keyboard_actions(
         workspace.next_action,
         workspace.save_action,
         workspace.save_next_action,
-        workspace.filter_action,
     )
     assert all(action.shortcut().toString() for action in actions)
     assert not workspace.save_action.isEnabled()
@@ -1102,3 +1077,35 @@ def test_qt_qc_save_emits_clean_draft_without_a_visible_discard_control(
         button.isChecked() for button in workspace.score_buttons["1"].values()
     ) == 1
     assert states[-1] is False
+
+
+def test_journal_button_shortcut_and_row_menu_request_an_entry(qtbot, tmp_path) -> None:
+    from gui_qt.qc_row_context_menu import QcRowContextMenu
+    from models.qc_row_context import QcRowContext
+
+    controller = _controller_class()(_workflow(tmp_path))
+    qtbot.addWidget(controller)
+    controller.show()
+    workspace = controller.workspace
+    requests: list[tuple[str, str]] = []
+    workspace.journalRequested.connect(lambda identity, module: requests.append((identity, module)))
+
+    assert workspace.journal_button.toolTip() == "为当前条目写工作日志 · Ctrl+J"
+    qtbot.mouseClick(workspace.journal_button, Qt.LeftButton)
+    workspace.journal_action.trigger()
+    module_name = workspace.workflow.current_module.name
+    assert requests == [("SUB001", module_name), ("SUB001", module_name)]
+
+    workspace.set_row_context_actions(
+        lambda identity: QcRowContext(easyqcid=identity, modules=(), records=()),
+        lambda _identity, _entry: None,
+        lambda _entry: None,
+    )
+    captured: list[QcRowContextMenu] = []
+    workspace._show_queue_context_menu = lambda menu, _point: captured.append(menu)
+    point = workspace.queue_table.visualRect(workspace.queue_model.index(1, 1)).center()
+    workspace._open_queue_context_menu(point)
+    (menu,) = captured
+    assert menu.journal_action is not None and menu.journal_action.text() == "写工作日志…"
+    menu.journal_action.trigger()
+    assert requests[-1] == ("SUB002", module_name)

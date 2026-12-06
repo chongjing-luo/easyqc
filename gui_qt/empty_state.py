@@ -68,6 +68,29 @@ class EmptyStateOverlay(QWidget):
     def hint(self) -> str:
         return self._language.tr(self._hint_key)
 
+    def set_keys(self, title_key: str, hint_key: str) -> None:
+        """Switch the guidance text, e.g. between "no data" and "no match"."""
+
+        if (title_key, hint_key) == (self._title_key, self._hint_key):
+            return
+        self._title_key = title_key
+        self._hint_key = hint_key
+        self._retranslate()
+
+    def follow_language(self, language: LanguageController) -> None:
+        """Use ``language`` from now on (called when it localizes the window)."""
+
+        if language is self._language:
+            self._retranslate()
+            return
+        try:
+            self._language.languageChanged.disconnect(self._retranslate)
+        except (RuntimeError, TypeError):
+            pass
+        self._language = language
+        language.languageChanged.connect(self._retranslate)
+        self._retranslate()
+
     def _retranslate(self, _language: str | None = None) -> None:
         self.setAccessibleName(self.title)
         self.setAccessibleDescription(self.hint)

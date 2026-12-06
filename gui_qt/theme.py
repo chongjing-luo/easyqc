@@ -15,19 +15,24 @@ import tempfile
 from pathlib import Path
 from string import Template
 
-from PySide6.QtCore import QEvent, QObject
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QEvent, QObject, QSize, Qt
+from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QSizePolicy,
     QStyle,
+    QWidget,
 )
 
 CONTENT_MARGIN = 20
 SECTION_SPACING = 16
 CONTROL_SPACING = 8
 CONTROL_HEIGHT = 34
+TOOL_HEIGHT = 30
 NAVIGATION_ROW_HEIGHT = 44
 COMBO_POPUP_MIN_VISIBLE_ITEMS = 5
 COMBO_POPUP_MAX_VISIBLE_ITEMS = 8
@@ -71,6 +76,22 @@ PALETTE = {
     "nav_text_muted": "#8796AD",
     "nav_rule": "#22324B",
     "tooltip": "#1A2436",
+    # Data grids: hairline row rules instead of a full cell grid.
+    "rule": "#E8ECF2",
+    "hover_wash": "#E6EBF2",
+    "grid_header": "#F7F9FB",
+    "grid_selected": "#DCE8FA",
+    # The import commit dock echoes the navigation chrome; the commit action
+    # is the one place the teal brand accent fills a button.
+    "dock": "#15243C",
+    "dock_text": "#EAF0F8",
+    "dock_muted": "#9AA9BF",
+    "dock_line": "#2C3F5D",
+    "dock_wash": "#22344F",
+    "commit": "#1FC2AE",
+    "commit_hover": "#2AD3BF",
+    "commit_pressed": "#17A897",
+    "commit_ink": "#032C27",
 }
 
 _INDICATOR_SPECS = {
@@ -168,7 +189,7 @@ QLabel#projectNavigationContext {
 QWidget#settingsBar {
     border-top: 1px solid $nav_rule;
 }
-QPushButton#settingsButton {
+QPushButton#settingsButton, QPushButton#journalButton {
     background: transparent;
     color: $nav_text;
     border: 1px solid transparent;
@@ -177,7 +198,9 @@ QPushButton#settingsButton {
     text-align: left;
 }
 QPushButton#settingsButton:hover,
-QPushButton#settingsButton:focus {
+QPushButton#settingsButton:focus,
+QPushButton#journalButton:hover,
+QPushButton#journalButton:focus {
     background: rgba(255, 255, 255, 0.07);
     color: #FFFFFF;
 }
@@ -189,6 +212,76 @@ QStackedWidget#workspaceStack {
     background: $canvas;
     border: none;
 }
+QWidget#journalRoot {
+    background: $canvas;
+}
+QLabel#journalHeading {
+    color: $text;
+    font-size: 18px;
+    font-weight: 700;
+}
+QLabel#journalBanner {
+    background: $warning_soft;
+    color: $warning;
+    border-radius: 8px;
+    padding: 7px 12px;
+}
+QPushButton[matchTag="true"] {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 12px;
+    padding: 3px 12px;
+    min-height: 0px;
+    color: $text_secondary;
+    font-weight: 600;
+}
+QPushButton[matchTag="true"]:hover {
+    border-color: $border_hover;
+    color: $text;
+}
+QPushButton[matchTag="true"]:checked {
+    background: $primary_soft;
+    border-color: $primary;
+    color: $primary;
+}
+QPushButton[matchTag="true"]:disabled {
+    color: $text_disabled;
+    background: $surface_subtle;
+}
+QPushButton[matchTag="true"][tone="warning"] {
+    background: $warning_soft;
+    border-color: $warning_soft;
+    color: $warning;
+}
+QPushButton[matchTag="true"][tone="warning"]:checked {
+    border-color: $warning;
+}
+QLabel#journalBanner[tone="info"] {
+    background: $primary_soft;
+    color: $primary;
+}
+QListView#journalList {
+    background: transparent;
+    border: none;
+}
+QLabel#journalTitle {
+    color: $text;
+    font-size: 17px;
+    font-weight: 650;
+}
+QLabel#journalEditHeading {
+    color: $text;
+    font-size: 15px;
+    font-weight: 650;
+}
+QPlainTextEdit#journalText, QPlainTextEdit#journalText[readOnly="true"] {
+    background: transparent;
+    border: none;
+    padding: 0;
+}
+QLabel#journalPlaceholder {
+    color: $text_tertiary;
+}
 QFrame[surface="true"], QWidget[surface="true"] {
     background: $surface;
     border: 1px solid $border;
@@ -198,6 +291,17 @@ QFrame[surface="subtle"], QWidget[surface="subtle"] {
     background: $surface_subtle;
     border: 1px solid $border;
     border-radius: 10px;
+}
+QFrame#functionCard:hover {
+    border-color: $border_strong;
+}
+QFrame#functionCard[expanded="true"] {
+    border: 1px solid $primary;
+    background: $surface;
+}
+QScrollArea#functionScroll, QScrollArea#functionScroll > QWidget,
+QScrollArea#functionScroll > QWidget > QWidget#functionCards {
+    background: transparent;
 }
 QFrame[frameShape="4"], QFrame[frameShape="5"] {
     border: none;
@@ -220,6 +324,10 @@ QLabel[role="sectionTitle"] {
 }
 QLabel[role="secondary"] {
     color: $text_secondary;
+}
+QLabel[role="secondary"][tone="warning"] {
+    color: $warning;
+    font-weight: 600;
 }
 QLabel[role="tertiary"] {
     color: $text_tertiary;
@@ -248,6 +356,10 @@ QLabel[role="pill"][tone="warning"] {
 QLabel[role="pill"][tone="accent"] {
     background: $primary_soft;
     color: $primary;
+}
+QLabel[role="pill"][tone="violet"] {
+    background: #EDE9FB;
+    color: #5B45B0;
 }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QDateTimeEdit,
 QPlainTextEdit, QTextEdit {
@@ -478,6 +590,11 @@ QToolButton::menu-indicator, QPushButton::menu-indicator {
     height: 10px;
     subcontrol-origin: padding;
     right: 6px;
+}
+QPushButton#newCustomFunctionButton::menu-indicator,
+QPushButton#functionMoreButton::menu-indicator {
+    image: none;
+    width: 0px;
 }
 QToolButton[popupMode="1"], QToolButton[popupMode="2"] {
     padding-right: 22px;
@@ -771,20 +888,24 @@ QLabel#startupMeta {
     color: $text_tertiary;
     font-size: 11px;
 }
-QWidget#qcSessionHeader {
-    background: transparent;
-}
-QLabel#qcCurrentItem {
-    color: $text;
-    font-size: 16px;
-    font-weight: 700;
-}
-QLabel#qcSessionMeta, QLabel#qcProgressText {
-    color: $text_secondary;
-}
 QLabel#qcShortcutHint {
     color: $text_tertiary;
     font-size: 11px;
+}
+QGroupBox#scoreGroup, QGroupBox#tagGroup, QGroupBox#notesGroup {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    margin-top: 20px;
+    padding: 0;
+}
+QGroupBox#scoreGroup::title, QGroupBox#tagGroup::title, QGroupBox#notesGroup::title {
+    subcontrol-origin: margin;
+    left: 0;
+    top: 0;
+    padding: 0 0 2px 0;
+    color: $text_secondary;
+    font-weight: 600;
 }
 QGroupBox#scoreGroup QPushButton {
     min-width: 48px;
@@ -815,7 +936,318 @@ QWidget#qcActionColumn QPushButton {
     font-weight: 600;
 }
 QWidget#commandOutputHeader {
+    background: $surface_subtle;
+    border: none;
+    border-top: 1px solid $border;
+    border-radius: 0;
+}
+QWidget#commandOutputHeader:hover {
+    background: #F1F5FA;
+}
+QWidget#commandOutputHeader QToolButton[role="quiet"] {
+    padding: 0;
+    border-radius: 6px;
+}
+QLabel#commandOutputSummary[role="secondary"] {
+    color: $text_secondary;
+}
+QLabel#commandOutputSummary[role="error"] {
+    color: $danger;
+    font-weight: 600;
+}
+QLabel#commandOutputRunningCount {
+    font-size: 11px;
+    padding: 1px 8px;
+}
+QWidget#commandOutputBody {
+    background: $canvas;
+}
+QWidget#commandOutputBody QLabel#commandOutputStatus {
+    color: $text_tertiary;
+    font-size: 11px;
+    padding: 0 12px;
+}
+QWidget#commandOutputBody QLabel#commandOutputStatus[role="error"] {
+    color: $danger;
+}
+QPlainTextEdit#commandOutputTimeline {
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+}
+/* ---- Data grids: row rules, quiet header, numbers aligned like a ledger ---- */
+QTableView[dataGrid="true"] {
+    background: $surface;
+    alternate-background-color: $surface;
+    gridline-color: $rule;
+    selection-background-color: $grid_selected;
+    selection-color: $text;
+}
+QTableView[dataGrid="true"]::item {
+    border: none;
+    border-bottom: 1px solid $rule;
+    padding: 0 10px;
+}
+QTableView[dataGrid="true"]::item:hover {
+    background: #F3F7FD;
+}
+QTableView[dataGrid="true"]::item:selected {
+    background: $grid_selected;
+    color: $text;
+}
+QTableView[dataGrid="true"] QHeaderView::section:horizontal {
+    background: $grid_header;
+    color: $text_secondary;
+    font-weight: 600;
+    border: none;
+    border-right: 1px solid $rule;
+    border-bottom: 1px solid $border_strong;
+    padding: 0 10px;
+}
+QTableView[dataGrid="true"] QHeaderView::section:horizontal:hover {
+    background: #EEF2F7;
+    color: $text;
+}
+QTableView[dataGrid="true"] QHeaderView::section:vertical {
+    background: $surface;
+    color: $text_tertiary;
+    font-weight: 400;
+    border: none;
+    border-right: 1px solid $rule;
+    border-bottom: 1px solid $rule;
+    padding: 0 8px 0 6px;
+}
+QTableView[dataGrid="true"] QTableCornerButton::section {
+    background: $grid_header;
+    border: none;
+    border-right: 1px solid $rule;
+    border-bottom: 1px solid $border_strong;
+}
+QTableView[dataGrid="true"] QAbstractScrollArea::corner, QAbstractScrollArea::corner {
     background: transparent;
+    border: none;
+}
+QFrame#tableSurface QTableView[dataGrid="true"] {
+    border: none;
+    border-radius: 0;
+}
+QFrame#tableSurface QTableView#pinnedIdentityTable {
+    border-right: 1px solid $border_strong;
+}
+QFrame#tableFooter QLabel {
+    color: $text_tertiary;
+}
+/* ---- Quiet tool buttons: icon + label, no chrome until hovered ---- */
+QToolBar[toolbarStyle="quiet"] QToolButton, QPushButton[role="tool"] {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 4px 9px 4px 7px;
+    color: #34425A;
+}
+QToolBar[toolbarStyle="quiet"] QToolButton:hover, QPushButton[role="tool"]:hover {
+    background: $hover_wash;
+    border-color: transparent;
+    color: $text;
+}
+QToolBar[toolbarStyle="quiet"] QToolButton:pressed, QPushButton[role="tool"]:pressed {
+    background: #DCE3EC;
+}
+QToolBar[toolbarStyle="quiet"] QToolButton:checked, QPushButton[role="tool"]:checked {
+    background: $primary_soft;
+    color: $primary_pressed;
+}
+QToolBar[toolbarStyle="quiet"] QToolButton:focus, QPushButton[role="tool"]:focus {
+    border-color: $primary_soft_strong;
+}
+QToolBar[toolbarStyle="quiet"] QToolButton:disabled, QPushButton[role="tool"]:disabled {
+    background: transparent;
+    border-color: transparent;
+    color: $text_disabled;
+}
+QToolBar[toolbarStyle="quiet"] QToolButton[active="true"], QPushButton[role="tool"][active="true"] {
+    color: $primary_pressed;
+    font-weight: 600;
+}
+QToolBar[toolbarStyle="quiet"] QLineEdit {
+    min-width: 160px;
+}
+QFrame[role="toolDivider"] {
+    background: $border_strong;
+    border: none;
+    min-width: 1px;
+    max-width: 1px;
+    min-height: 18px;
+    max-height: 18px;
+}
+/* ---- Segmented choice: one sunken track, the chosen option lifts ---- */
+QFrame[role="segmented"] {
+    background: $surface_sunken;
+    border: 1px solid $border;
+    border-radius: 9px;
+}
+QFrame[role="segmented"] QPushButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 4px 14px;
+    color: $text_secondary;
+    min-height: 0px;
+}
+QFrame[role="segmented"] QPushButton:hover {
+    color: $text;
+    background: transparent;
+}
+QFrame[role="segmented"] QPushButton:checked {
+    background: $surface;
+    border-color: $border_strong;
+    color: $text;
+    font-weight: 600;
+}
+QFrame[role="segmented"] QPushButton:disabled {
+    color: $text_disabled;
+}
+/* ---- Cards with a title row ---- */
+QLabel[role="cardTitle"] {
+    color: $text;
+    font-size: 14px;
+    font-weight: 650;
+}
+QLabel[role="meta"] {
+    color: $text_tertiary;
+    font-size: 12px;
+}
+QLabel[role="meta"][tone="warning"] {
+    color: $warning;
+    font-weight: 600;
+}
+QLabel[role="meta"][tone="danger"] {
+    color: $danger;
+    font-weight: 600;
+}
+/* ---- Import commit dock: light while idle, navy once a draft waits ---- */
+QFrame#qcListImportDock {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 12px;
+}
+QFrame#qcListImportDock QLabel#qcListImportDockTitle {
+    color: $text_secondary;
+    font-weight: 650;
+}
+QFrame#qcListImportDock QLabel#qcListImportStats,
+QFrame#qcListImportDock QLabel#qcListImportMatchSummary {
+    font-size: 12px;
+}
+QFrame#qcListImportDock[state="ready"] {
+    background: $dock;
+    border-color: $dock;
+}
+QFrame#qcListImportDock[state="ready"] QLabel {
+    color: $dock_muted;
+}
+QFrame#qcListImportDock[state="ready"] QLabel#qcListImportDockTitle {
+    color: #FFFFFF;
+}
+QFrame#qcListImportDock[state="ready"] QLabel#qcListImportMatchSummary {
+    color: $dock_text;
+}
+QFrame#qcListImportDock[state="ready"] QLabel[tone="warning"] {
+    color: #F2B45A;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton {
+    background: transparent;
+    border: 1px solid $dock_line;
+    color: $dock_text;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton:hover {
+    background: $dock_wash;
+    border-color: #3C5275;
+    color: #FFFFFF;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton:checked {
+    background: $dock_wash;
+    border-color: $commit;
+    color: #FFFFFF;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton:disabled {
+    color: #5F6F87;
+    border-color: #24364F;
+    background: transparent;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton[role="primary"] {
+    background: $commit;
+    border-color: $commit;
+    color: $commit_ink;
+    font-weight: 700;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton[role="primary"]:hover {
+    background: $commit_hover;
+    border-color: $commit_hover;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton[role="primary"]:pressed {
+    background: $commit_pressed;
+    border-color: $commit_pressed;
+}
+QFrame#qcListImportDock[state="ready"] QPushButton[role="primary"]:disabled {
+    background: #2A3C57;
+    border-color: #2A3C57;
+    color: #7C8BA3;
+}
+/* ---- Dialog chrome: content above, a footer bar for the decision ---- */
+QFrame[role="dialogFooter"] {
+    background: $surface_subtle;
+    border: none;
+    border-top: 1px solid $border;
+}
+QSplitter[role="paneDivider"]::handle:vertical {
+    background: transparent;
+}
+QSplitter[role="paneDivider"]::handle:vertical:hover {
+    background: $primary_soft_strong;
+}
+QFrame[role="paneBelow"] {
+    background: transparent;
+    border: none;
+    border-top: 1px solid $border;
+}
+QGroupBox[groupStyle="flat"] {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    margin-top: 22px;
+    padding: 0;
+}
+QGroupBox[groupStyle="flat"]::title {
+    subcontrol-origin: margin;
+    left: 0;
+    top: 0;
+    padding: 0 0 4px 0;
+    color: $text;
+    font-weight: 650;
+}
+QLabel#formulaFunctionSignature {
+    color: $text;
+    font-weight: 650;
+}
+QLabel#formulaFunctionExample {
+    color: $text_secondary;
+}
+QGroupBox[panel="subtle"] {
+    background: $surface_subtle;
+    border: 1px solid $border;
+    border-radius: 10px;
+    margin-top: 22px;
+    padding: 6px 4px 2px 4px;
+}
+QGroupBox[panel="subtle"]::title {
+    subcontrol-origin: margin;
+    left: 0;
+    top: 0;
+    padding: 0 0 4px 0;
+    color: $text;
+    font-weight: 650;
 }
 """
 )
@@ -1046,12 +1478,122 @@ def apply_easyqc_theme(app: QApplication) -> None:
 def set_button_role(button: QAbstractButton, role: str = "secondary") -> None:
     """Assign one visual action role while retaining native button behavior."""
 
-    if role not in {"primary", "secondary", "danger", "quiet"}:
+    if role not in {"primary", "secondary", "danger", "quiet", "tool"}:
         raise ValueError(f"Unsupported EasyQC button role: {role!r}")
     button.setProperty("role", role)
-    button.setMinimumHeight(CONTROL_HEIGHT)
+    button.setMinimumHeight(TOOL_HEIGHT if role == "tool" else CONTROL_HEIGHT)
     button.style().unpolish(button)
     button.style().polish(button)
+
+
+def tool_icon(name: str, *, size: int = 16):
+    """Return a toolbar glyph that follows the quiet tool-button palette."""
+
+    from gui_qt.icons import glyph_icon
+
+    return glyph_icon(
+        name,
+        PALETTE["text_secondary"],
+        active_color=PALETTE["text"],
+        disabled_color=PALETTE["text_disabled"],
+        size=size,
+    )
+
+
+def set_tool_button(button: QAbstractButton, glyph: str | None = None) -> None:
+    """Make a compact icon-and-label button for a toolbar row."""
+
+    set_button_role(button, "tool")
+    if glyph:
+        button.setIcon(tool_icon(glyph))
+        button.setIconSize(QSize(16, 16))
+
+
+def repolish(widget) -> None:
+    """Re-evaluate property selectors on a widget and all of its descendants."""
+
+    style = widget.style()
+    for current in (widget, *widget.findChildren(QWidget)):
+        style.unpolish(current)
+        style.polish(current)
+        current.update()
+
+
+def segmented_control(parent, buttons, *, object_name: str = "") -> QFrame:
+    """Group exclusive choice buttons on one sunken track (macOS-style)."""
+
+    track = QFrame(parent)
+    track.setProperty("role", "segmented")
+    if object_name:
+        track.setObjectName(object_name)
+    track.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+    layout = QHBoxLayout(track)
+    layout.setContentsMargins(2, 2, 2, 2)
+    layout.setSpacing(2)
+    for button in buttons:
+        button.setParent(track)
+        button.setCheckable(True)
+        button.setMinimumHeight(TOOL_HEIGHT - 4)
+        layout.addWidget(button)
+    return track
+
+
+def configure_data_grid(view, *, row_height: int = 30, header_height: int = 34) -> None:
+    """Give a table view the shared data-grid look: row rules, left headers."""
+
+    view.setProperty("dataGrid", "true")
+    view.setShowGrid(False)
+    view.setWordWrap(False)
+    font = view.font()
+    try:  # tabular figures keep digits in columns aligned (Qt 6.7+)
+        font.setFeature(QFont.Tag("tnum"), 1)
+    except (AttributeError, TypeError):
+        pass
+    else:
+        view.setFont(font)
+    horizontal = view.horizontalHeader()
+    horizontal.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    horizontal.setHighlightSections(False)
+    horizontal.setMinimumHeight(header_height)
+    horizontal.setFixedHeight(header_height)
+    vertical = view.verticalHeader()
+    vertical.setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    vertical.setHighlightSections(False)
+    vertical.setDefaultSectionSize(row_height)
+    vertical.setMinimumSectionSize(min(row_height, 22))
+    view.style().unpolish(view)
+    view.style().polish(view)
+
+
+def size_window_to_screen(
+    window,
+    *,
+    width_ratio: float = 0.8,
+    height_ratio: float = 0.85,
+    max_width: int | None = None,
+    min_width: int = 640,
+    min_height: int = 480,
+) -> None:
+    """Resize a top-level window to a share of its screen and allow maximizing.
+
+    Fixed sizes either overflow small laptop screens or waste large ones; the
+    window may still be resized or maximized afterwards.
+    """
+
+    window.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+    window.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+    screen = window.screen() or QGuiApplication.primaryScreen()
+    if screen is None:
+        return
+    available = screen.availableGeometry()
+    width = int(available.width() * width_ratio)
+    if max_width is not None:
+        width = min(width, int(max_width))
+    height = int(available.height() * height_ratio)
+    window.resize(
+        max(min(min_width, available.width()), width),
+        max(min(min_height, available.height()), height),
+    )
 
 
 def set_label_tone(label, role: str, tone: str | None = None) -> None:
@@ -1067,6 +1609,13 @@ def set_label_tone(label, role: str, tone: str | None = None) -> None:
 
 
 __all__ = [
+    "configure_data_grid",
+    "repolish",
+    "segmented_control",
+    "set_tool_button",
+    "tool_icon",
+    "TOOL_HEIGHT",
+    "size_window_to_screen",
     "COMBO_POPUP_MAX_VISIBLE_ITEMS",
     "COMBO_POPUP_MIN_VISIBLE_ITEMS",
     "CONTROL_HEIGHT",

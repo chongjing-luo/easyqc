@@ -29,10 +29,11 @@ def test_cross_project_page_constant_crud_and_language(
 ) -> None:
     page, templates, language = _page(qtbot, tmp_path)
 
-    assert page.tabs.count() == 3
-    assert [page.tabs.tabText(index) for index in range(3)] == [
+    assert page.tabs.count() == 4
+    assert [page.tabs.tabText(index) for index in range(4)] == [
         "常量模板",
         "质控模块模板",
+        "函数库",
         "语言",
     ]
     page.constant_name.setText("DATA_ROOT")
@@ -71,9 +72,10 @@ def test_cross_project_page_constant_crud_and_language(
     assert "settings write failed" in page.constant_error_label.text()
 
     language.set_language("en")
-    assert [page.tabs.tabText(index) for index in range(3)] == [
+    assert [page.tabs.tabText(index) for index in range(4)] == [
         "Constant templates",
         "QC module templates",
+        "Function library",
         "Language",
     ]
     assert page.save_constant_button.text() == "Add template"
@@ -97,7 +99,7 @@ def test_cross_project_page_language_tab_switches_and_persists(
     assert page.language_en_radio.isChecked()
     assert not page.language_zh_radio.isChecked()
     assert page.language_group.title() == "Interface language"
-    assert page.tabs.tabText(2) == "Language"
+    assert page.tabs.tabText(3) == "Language"
 
     restored = LanguageController(
         settings=QSettings(

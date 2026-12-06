@@ -79,3 +79,51 @@ def test_filter_panel_applies_nullable_csv_boolean_choices(
 
     assert actual["easyqcid"].tolist() == expected
     pd.testing.assert_frame_equal(source, original)
+
+
+def test_condition_row_can_filter_by_formula(qtbot):
+    from gui_qt.filter_condition_row import FORMULA_COLUMN_KEY, describe_filter_condition
+
+    panel = FilterPanel(_profiles())
+    qtbot.addWidget(panel)
+    row = panel.condition_rows[0]
+    combo = row.column_combo
+    assert combo.itemData(combo.count() - 1) == FORMULA_COLUMN_KEY
+    assert combo.itemText(combo.count() - 1) == "用公式筛选…"
+    assert [combo.itemData(i) for i in range(combo.count() - 2)] == [
+        "easyqcid",
+        "age",
+        "passed",
+        "visit",
+    ]
+
+    row.set_column(FORMULA_COLUMN_KEY)
+    assert row.is_formula
+    assert row.operator_codes == ("formula",)
+    assert row.operator_combo.isHidden()
+    assert row.operator_combo.currentText() == "公式为真"
+    assert row.value_label.text() == "公式"
+    assert row.value_stack.currentWidget() is row.formula_edit
+    assert row.is_blank()
+    row.formula_edit.setText('  [age] > 30 AND [passed]  ')
+    assert not row.is_blank()
+    condition = row.condition()
+    assert (condition.column, condition.operator, condition.value) == (
+        "",
+        "formula",
+        "[age] > 30 AND [passed]",
+    )
+    assert describe_filter_condition(condition) == "[age] > 30 AND [passed]"
+
+    # Switching back to a column restores the ordinary editors.
+    row.set_column("age")
+    assert not row.is_formula
+    assert not row.operator_combo.isHidden()
+    assert row.value_label.text() == "值"
+
+    panel.set_conditions((condition, FilterCondition("age", ">", 20.0, "filter-2")))
+    restored = panel.condition_rows[0]
+    assert restored.is_formula
+    assert restored.formula_edit.text() == "[age] > 30 AND [passed]"
+    assert panel.conditions()[0] == condition
+    assert panel.conditions()[1].column == "age"

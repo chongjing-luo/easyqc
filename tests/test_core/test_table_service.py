@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
+import stat
 from pathlib import Path
 import threading
 import time
@@ -242,3 +244,21 @@ def test_table_service_loads_tables_for_legacy_state_shape(tmp_path) -> None:
 def test_table_service_normalizes_legacy_module_table_names() -> None:
     assert TableService.module_name_from_table_type("easyqc_AnatRestAll") == "AnatRestAll"
     assert TableService.module_name_from_table_type("AnatRestAll") == "AnatRestAll"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_table_saves_keep_shared_permissions(tmp_path) -> None:
+    service = TableService()
+    project = Project("SAMPLE", tmp_path / "easyqc_SAMPLE")
+    service.save_table(project, TABLE_ALL, pd.DataFrame({"easyqcid": ["SUB001"]}))
+    csv_path = project.table_dir / f"{TABLE_ALL}.csv"
+    assert csv_path.exists()
+    type_files = [path for path in project.table_dir.iterdir() if path != csv_path and path.is_file()]
+    for path in (csv_path, *type_files):
+        os.chmod(path, 0o664)
+
+    service.save_table(project, TABLE_ALL, pd.DataFrame({"easyqcid": ["SUB001", "SUB002"]}))
+
+    for path in (csv_path, *type_files):
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o664, path
+    assert service.load_table(project, TABLE_ALL)["easyqcid"].tolist() == ["SUB001", "SUB002"]

@@ -26,10 +26,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.app_services import build_app_services
-from core.event_bus import EventType
 from core.project_context_service import ProjectContextError
 from core.qc_workflow_service import QcWorkflowService
-from core.table_view_service import TableViewService
 from models.qcmodule import QCModule
 from gui_qt.application import build_product_window
 from gui_qt.i18n import LanguageController, get_or_create_language_controller
@@ -91,15 +89,6 @@ def _site_filter(value: str, *, operator: str = "!=") -> FilterExpression:
             ),
         ),
     )
-
-
-def _open_live_qc_filter(window, qtbot):
-    qtbot.mouseClick(window.qc_workspace.filter_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: getattr(window, "qc_filter_dialog", None) is not None,
-        timeout=3000,
-    )
-    return window.qc_filter_dialog
 
 
 def _start_module_qc(window, qtbot, module_name="AnatQC"):
@@ -374,13 +363,11 @@ def test_runtime_language_switch_updates_seven_pages_and_preserves_context(
             pinned=("easyqcid",),
         )
     )
-    assert table.set_page_size(1)
-    assert table.next_page()
     assert table.select_source_position(0)
     applied_state = table.applied_state
     table_result = table.result
-    table_window = table.row_window
-    page_offset = table.page_offset
+    table_model = table.table_model
+    selected_row = table.table_view.selectionModel().selectedIndexes()[0].row()
     selected_source_position = table.selected_source_position
     window.navigation.setCurrentRow(window.results_page_index)
     selected_page = window.workspace_stack.currentWidget()
@@ -429,13 +416,12 @@ def test_runtime_language_switch_updates_seven_pages_and_preserves_context(
     assert window.navigation.currentRow() == window.results_page_index
     assert table.applied_state is applied_state
     assert table.result is table_result
-    assert table.row_window is table_window
-    assert table.page_offset == page_offset == 1
+    assert table.table_model is table_model
+    assert table.table_view.selectionModel().selectedIndexes()[0].row() == selected_row == 1
     assert table.selected_source_position == selected_source_position == 0
     assert table.applied_state.conditions == applied_state.conditions
     assert table.applied_state.sort_rules == applied_state.sort_rules
     assert table.applied_state.columns == applied_state.columns
-    assert table.applied_state.page_size == 1
     filter_chip = next(
         action
         for action in table.applied_toolbar.actions()
@@ -453,8 +439,8 @@ def test_runtime_language_switch_updates_seven_pages_and_preserves_context(
     assert window.language.language == "zh_CN"
     assert table.applied_state is applied_state
     assert table.result is table_result
-    assert table.row_window is table_window
-    assert table.page_offset == page_offset
+    assert table.table_model is table_model
+    assert table.table_view.selectionModel().selectedIndexes()[0].row() == selected_row
     assert table.selected_source_position == selected_source_position
     filter_chip = next(
         action
@@ -540,11 +526,65 @@ def test_cross_project_settings_page_opens_without_execution_tab(qtbot, tmp_path
     language.set_language("en")
     assert window.project_navigation_label.text() == "Project management"
     assert window.settings_button.text() == "Settings"
-    assert [page.tabs.tabText(index) for index in range(3)] == [
+    assert [page.tabs.tabText(index) for index in range(4)] == [
         "Constant templates",
         "QC module templates",
+        "Function library",
         "Language",
     ]
+
+
+def _run_python_tab(qtbot, dialog, code):
+    dialog.mode_tabs.setCurrentWidget(dialog.python_page)
+    page = dialog.python_page
+    page.code_edit.setPlainText(code)
+    assert page.run()
+    qtbot.waitUntil(lambda: not page.busy, timeout=5000)
+    return page
+
+
+def test_master_list_python_tab_writes_columns_and_journals_code(qtbot, tmp_path) -> None:
+    window, services = _window(qtbot, tmp_path)
+    workspace = window.table_workspace
+    dialog = workspace.open_derived_column_dialog()
+    assert dialog.python_page is not None
+    page = _run_python_tab(qtbot, dialog, "df['site_lower'] = df['site'].str.lower()")
+    assert page.changes_label.text() == "新增列：site_lower"
+    with qtbot.waitSignal(dialog.pythonApplied, timeout=5000):
+        qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+
+    config = services.configuration_service
+    assert config.subjects()["site_lower"].tolist() == ["a", "b", "c"]
+    entry = services.journal_service.load(config.current_project)[-1]
+    assert entry.tag == "python.run" and "df['site_lower']" in entry.text
+    assert workspace.derive_status_label.text() == "已应用 Python：新增列：site_lower"
+    qtbot.waitUntil(
+        lambda: "site_lower" in {profile.name for profile in workspace.service.profiles},
+        timeout=5000,
+    )
+
+
+def test_results_python_tab_adds_view_only_columns_until_refresh(qtbot, tmp_path) -> None:
+    window, services = _window(qtbot, tmp_path)
+    results = window.results_page
+    dialog = results.table_workspace.open_derived_column_dialog()
+    page = _run_python_tab(qtbot, dialog, "df['id_len'] = df['easyqcid'].str.len()")
+    assert dialog.generate_button.text() == "添加到结果视图"
+    with qtbot.waitSignal(dialog.pythonApplied, timeout=5000):
+        qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
+    assert "id_len" in {profile.name for profile in results.wide_service.profiles}
+    assert results.python_columns == ("id_len",)
+    assert "id_len" not in services.configuration_service.subjects().columns
+    assert results.table_workspace.derive_status_label.text().startswith("已添加到结果视图：id_len")
+
+    assert window.refresh_results()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+    assert "id_len" not in {profile.name for profile in results.wide_service.profiles}
+    assert results.python_columns == ()
+    assert results.table_workspace.derive_status_label.text().startswith(
+        "结果已刷新，Python 添加的列（id_len）已清除"
+    )
 
 
 def test_opening_settings_refreshes_stale_template_lists(qtbot, tmp_path) -> None:
@@ -1309,8 +1349,6 @@ def test_pre_qc_and_results_share_one_chinese_table_inspector_vocabulary(
         "排序",
         "列显示",
         "查找",
-        "上一页",
-        "下一页",
         "视图设置",
         "关闭",
         "重置",
@@ -1472,7 +1510,9 @@ def test_module_rows_are_the_sole_visible_qc_launch_and_use_exact_module_name(
     assert window.qc_controller is not None
     assert window.qc_controller.isWindow()
     assert window.qc_controller.parent() is None
-    assert window.qc_controller.windowTitle() == "EasyQC · FuncQC · rater2"
+    assert window.qc_controller.windowTitle() == (
+        f"EasyQC · FuncQC · rater2 · {window.qc_workspace.workflow.current_easyqcid}[*]"
+    )
     assert window.qc_controller.centralWidget() is window.qc_controller.splitter
     assert window.qc_controller.splitter.orientation() == Qt.Vertical
     assert window.qc_controller.splitter.widget(0) is window.qc_workspace
@@ -1784,363 +1824,7 @@ def test_failed_qc_replacement_keeps_old_workflow_then_success_closes_it(
     assert close_calls == []
 
 
-def test_qc_filter_prepares_hidden_candidate_before_save_then_swaps_and_refreshes(
-    qtbot,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    window, services = _window(qtbot, tmp_path)
-    old_controller = _start_module_qc(window, qtbot)
-    old_workflow = window.qc_workspace.workflow
-    real_save = services.configuration_service.save_module_filter
-    real_create = window.context_service.create_qc_workflow
-    real_build = window._build_qc_controller
-    save_started = Event()
-    allow_save = Event()
-    gui_thread = get_ident()
-    candidate_workflow_threads = []
-    candidate_controller_threads = []
-    published_threads = []
-    expected_identity_calls = []
-    services.event_bus.subscribe(
-        EventType.MODULES_CHANGED,
-        lambda _event: published_threads.append(get_ident()),
-    )
-
-    def tracked_create(*args, **kwargs):
-        candidate_workflow_threads.append(get_ident())
-        return real_create(*args, **kwargs)
-
-    def tracked_build(workflow):
-        candidate_controller_threads.append(get_ident())
-        return real_build(workflow)
-
-    def delayed_save(
-        module_name,
-        expression,
-        *,
-        notify=True,
-        expected_identities=None,
-        expected_state=None,
-    ):
-        expected_identity_calls.append(expected_identities)
-        save_started.set()
-        assert allow_save.wait(2)
-        return real_save(
-            module_name,
-            expression,
-            notify=notify,
-            expected_identities=expected_identities,
-            expected_state=expected_state,
-        )
-
-    monkeypatch.setattr(
-        services.configuration_service,
-        "save_module_filter",
-        delayed_save,
-    )
-    monkeypatch.setattr(
-        window.context_service,
-        "create_qc_workflow",
-        tracked_create,
-    )
-    monkeypatch.setattr(window, "_build_qc_controller", tracked_build)
-    qtbot.mouseClick(window.qc_workspace.filter_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: getattr(window, "qc_filter_dialog", None) is not None,
-        timeout=3000,
-    )
-    dialog = window.qc_filter_dialog
-    expression = _site_filter("A")
-    dialog.editor.set_expression(expression)
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(save_started.is_set, timeout=3000)
-
-    transaction = window._pending_qc_filter
-    assert window.qc_controller is old_controller
-    assert window.qc_workspace.workflow is old_workflow
-    assert transaction.candidate_controller is not None
-    assert not transaction.candidate_controller.isVisible()
-    assert services.configuration_service.modules()[0].qc_filter is None
-    dialog.reject()
-    qtbot.waitUntil(lambda: not isValid(dialog), timeout=3000)
-    assert window._pending_qc_filter.dialog is None
-
-    allow_save.set()
-    qtbot.waitUntil(lambda: window.qc_controller is not old_controller, timeout=3000)
-    replacement = window.qc_controller
-    qtbot.waitUntil(
-        lambda: not window.context_task_controller.busy,
-        timeout=3000,
-    )
-    qtbot.waitUntil(
-        lambda: not window.config_workspace.module_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert replacement.isVisible()
-    assert window.qc_controller is replacement
-    assert window.qc_workspace.workflow.subject_ids == ("SUB002", "SUB003")
-    assert window.qc_workspace.workflow.current_easyqcid == "SUB002"
-    assert "2 条" in window.qc_workspace.filter_button.toolTip()
-    assert services.configuration_service.modules()[0].qc_filter == (
-        filter_expression_to_json_object(expression)
-    )
-    assert expected_identity_calls == [("SUB002", "SUB003")]
-    assert candidate_workflow_threads
-    assert all(thread != gui_thread for thread in candidate_workflow_threads)
-    assert candidate_controller_threads == [gui_thread]
-    assert published_threads == [get_ident()]
-    assert window.config_workspace.module_filter_summary.text() == "已筛选：2 条"
-    # Multi-instance: the pre-filter window keeps running beside the filtered
-    # replacement window.
-    assert isValid(old_controller) and old_controller.isVisible()
-
-
-def test_qc_filter_dialog_profiles_prepare_off_thread_and_cancel_writes_nothing(
-    qtbot,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    window, services = _window(qtbot, tmp_path)
-    _start_module_qc(window, qtbot)
-    gui_thread = get_ident()
-    prepare_threads = []
-    prepared_columns = []
-    real_init = TableViewService.__init__
-
-    def tracked_init(service, source):
-        prepare_threads.append(get_ident())
-        prepared_columns.append(tuple(source.columns))
-        real_init(service, source)
-
-    monkeypatch.setattr(TableViewService, "__init__", tracked_init)
-    dialog = _open_live_qc_filter(window, qtbot)
-
-    assert prepare_threads
-    assert all(thread != gui_thread for thread in prepare_threads)
-    assert prepared_columns[-1] == tuple(window.current_context.subjects.columns)
-    assert tuple(profile.name for profile in dialog.editor._profiles) == (
-        "easyqcid",
-        "site",
-        "image",
-    )
-
-    dialog.reject()
-    qtbot.waitUntil(lambda: window.qc_filter_dialog is None, timeout=3000)
-
-    assert services.configuration_service.modules()[0].qc_filter is None
-    assert window.qc_workspace.workflow.subject_ids == (
-        "SUB001",
-        "SUB002",
-        "SUB003",
-    )
-
-
-def test_qc_filter_persistence_failure_preserves_then_success_retains_identity(
-    qtbot,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    window, services = _window(qtbot, tmp_path)
-    old_controller = _start_module_qc(window, qtbot)
-    window.qc_workspace.workflow.navigate_to("SUB002")
-    window.qc_workspace._refresh()
-    close_calls = []
-    monkeypatch.setattr(
-        window.qc_workspace.workflow._code_executor,
-        "close_current_processes",
-        lambda: close_calls.append(True),
-    )
-    real_save = services.configuration_service.save_module_filter
-
-    def fail_save(*args, **kwargs):
-        raise OSError("module filter disk unavailable")
-
-    monkeypatch.setattr(
-        services.configuration_service,
-        "save_module_filter",
-        fail_save,
-    )
-    dialog = _open_live_qc_filter(window, qtbot)
-    dialog.editor.set_expression(_site_filter("A"))
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_controller is old_controller
-    assert window.qc_workspace.workflow.current_easyqcid == "SUB002"
-    assert services.configuration_service.modules()[0].qc_filter is None
-    assert "disk unavailable" in window.qc_workspace.error_text
-    assert dialog.isVisible()
-    assert close_calls == []
-
-    monkeypatch.setattr(
-        services.configuration_service,
-        "save_module_filter",
-        real_save,
-    )
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(lambda: window.qc_controller is not old_controller, timeout=3000)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_workspace.workflow.subject_ids == ("SUB002", "SUB003")
-    assert window.qc_workspace.workflow.current_easyqcid == "SUB002"
-    # Multi-instance: the original window survives the replacement.
-    assert close_calls == []
-
-
-def test_qc_filter_expected_identity_mismatch_preserves_live_controller_and_settings(
-    qtbot,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    window, services = _window(qtbot, tmp_path)
-    old_controller = _start_module_qc(window, qtbot)
-    old_workflow = window.qc_workspace.workflow
-    changed_subjects = window.current_context.subjects.copy(deep=True)
-    changed_subjects["site"] = ["A", "A", "A"]
-    close_calls = []
-    monkeypatch.setattr(
-        services.configuration_service,
-        "subjects",
-        lambda: changed_subjects.copy(deep=True),
-    )
-    monkeypatch.setattr(
-        window.qc_workspace.workflow._code_executor,
-        "close_current_processes",
-        lambda: close_calls.append(True),
-    )
-
-    dialog = _open_live_qc_filter(window, qtbot)
-    dialog.editor.set_expression(_site_filter("A"))
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_controller is old_controller
-    assert window.qc_workspace.workflow is old_workflow
-    assert window.qc_workspace.workflow.current_easyqcid == "SUB001"
-    assert services.configuration_service.modules()[0].qc_filter is None
-    assert "matches changed" in window.qc_workspace.error_text
-    assert dialog.isVisible()
-    assert close_calls == []
-
-
-def test_qc_filter_zero_match_and_candidate_failure_write_nothing(
-    qtbot,
-    tmp_path,
-    monkeypatch,
-) -> None:
-    window, services = _window(qtbot, tmp_path)
-    old_controller = _start_module_qc(window, qtbot)
-    save_calls = []
-    viewer_close_calls = []
-    real_create = window.context_service.create_qc_workflow
-    monkeypatch.setattr(
-        window.qc_workspace.workflow._code_executor,
-        "close_current_processes",
-        lambda: viewer_close_calls.append(True),
-    )
-    monkeypatch.setattr(
-        services.configuration_service,
-        "save_module_filter",
-        lambda *args, **kwargs: save_calls.append((args, kwargs)),
-    )
-
-    dialog = _open_live_qc_filter(window, qtbot)
-    dialog.editor.set_expression(_site_filter("Z", operator="=="))
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_controller is old_controller
-    assert "matches no subjects" in window.qc_workspace.error_text
-    assert save_calls == []
-    assert services.configuration_service.modules()[0].qc_filter is None
-
-    def fail_candidate(*args, **kwargs):
-        raise ProjectContextError("candidate workflow unavailable")
-
-    monkeypatch.setattr(
-        window.context_service,
-        "create_qc_workflow",
-        fail_candidate,
-    )
-    dialog.editor.set_expression(_site_filter("A"))
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_controller is old_controller
-    assert "candidate workflow unavailable" in window.qc_workspace.error_text
-    assert save_calls == []
-    assert viewer_close_calls == []
-    assert services.configuration_service.modules()[0].qc_filter is None
-    monkeypatch.setattr(
-        window.context_service,
-        "create_qc_workflow",
-        real_create,
-    )
-
-    def fail_controller(_workflow):
-        raise RuntimeError("candidate controller unavailable")
-
-    monkeypatch.setattr(window, "_build_qc_controller", fail_controller)
-    dialog.editor.set_expression(_site_filter("A"))
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_controller is old_controller
-    assert "candidate controller unavailable" in window.qc_workspace.error_text
-    assert save_calls == []
-    assert viewer_close_calls == []
-    assert services.configuration_service.modules()[0].qc_filter is None
-
-    invalid = FilterExpression(
-        groups=(
-            FilterGroup(
-                group_id="invalid-group",
-                join="all",
-                conditions=(
-                    FilterCondition(
-                        column="rating_only",
-                        operator="==",
-                        value="Good",
-                        condition_id="invalid-condition",
-                    ),
-                ),
-            ),
-        ),
-    )
-    dialog.applyRequested.emit(invalid)
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_controller is old_controller
-    assert "rating_only" in window.qc_workspace.error_text
-    assert save_calls == []
-    assert viewer_close_calls == []
-    assert services.configuration_service.modules()[0].qc_filter is None
-
-
-def test_saved_filter_launch_then_qc_clear_restores_complete_queue(qtbot, tmp_path) -> None:
+def test_saved_filter_launch_uses_the_filtered_queue(qtbot, tmp_path) -> None:
     services = build_app_services(tmp_path / "projects.json")
     _add_project(services, tmp_path, "SAMPLE")
     expression = _site_filter("A")
@@ -2167,31 +1851,8 @@ def test_saved_filter_launch_then_qc_clear_restores_complete_queue(qtbot, tmp_pa
 
     assert window.qc_workspace.workflow.subject_ids == ("SUB002", "SUB003")
     assert window.qc_workspace.workflow.current_easyqcid == "SUB002"
-    assert "2 条" in window.qc_workspace.filter_button.toolTip()
-
-    filtered_controller = window.qc_controller
-    dialog = _open_live_qc_filter(window, qtbot)
-    dialog.editor.set_expression(FilterExpression())
-    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: window.qc_controller is not filtered_controller,
-        timeout=3000,
-    )
-    qtbot.waitUntil(
-        lambda: not window.qc_filter_task_controller.busy,
-        timeout=3000,
-    )
-
-    assert window.qc_workspace.workflow.subject_ids == (
-        "SUB001",
-        "SUB002",
-        "SUB003",
-    )
-    assert window.qc_workspace.workflow.current_easyqcid == "SUB002"
-    assert services.configuration_service.modules()[0].qc_filter == (
-        filter_expression_to_json_object(FilterExpression())
-    )
-    assert window.qc_workspace.filter_button.toolTip() == "全部质控名单 · 3 条"
+    # The list filter is set on the QC module page; the QC window has none.
+    assert not hasattr(window.qc_workspace, "filter_button")
 
 
 def test_unfiltered_module_launch_builds_workflow_off_thread_and_controller_on_gui(

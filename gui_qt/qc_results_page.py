@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWi
 from core.table_view_service import TableViewService
 from gui_qt.i18n import LanguageController, translate_ui_text
 from gui_qt.table_workspace import QtTableWorkspace
+from gui_qt.theme import tool_icon
 from models.derived_formula import DerivedColumnFormula
 from models.table_view_state import TableViewState
 
@@ -28,28 +29,14 @@ class _QtQcResultsTableWorkspace(QtTableWorkspace):
         super()._update_status()
         matched = self.result.matched_total
         total = self.result.source_total
-        start, end = self.visible_range
         visible = len(self.applied_state.columns.visible_columns)
         column_total = len(self.applied_state.columns.order)
         self.count_label.setText(
             self._ui_text(f"{matched:,} / {total:,} 行")
         )
-        self.range_label.setText(
-            self._ui_text(f"第 {start:,}–{end:,} 行")
-        )
+        self.range_label.setText("")
         self.columns_status_label.setText(
             self._ui_text(f"列 {visible}/{column_total}")
-        )
-        self.filter_action.setText(
-            self._ui_text(
-                f"筛选 ({len(self.applied_state.conditions)})"
-            )
-        )
-        self.sort_action.setText(
-            self._ui_text(f"排序 ({len(self.applied_state.sort_rules)})")
-        )
-        self.columns_action.setText(
-            self._ui_text(f"列显示 ({visible}/{column_total})")
         )
         if self.selection_outside_view:
             self.selection_status_label.setText(
@@ -111,6 +98,10 @@ class QtQcResultsPage(QWidget):
             )
         )
         self.current_mode = "wide"
+        # Columns added by "新增列 › Python" live only in this view; a results
+        # refresh replaces the wide table and clears them (the user re-runs).
+        self.wide_version = 0
+        self.python_columns: tuple[str, ...] = ()
         self._mode_states: dict[str, TableViewState | None] = {
             "wide": None,
             "long": None,
@@ -162,8 +153,6 @@ class QtQcResultsPage(QWidget):
         self.table_workspace.find_action.setText("查找")
         self.table_workspace.export_action.setText("导出…")
         self.table_workspace.export_action.setToolTip("导出当前质控结果视图")
-        self.table_workspace.previous_button.setText("上一页")
-        self.table_workspace.next_button.setText("下一页")
         self.table_workspace.inspector_close_button.setText("关闭")
         self.table_workspace.inspector_reset_button.setText("重置")
         self.table_workspace.inspector_cancel_button.setText("取消")
@@ -175,6 +164,7 @@ class QtQcResultsPage(QWidget):
                 label.setText("每页")
 
         self.refresh_action = QAction("刷新结果", self)
+        self.refresh_action.setIcon(tool_icon("refresh"))
         self.refresh_action.setObjectName("refreshQcResultsAction")
         self.refresh_action.setToolTip("刷新质控结果")
         self.refresh_action.setShortcut(QKeySequence("F5"))
@@ -185,6 +175,7 @@ class QtQcResultsPage(QWidget):
             self.refresh_action,
         )
         self.mode_action = QAction("切换为长表", self)
+        self.mode_action.setIcon(tool_icon("swap"))
         self.mode_action.setObjectName("toggleQcResultsModeAction")
         self.mode_action.setShortcut(QKeySequence("Ctrl+Shift+L"))
         self.mode_action.setShortcutContext(Qt.WidgetWithChildrenShortcut)
@@ -308,8 +299,15 @@ class QtQcResultsPage(QWidget):
             self.current_mode = "wide"
             self._mode_states = {"wide": None, "long": None}
 
+        cleared = tuple(
+            column
+            for column in self.python_columns
+            if column not in {profile.name for profile in wide.profiles}
+        )
         self.wide_service = wide
         self.long_service = long
+        self.wide_version += 1
+        self.python_columns = ()
         service = self._service_for_mode(self.current_mode)
         preferred = self._mode_states[self.current_mode]
         if preferred is None:
@@ -333,6 +331,41 @@ class QtQcResultsPage(QWidget):
         self._update_mode_action()
         self.set_refresh_busy(False)
         self.show_error("")
+        if cleared and self.language is not None:
+            sep = ", " if self.language.language == "en" else "、"
+            self.table_workspace.derive_status_label.setText(
+                self.language.tr("python.results_cleared", columns=sep.join(cleared))
+            )
+
+    def wide_frame(self) -> tuple[pd.DataFrame, int]:
+        """Return the whole wide results table and its version (Qt thread)."""
+
+        return self.wide_service.source_frame(), self.wide_version
+
+    def add_python_columns(
+        self,
+        frame: pd.DataFrame,
+        added: tuple[str, ...],
+        version: int,
+    ) -> None:
+        """Show columns computed by Python in the wide view (not persisted)."""
+
+        if version != self.wide_version:
+            message = (
+                self.language.tr("python.results_stale")
+                if self.language is not None
+                else "结果在运行后已刷新，请重新运行后再添加"
+            )
+            raise ValueError(message)
+        previous = self.python_columns
+        self.replace_services(
+            TableViewService(frame),
+            self.long_service,
+            preserve_state=True,
+        )
+        self.python_columns = tuple(dict.fromkeys([*previous, *added]))
+        if self.current_mode != "wide":
+            self.toggle_result_mode()
 
     def toggle_result_mode(self) -> str:
         """Switch synchronously to the other already prepared result service."""

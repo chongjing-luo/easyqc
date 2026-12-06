@@ -1,4 +1,4 @@
-"""Installation-scoped constant, module, and command settings for Qt."""
+"""Installation-scoped constants, modules, custom formula functions and language."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from core.template_service import TemplateService
 from gui_qt.i18n import LanguageController, protect_user_text
 from gui_qt.module_command_editor import confirm_command_group_syntax
 from gui_qt.module_template_editor import QtModuleTemplateEditor
+from gui_qt.custom_function_panel import CustomFunctionPanel
 from gui_qt.theme import (
     CONTENT_MARGIN,
     CONTROL_SPACING,
@@ -78,9 +79,11 @@ class QtCrossProjectSettingsPage(QWidget):
         layout.addWidget(self.tabs)
         self._build_constants_tab()
         self._build_modules_tab()
+        self._build_custom_functions_tab()
         self._build_language_tab()
         self.tabs.addTab(self.constants_tab, "")
         self.tabs.addTab(self.modules_tab, "")
+        self.tabs.addTab(self.custom_functions_tab, "")
         self.tabs.addTab(self.language_tab, "")
 
     def _new_tab_layout(self, tab: QWidget) -> QVBoxLayout:
@@ -243,6 +246,33 @@ class QtCrossProjectSettingsPage(QWidget):
         self.module_list.currentRowChanged.connect(self._module_row_changed)
         self.module_editor.saveRequested.connect(self._save_module_template)
 
+    def _build_custom_functions_tab(self) -> None:
+        self.custom_functions_tab = QWidget(self.tabs)
+        self.custom_functions_tab.setObjectName("customFunctionsTab")
+        layout = self._new_tab_layout(self.custom_functions_tab)
+        self.custom_functions = CustomFunctionPanel(
+            self.templates,
+            self.language,
+            self.custom_functions_tab,
+        )
+        layout.addWidget(self.custom_functions, 1)
+
+    def show_custom_functions(self, name: str | None = None) -> None:
+        """Bring the custom-function library forward, optionally on one function."""
+
+        self.tabs.setCurrentWidget(self.custom_functions_tab)
+        panel = self.custom_functions
+        open_key = panel.expanded_key
+        if (
+            name
+            and open_key is not None
+            and open_key[1] != str(name).upper()
+            and panel.has_unsaved_changes()
+            and not panel.confirm_leave()
+        ):
+            name = None  # keep editing the open card
+        panel.refresh(name)
+
     def _build_language_tab(self) -> None:
         self.language_tab = QWidget(self.tabs)
         self.language_tab.setObjectName("languageSettingsTab")
@@ -269,6 +299,8 @@ class QtCrossProjectSettingsPage(QWidget):
     def refresh(self) -> None:
         self.refresh_constants()
         self.refresh_modules()
+        if hasattr(self, "custom_functions"):
+            self.custom_functions.refresh()
 
     @Slot()
     def refresh_constants(self) -> None:
@@ -563,8 +595,16 @@ class QtCrossProjectSettingsPage(QWidget):
     @Slot()
     def retranslate_ui(self) -> None:
         tr = self.language.tr
-        self.tabs.setTabText(0, tr("cross.constants_tab"))
-        self.tabs.setTabText(1, tr("cross.modules_tab"))
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.constants_tab), tr("cross.constants_tab")
+        )
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.modules_tab), tr("cross.modules_tab")
+        )
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.custom_functions_tab),
+            tr("cross.custom_functions_tab"),
+        )
         self.constant_name.setPlaceholderText(tr("cross.constant_name"))
         self.constant_value.setPlaceholderText(tr("cross.constant_value"))
         self.cancel_constant_button.setText(tr("cross.cancel"))
@@ -590,7 +630,9 @@ class QtCrossProjectSettingsPage(QWidget):
         self.delete_module_button.setText(tr("cross.delete_module"))
         self.module_empty_label.setText(tr("cross.no_modules"))
         self.module_editor.retranslate_ui()
-        self.tabs.setTabText(2, tr("cross.language_tab"))
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.language_tab), tr("cross.language_tab")
+        )
         self.language_intro.setText(tr("cross.language_intro"))
         self.language_group.setTitle(tr("cross.language_group"))
         self.language_zh_radio.setText(tr("cross.language_zh"))

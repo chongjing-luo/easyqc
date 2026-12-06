@@ -7,6 +7,7 @@ from typing import Final
 
 from lark import Lark, Token, Transformer, UnexpectedInput, v_args
 
+from core.custom_functions import custom_function_registry
 from models.derived_formula import MAX_FORMULA_LENGTH
 from models.formula_function import FORMULA_FUNCTION_NAMES
 
@@ -48,6 +49,7 @@ class ParsedFormula:
     referenced_columns: tuple[str, ...]
     node_count: int
     depth: int
+    functions: frozenset[str] = frozenset()
 
 
 _GRAMMAR = r"""
@@ -256,7 +258,9 @@ class FormulaParser:
             raise FormulaSyntaxError("公式没有产生有效表达式")
 
         node_count, depth, columns, functions = self._inspect(root)
-        unknown_functions = sorted(functions - ALLOWED_FUNCTION_NAMES)
+        unknown_functions = sorted(
+            functions - ALLOWED_FUNCTION_NAMES - custom_function_registry.names()
+        )
         if unknown_functions:
             raise FormulaValidationError(f"未知函数: {unknown_functions[0]}")
         if node_count > MAX_AST_NODES:
@@ -267,7 +271,9 @@ class FormulaParser:
             raise FormulaValidationError(
                 f"公式嵌套不能超过 {MAX_AST_DEPTH} 层"
             )
-        return ParsedFormula(root, tuple(columns), node_count, depth)
+        return ParsedFormula(
+            root, tuple(columns), node_count, depth, frozenset(functions)
+        )
 
     @staticmethod
     def _inspect(

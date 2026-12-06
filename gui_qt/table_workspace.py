@@ -10,12 +10,11 @@ from threading import Event
 from typing import Any
 
 import pandas as pd
-from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QSize, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -46,7 +45,13 @@ from core.table_export_service import (
     TableExportError,
     TableExportService,
 )
-from core.table_view_service import QcIdentityError, TableViewError, TableViewService
+from core.table_view_service import (
+    QcIdentityError,
+    TableViewError,
+    TableViewService,
+    filter_condition_columns,
+    sort_rule_columns,
+)
 from gui_qt.columns_dialog import ColumnsDialog
 from gui_qt.columns_panel import ColumnsPanel
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
@@ -56,6 +61,7 @@ from gui_qt.derived_column_dialog import DerivedColumnDialog
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.filter_panel import FilterPanel, operator_label
 from gui_qt.i18n import LanguageController, translate_ui_text
+from gui_qt.python_column_page import PythonTabConfig
 from gui_qt.qc_row_context_menu import QcRowContextMenu
 from gui_qt.table_clipboard import (
     copy_selected_cells, create_copy_menu, install_table_copy_shortcut,
@@ -63,26 +69,43 @@ from gui_qt.table_clipboard import (
 )
 from gui_qt.sort_dialog import SortDialog
 from gui_qt.sort_panel import SortPanel
-from gui_qt.table_model import QtTableModel, QtTableRowReference
+from gui_qt.table_model import QtTableModel, QtTableRowReference, content_column_width
 from gui_qt.task_runner import RevisionedTaskController
-from gui_qt.theme import set_button_role
+from gui_qt.theme import configure_data_grid, set_button_role, tool_icon
 from models.derived_formula import DerivedColumnFormula
 from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowContext
 from models.table_view_state import (
+    FORMULA_FILTER_OPERATOR,
     ColumnViewState,
     FilterCondition,
     FilterExpression,
     FilterGroup,
+    RowWindow,
     SortRule,
     TableViewResult,
     TableViewState,
 )
 
 
-class QtTableWorkspace(QWidget):
-    ALL_PAGE_SIZE = 10**9
+def _condition_columns_available(condition: FilterCondition, available) -> bool:
+    """Whether every column a (possibly formula) condition reads still exists."""
 
-    """Coordinate typed view state, bounded rendering and identity-safe actions."""
+    columns = filter_condition_columns(condition)
+    return columns is not None and all(column in available for column in columns)
+
+
+def _sort_rule_columns_available(rule: SortRule, available) -> bool:
+    """Whether every column a column or formula sort key reads still exists."""
+
+    columns = sort_rule_columns(rule)
+    return columns is not None and all(column in available for column in columns)
+
+
+LEGACY_DEFAULT_COLUMN_WIDTH = 132
+
+
+class QtTableWorkspace(QWidget):
+    """Coordinate typed view state, continuous-scroll rendering and identity-safe actions."""
 
     exportProgress = Signal(int, int, int)
     deriveBusyChanged = Signal(bool)
@@ -227,6 +250,10 @@ class QtTableWorkspace(QWidget):
         self.on_open_qc_record = on_open_qc_record
         self.on_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
+        # Optional "write a journal entry about this row" entry point.
+        self.on_write_journal: Callable[[str], None] | None = None
+        # Optional Python page in "新增列"; the owner decides table and rules.
+        self.python_tab_factory: Callable[[], PythonTabConfig | None] | None = None
         self.active_row_context_menu: QMenu | None = None
         self.initial_state = (
             self.service.default_state(page_size=page_size)
@@ -245,15 +272,10 @@ class QtTableWorkspace(QWidget):
         self._derive_busy = False
         self._inspector_origin_revision: int | None = None
         self.result = self.service.apply_state(self.applied_state)
-        self.row_window = self.service.get_window(
-            self.result,
-            0,
-            columns=self.applied_state.columns.visible_columns,
-        )
-        self.page_offset = 0
         self.selected_source_position: int | None = None
         self.selection_outside_view = False
         self._rendering = False
+        self._auto_column_widths: dict[str, int] = {}
         self._build_ui()
         self._update_data_mutation_actions()
         self._render_result()
@@ -280,10 +302,12 @@ class QtTableWorkspace(QWidget):
 
         self.action_toolbar = QToolBar("表格操作", self)
         self.action_toolbar.setObjectName("tableToolbar")
+        self.action_toolbar.setProperty("toolbarStyle", "quiet")
         self.action_toolbar.setAccessibleName("表格操作")
         self.action_toolbar.setMovable(False)
         self.action_toolbar.setFloatable(False)
-        self.action_toolbar.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.action_toolbar.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.action_toolbar.setIconSize(QSize(16, 16))
         self._toolbar_shortcuts: list[QShortcut] = []
 
         self.filter_action = self._add_toolbar_action(
@@ -291,31 +315,36 @@ class QtTableWorkspace(QWidget):
             "筛选",
             QKeySequence("Ctrl+Shift+F"),
             self.open_filter_inspector,
+            glyph="funnel",
         )
         self.sort_action = self._add_toolbar_action(
             self.action_toolbar,
             "排序",
             QKeySequence("Ctrl+Shift+S"),
             self.open_sort_inspector,
+            glyph="sort",
         )
         self.columns_action = self._add_toolbar_action(
             self.action_toolbar,
             "列显示",
             QKeySequence("Ctrl+Shift+C"),
             self.open_columns_inspector,
+            glyph="columns",
         )
+        self.action_toolbar.addSeparator()
         self.derive_action = (
             self._add_toolbar_action(
                 self.action_toolbar,
                 "新增列",
                 QKeySequence("Ctrl+Shift+D"),
                 self.open_derived_column_dialog,
+                glyph="column-plus",
             )
             if self.derive_column_callback is not None
             else None
         )
         self.rename_column_action = (
-            self._add_toolbar_action(self.action_toolbar, "重命名列", QKeySequence(), self.open_rename_column_dialog)
+            self._add_toolbar_action(self.action_toolbar, "重命名列", QKeySequence(), self.open_rename_column_dialog, glyph="pencil")
             if self.rename_column_callback is not None else None
         )
         self.delete_rows_action = (
@@ -324,6 +353,7 @@ class QtTableWorkspace(QWidget):
                 "删除行",
                 QKeySequence("Ctrl+Shift+Backspace"),
                 self.open_delete_rows_dialog,
+                glyph="trash",
             )
             if self.delete_rows_callback is not None
             else None
@@ -334,11 +364,17 @@ class QtTableWorkspace(QWidget):
                 "删除列",
                 QKeySequence("Ctrl+Alt+Backspace"),
                 self.open_delete_columns_dialog,
+                glyph="trash",
             )
             if self.delete_columns_callback is not None
             else None
         )
-        self.action_toolbar.addSeparator()
+        # Search and export sit at the right end; the spacer collapses first
+        # when the window narrows, before buttons move into the overflow menu.
+        toolbar_spacer = QWidget(self.action_toolbar)
+        toolbar_spacer.setObjectName("tableToolbarSpacer")
+        toolbar_spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.action_toolbar.addWidget(toolbar_spacer)
         self.filter_button = self.action_toolbar.widgetForAction(self.filter_action)
         self.sort_button = self.action_toolbar.widgetForAction(self.sort_action)
         self.columns_button = self.action_toolbar.widgetForAction(self.columns_action)
@@ -377,6 +413,9 @@ class QtTableWorkspace(QWidget):
         self.find_edit.setAccessibleName("查找精确 easyqcid")
         self.find_edit.setPlaceholderText("查找精确 easyqcid")
         self.find_edit.setClearButtonEnabled(True)
+        self.find_edit.addAction(
+            tool_icon("search"), QLineEdit.ActionPosition.LeadingPosition
+        )
         self.action_toolbar.addWidget(self.find_edit)
         self.find_action = self._add_toolbar_action(
             self.action_toolbar,
@@ -389,6 +428,7 @@ class QtTableWorkspace(QWidget):
             "导出…",
             QKeySequence("Ctrl+E"),
             self._choose_export_destination,
+            glyph="export",
         )
         self.cancel_export_action = self._add_toolbar_action(
             self.action_toolbar,
@@ -462,7 +502,7 @@ class QtTableWorkspace(QWidget):
         table_layout.setRowStretch(0, 1)
 
         self.table_model = QtTableModel(
-            self.row_window,
+            RowWindow(pd.DataFrame(), (), 0, 1, 0),
             self,
             language=self.language,
         )
@@ -521,7 +561,8 @@ class QtTableWorkspace(QWidget):
         footer = QFrame(self.table_panel)
         footer.setObjectName("tableFooter")
         footer_layout = QHBoxLayout(footer)
-        footer_layout.setContentsMargins(10, 7, 10, 7)
+        footer_layout.setContentsMargins(4, 2, 4, 2)
+        footer_layout.setSpacing(16)
         self.count_label = QLabel("", footer)
         self.count_label.setObjectName("tableStatus")
         self.count_label.setAccessibleName("表格行数")
@@ -545,8 +586,11 @@ class QtTableWorkspace(QWidget):
             self.mutation_status_label,
             self.selection_status_label,
         ):
-            status_label.setMinimumWidth(0)
-            status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            # Preferred with an explicit 1 px minimum: the labels show at
+            # their natural width and may still shrink in a narrow window
+            # (an "ignored" width beside the stretch collapsed them to 0 px).
+            status_label.setMinimumWidth(1)
+            status_label.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
             status_label.setProperty("role", "secondary")
         footer_layout.addWidget(self.count_label)
         footer_layout.addWidget(self.range_label)
@@ -557,21 +601,6 @@ class QtTableWorkspace(QWidget):
         footer_layout.addWidget(self.mutation_status_label)
         footer_layout.addStretch(1)
         footer_layout.addWidget(self.selection_status_label)
-        footer_layout.addWidget(QLabel("每页", footer))
-        self.page_size_edit = QLineEdit(footer)
-        self.page_size_edit.setObjectName("pageSizeEdit")
-        self.page_size_edit.setPlaceholderText("留空显示全部")
-        self.page_size_edit.setMaximumWidth(96)
-        if self.applied_state.page_size < self.ALL_PAGE_SIZE:
-            self.page_size_edit.setText(str(self.applied_state.page_size))
-        self.page_size_confirm_button = QPushButton("确定", footer)
-        self.page_size_confirm_button.setObjectName("pageSizeConfirmButton")
-        self.previous_button = QPushButton("上一页", footer)
-        self.next_button = QPushButton("下一页", footer)
-        footer_layout.addWidget(self.page_size_edit)
-        footer_layout.addWidget(self.page_size_confirm_button)
-        footer_layout.addWidget(self.previous_button)
-        footer_layout.addWidget(self.next_button)
         table_panel_layout.addWidget(footer)
 
         self.error_label = QLabel("", self.table_panel)
@@ -593,10 +622,6 @@ class QtTableWorkspace(QWidget):
         layout.addWidget(self.workspace_splitter, 1)
 
         self.find_edit.returnPressed.connect(lambda: self.find_identity_exact(self.find_edit.text()))
-        self.previous_button.clicked.connect(self.previous_page)
-        self.next_button.clicked.connect(self.next_page)
-        self.page_size_edit.returnPressed.connect(self._page_size_changed)
-        self.page_size_confirm_button.clicked.connect(self._page_size_changed)
         self.table_view.horizontalHeader().sectionClicked.connect(self._header_clicked)
         self.pinned_view.horizontalHeader().sectionClicked.connect(self._header_clicked)
         self.pinned_view.horizontalHeader().sectionResized.connect(self._pinned_section_resized)
@@ -826,8 +851,12 @@ class QtTableWorkspace(QWidget):
         text: str,
         shortcut: QKeySequence,
         callback: Callable[[], Any],
+        *,
+        glyph: str | None = None,
     ) -> QAction:
         action = QAction(text, toolbar)
+        if glyph:
+            action.setIcon(tool_icon(glyph))
         action.setToolTip(f"{text} ({shortcut.toString(QKeySequence.PortableText)})")
         action.triggered.connect(callback)
         toolbar.addAction(action)
@@ -842,6 +871,7 @@ class QtTableWorkspace(QWidget):
 
     @staticmethod
     def _configure_table(table: QTableView) -> None:
+        configure_data_grid(table)
         table.setAlternatingRowColors(True)
         table.setSelectionBehavior(QAbstractItemView.SelectItems)
         table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -962,7 +992,7 @@ class QtTableWorkspace(QWidget):
     def _pinned_content_width(self) -> int:
         """Return the current metric-derived width of all pinned sections."""
 
-        columns = tuple(str(column) for column in self.table_model.snapshot().columns)
+        columns = self.table_model.column_names()
         pinned = set(self.applied_state.columns.pinned)
         header = self.pinned_view.horizontalHeader()
         sections_width = sum(
@@ -1003,12 +1033,11 @@ class QtTableWorkspace(QWidget):
 
     @property
     def visible_range(self) -> tuple[int, int]:
+        """First and last row of the shown result (every row is scrollable)."""
+
         if not self.result.matched_total:
             return (0, 0)
-        return (
-            self.page_offset + 1,
-            min(self.result.matched_total, self.page_offset + len(self.row_window.dataframe)),
-        )
+        return (1, self.result.matched_total)
 
     def _close_open_dialogs(self) -> None:
         for attribute in (
@@ -1125,7 +1154,7 @@ class QtTableWorkspace(QWidget):
             conditions = tuple(
                 condition
                 for condition in group.conditions
-                if condition.column in available
+                if _condition_columns_available(condition, available)
             )
             if conditions:
                 compatible_groups.append(
@@ -1143,7 +1172,9 @@ class QtTableWorkspace(QWidget):
                 tuple(compatible_groups),
             ),
             sort_rules=tuple(
-                rule for rule in previous.sort_rules if rule.column in available
+                rule
+                for rule in previous.sort_rules
+                if _sort_rule_columns_available(rule, available)
             ),
             density=previous.density,
             page_size=previous.page_size,
@@ -1189,6 +1220,7 @@ class QtTableWorkspace(QWidget):
             self.active_row_context_menu.deleteLater()
             self.active_row_context_menu = None
         self.service = service
+        self._auto_column_widths = {}
         self.export_service = TableExportService(service)
         source_state = preferred_state or previous
         self.initial_state = service.default_state(page_size=source_state.page_size)
@@ -1206,7 +1238,6 @@ class QtTableWorkspace(QWidget):
         self.draft_state = None
         self.result = next_result
         self._rebuild_inspector_panels()
-        self.page_offset = 0
         self.selected_source_position = None
         self.selection_outside_view = False
         self._render_result()
@@ -1217,10 +1248,7 @@ class QtTableWorkspace(QWidget):
                 position = None
             if position is not None:
                 self.selected_source_position = int(self.result.source_positions[position])
-                self.page_offset = (
-                    position // self.applied_state.page_size
-                ) * self.applied_state.page_size
-                self._render_result()
+                self._render_result(scroll_to_selection=True)
             elif previous_source_position is not None:
                 self.selected_source_position = previous_source_position
                 self.selection_outside_view = True
@@ -1364,16 +1392,14 @@ class QtTableWorkspace(QWidget):
                 preview_source = self.derive_preview_source()
                 if not isinstance(preview_source, pd.DataFrame):
                     raise TypeError("新增列预览来源必须是表格")
-                preview_source = preview_source.head(10).copy(deep=True)
             else:
-                preview_state = self.service.default_state(page_size=10)
-                preview_result = self.service.apply_state(preview_state)
-                preview_source = self.service.get_window(
-                    preview_result,
-                    0,
-                    10,
-                    columns=preview_state.columns.order,
-                ).dataframe
+                # The whole table, in source order: previews cover every row.
+                preview_source = self.service.source_frame()
+            python = (
+                self.python_tab_factory()
+                if self.python_tab_factory is not None
+                else None
+            )
         except Exception as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return None
@@ -1386,6 +1412,7 @@ class QtTableWorkspace(QWidget):
             group_handler=self.group_column_callback,
             assignment_handler=self.rater_assignment_callback,
             allow_overwrite=True,
+            python=python,
         )
         dialog.busyChanged.connect(self._set_derive_busy)
         dialog.columnCommitted.connect(self._derived_column_committed)
@@ -1543,7 +1570,7 @@ class QtTableWorkspace(QWidget):
         return self.apply_sort_rules(candidate)
 
     def _header_clicked(self, section: int) -> None:
-        columns = tuple(self.table_model.snapshot().columns)
+        columns = self.table_model.column_names()
         if 0 <= section < len(columns):
             additive = bool(Qt.KeyboardModifier.ShiftModifier & QApplication.keyboardModifiers())
             self.cycle_header_sort(str(columns[section]), additive=additive)
@@ -1685,54 +1712,6 @@ class QtTableWorkspace(QWidget):
         self._export_cancel_event = None
         self._export_revision = None
 
-    def _page_size_changed(self) -> None:
-        page_size = self._resolve_page_size_text(self.page_size_edit.text())
-        if page_size is None:
-            self._set_error("每页行数必须是正整数；留空显示全部行")
-            self._sync_page_size_widget()
-            return
-        if page_size != self.applied_state.page_size:
-            self.set_page_size(page_size)
-
-    def _resolve_page_size_text(self, text: str) -> int | None:
-        """Parse one manual page size; a blank field means a single full page."""
-
-        stripped = text.strip()
-        if not stripped or stripped == "全部":
-            return self.ALL_PAGE_SIZE
-        if stripped.isdigit() and int(stripped) > 0:
-            return int(stripped)
-        return None
-
-    def _sync_page_size_widget(self) -> None:
-        page_size = self.applied_state.page_size
-        text = "" if page_size >= self.ALL_PAGE_SIZE else str(page_size)
-        edit = self.page_size_edit
-        edit.blockSignals(True)
-        edit.setText(text)
-        edit.blockSignals(False)
-
-    def set_page_size(self, page_size: int) -> bool:
-        return self._commit_state(
-            replace(self.applied_state, page_size=int(page_size)),
-            reset_page=True,
-        )
-
-    def previous_page(self) -> bool:
-        if self.page_offset <= 0:
-            return False
-        self.page_offset = max(0, self.page_offset - self.applied_state.page_size)
-        self._render_result()
-        return True
-
-    def next_page(self) -> bool:
-        offset = self.page_offset + self.applied_state.page_size
-        if offset >= self.result.matched_total:
-            return False
-        self.page_offset = offset
-        self._render_result()
-        return True
-
     def find_identity_exact(self, identity: str | None = None) -> bool:
         query = (self.find_edit.text() if identity is None else identity).strip()
         if not query:
@@ -1747,11 +1726,8 @@ class QtTableWorkspace(QWidget):
             self._set_error(f"没有匹配的 easyqcid：{query}")
             return False
         self.selected_source_position = int(self.result.source_positions[result_position])
-        self.page_offset = (
-            result_position // self.applied_state.page_size
-        ) * self.applied_state.page_size
         self._set_error("")
-        self._render_result()
+        self._render_result(scroll_to_selection=True)
         return True
 
     def select_source_position(self, source_position: int) -> bool:
@@ -1767,10 +1743,7 @@ class QtTableWorkspace(QWidget):
             self._update_status()
             return False
         self.selected_source_position = source_position
-        self.page_offset = (
-            result_position // self.applied_state.page_size
-        ) * self.applied_state.page_size
-        self._render_result()
+        self._render_result(scroll_to_selection=True)
         return bool(self.table_view.selectionModel().selectedIndexes())
 
     def _selection_changed(self, *_args: Any) -> None:
@@ -2171,7 +2144,7 @@ class QtTableWorkspace(QWidget):
         ):
             self._set_error("所选记录引用已失效，请重新选择")
             return False
-        local_row = position - self.row_window.offset
+        local_row = position
         if local_row < 0 or local_row >= self.table_model.rowCount():
             self._set_error("所选记录不在当前视图中")
             return False
@@ -2280,6 +2253,8 @@ class QtTableWorkspace(QWidget):
                 if self.on_execute_qc_module is not None else None,
                 on_open_execute=(lambda entry, callback=self.on_open_execute_qc_module: callback(identity, entry))
                 if self.on_open_execute_qc_module is not None else None,
+                on_journal=(lambda callback=self.on_write_journal: callback(identity))
+                if self.on_write_journal is not None else None,
                 parent=view,
                 language=self.language,
             )
@@ -2334,10 +2309,8 @@ class QtTableWorkspace(QWidget):
     def _apply_result(self, next_result: TableViewResult, *, reset_page: bool) -> None:
         self.applied_state = next_result.state
         self.result = next_result
-        if reset_page:
-            self.page_offset = 0
         self._set_error("")
-        self._render_result()
+        self._render_result(keep_scroll=not reset_page)
 
     @Slot(int, object)
     def _accept_background_result(self, revision: int, result: object) -> None:
@@ -2395,7 +2368,7 @@ class QtTableWorkspace(QWidget):
             return columns
         widths = dict(columns.widths)
         pinned = set(columns.pinned)
-        for section, column in enumerate(self.table_model.snapshot().columns):
+        for section, column in enumerate(self.table_model.column_names()):
             column = str(column)
             view = self.pinned_view if column in pinned else self.table_view
             widths[column] = view.columnWidth(section)
@@ -2406,20 +2379,35 @@ class QtTableWorkspace(QWidget):
         )
         return replace(columns, widths=ordered)
 
-    def _render_result(self) -> None:
+    def _render_result(
+        self,
+        *,
+        keep_scroll: bool = False,
+        scroll_to_selection: bool = False,
+    ) -> None:
+        """Show every row of the applied result (continuous scrolling)."""
+
+        scroll_bar = self.table_view.verticalScrollBar()
+        previous_scroll = scroll_bar.value()
         self._rendering = True
         try:
-            self.row_window = self.service.get_window(
+            self.table_model.set_result(
+                self.service,
                 self.result,
-                self.page_offset,
-                self.applied_state.page_size,
-                columns=self.applied_state.columns.visible_columns,
+                self.applied_state.columns.visible_columns,
             )
-            self.page_offset = self.row_window.offset
-            self.table_model.set_window(self.row_window)
             self.table_model.set_sort_rules(self.applied_state.sort_rules)
             self._configure_columns()
-            self._restore_selection()
+            selected_row = self._restore_selection()
+            if scroll_to_selection and selected_row is not None:
+                self.table_view.scrollTo(
+                    self.table_model.index(selected_row, 0),
+                    QAbstractItemView.ScrollHint.PositionAtCenter,
+                )
+            elif keep_scroll:
+                scroll_bar.setValue(min(previous_scroll, scroll_bar.maximum()))
+            else:
+                scroll_bar.setValue(0)
             self._render_chips()
             self._update_status()
         finally:
@@ -2427,10 +2415,23 @@ class QtTableWorkspace(QWidget):
         self._schedule_external_scrollbar_refresh()
 
     def _configure_columns(self) -> None:
-        visible = tuple(self.table_model.snapshot().columns)
+        visible = self.table_model.column_names()
         pinned = set(self.applied_state.columns.pinned)
+        stored = dict(self.applied_state.columns.widths)
         for index, column in enumerate(visible):
-            width = self.applied_state.columns.width_for(str(column), 132)
+            # A width the person set wins; otherwise fit the header and the
+            # first rows so identifiers are not cut off at a fixed 132 px.
+            width = stored.get(str(column))
+            # 132 px was the fixed default that every saved view captured, so
+            # it says nothing about the person's choice: fit those too.
+            if width is None or width == LEGACY_DEFAULT_COLUMN_WIDTH:
+                width = self._auto_column_widths.get(str(column))
+                if width is None:
+                    width = content_column_width(self.table_view, index)
+                    # Measure once there are rows; an empty table only knows
+                    # its headers.
+                    if self.table_model.rowCount():
+                        self._auto_column_widths[str(column)] = width
             self.table_view.setColumnWidth(index, width)
             self.pinned_view.setColumnWidth(index, width)
             self.pinned_view.setColumnHidden(index, str(column) not in pinned)
@@ -2458,24 +2459,28 @@ class QtTableWorkspace(QWidget):
             header.setSortIndicatorShown(False)
 
     def _pinned_section_resized(self, section: int, _old: int, _size: int) -> None:
-        columns = tuple(str(column) for column in self.table_model.snapshot().columns)
+        columns = self.table_model.column_names()
         if (
             0 <= section < len(columns)
             and columns[section] in self.applied_state.columns.pinned
         ):
             self._schedule_pinned_width_update()
 
-    def _restore_selection(self) -> None:
+    def _restore_selection(self) -> int | None:
+        """Reselect the selected source row if the result has it; return its row."""
+
         selection_model = self.table_view.selectionModel()
         selection_model.clearSelection()
         if self.selected_source_position is None:
             self.selection_outside_view = False
-            return
-        try:
-            local_row = self.row_window.source_positions.index(self.selected_source_position)
-        except ValueError:
+            return None
+        local_row = self.service.find_result_position(
+            self.result,
+            self.selected_source_position,
+        )
+        if local_row is None:
             self.selection_outside_view = True
-            return
+            return None
         index = self.table_model.index(local_row, 0)
         selection_model.select(
             index,
@@ -2483,6 +2488,7 @@ class QtTableWorkspace(QWidget):
         )
         selection_model.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
         self.selection_outside_view = False
+        return local_row
 
     def _render_chips(self) -> None:
         for action in self.applied_toolbar.actions():
@@ -2511,6 +2517,8 @@ class QtTableWorkspace(QWidget):
         self.applied_toolbar.setVisible(bool(self.applied_state.conditions))
 
     def _condition_summary(self, condition: FilterCondition) -> str:
+        if condition.operator == FORMULA_FILTER_OPERATOR:
+            return str(condition.value)
         if condition.value is None:
             value = ""
         elif isinstance(condition.value, (tuple, list)):
@@ -2551,32 +2559,43 @@ class QtTableWorkspace(QWidget):
             self._ui_text(f"{matched:,} / {total:,} 行")
         )
         self.empty_state_label.setVisible(matched == 0)
-        start, end = self.visible_range
-        self.range_label.setText(
-            self._ui_text(f"第 {start:,}–{end:,} 行")
-        )
+        self.range_label.setText("")
         visible = len(self.applied_state.columns.visible_columns)
         column_total = len(self.applied_state.columns.order)
         self.columns_status_label.setText(
             self._ui_text(f"列 {visible}/{column_total}")
         )
+        # A count only appears once something is active, so an untouched
+        # table reads "筛选 排序 列显示" instead of a row of zeros.
+        filters = len(self.applied_state.conditions)
+        sorts = len(self.applied_state.sort_rules)
+        hidden = visible < column_total
         self.filter_action.setText(
-            self._ui_text(
-                f"筛选 ({len(self.applied_state.conditions)})"
-            )
+            self._ui_text(f"筛选 ({filters})" if filters else "筛选")
         )
         self.sort_action.setText(
-            self._ui_text(f"排序 ({len(self.applied_state.sort_rules)})")
+            self._ui_text(f"排序 ({sorts})" if sorts else "排序")
         )
         self.columns_action.setText(
-            self._ui_text(f"列显示 ({visible}/{column_total})")
+            self._ui_text(
+                f"列显示 ({visible}/{column_total})" if hidden else "列显示"
+            )
         )
+        for button, active in (
+            (self.filter_button, bool(filters)),
+            (self.sort_button, bool(sorts)),
+            (self.columns_button, hidden),
+        ):
+            if button is not None and bool(button.property("active")) != active:
+                button.setProperty("active", "true" if active else None)
+                button.style().unpolish(button)
+                button.style().polish(button)
         if self.rename_column_action is not None:
             self.rename_column_action.setText(self._ui_text("重命名列"))
             self.rename_column_action.setToolTip(self._ui_text("重命名列"))
         self.sort_status_label.setText(
             " · ".join(
-                f"{priority} {rule.column} {'↑' if rule.ascending else '↓'}"
+                f"{priority} {rule.label} {'↑' if rule.ascending else '↓'}"
                 for priority, rule in enumerate(self.applied_state.sort_rules, start=1)
             )
         )
@@ -2594,11 +2613,6 @@ class QtTableWorkspace(QWidget):
             self.selection_status_label.setText(
                 self._ui_text("未选择记录")
             )
-        self._sync_page_size_widget()
-        self.previous_button.setEnabled(self.page_offset > 0)
-        self.next_button.setEnabled(
-            self.page_offset + self.applied_state.page_size < self.result.matched_total
-        )
         self.open_qc_action.setEnabled(False)
 
     def _set_error(self, message: str) -> None:

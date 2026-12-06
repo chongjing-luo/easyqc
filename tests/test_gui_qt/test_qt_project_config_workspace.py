@@ -656,7 +656,7 @@ def test_module_filter_dialog_cancel_apply_and_clear_are_focused_transactions(
     real_save = config.save_module_filter
     real_publish = config.publish_modules_changed
 
-    def save_filter(module_name, expression, *, notify=True, expected_state=None):
+    def save_filter(module_name, expression, *, notify=True, expected_state=None, journal_description=""):
         save_calls.append((module_name, expression, notify, get_ident()))
         if len(save_calls) == 1:
             save_started.set()
@@ -666,6 +666,7 @@ def test_module_filter_dialog_cancel_apply_and_clear_are_focused_transactions(
             expression,
             notify=notify,
             expected_state=expected_state,
+            journal_description=journal_description,
         )
 
     def publish_modules_changed():
@@ -732,7 +733,7 @@ def test_rejected_filter_dialog_during_save_does_not_break_completion(
     real_save = config.save_module_filter
     real_publish = config.publish_modules_changed
 
-    def delayed_save(module_name, expression, *, notify=True, expected_state=None):
+    def delayed_save(module_name, expression, *, notify=True, expected_state=None, journal_description=""):
         save_started.set()
         save_release.wait(2)
         return real_save(
@@ -740,6 +741,7 @@ def test_rejected_filter_dialog_during_save_does_not_break_completion(
             expression,
             notify=notify,
             expected_state=expected_state,
+            journal_description=journal_description,
         )
 
     def publish_modules_changed():
@@ -809,6 +811,7 @@ def test_module_filter_invalid_apply_stays_open_and_dirty_or_new_form_blocks_wri
         *,
         notify=True,
         expected_state=None,
+        journal_description="",
     ):
         save_calls.append((module_name, expression, notify))
         raise ValueError("筛选条件无效")
@@ -961,7 +964,7 @@ def test_stale_module_filter_preview_cannot_replace_new_selection_summary(
     save_release = Event()
     real_save = config.save_module_filter
 
-    def delayed_save(module_name, expression, *, notify=True, expected_state=None):
+    def delayed_save(module_name, expression, *, notify=True, expected_state=None, journal_description=""):
         save_started.set()
         save_release.wait(2)
         return real_save(
@@ -969,6 +972,7 @@ def test_stale_module_filter_preview_cannot_replace_new_selection_summary(
             expression,
             notify=notify,
             expected_state=expected_state,
+            journal_description=journal_description,
         )
 
     monkeypatch.setattr(config, "save_module_filter", delayed_save)
@@ -1600,10 +1604,11 @@ def test_qt_configuration_uses_responsive_toolbars_splitter_and_long_tooltips(
 
     workspace.module_label.setText("隐藏模块页不应响应保存快捷键")
     workspace.tabs.setCurrentWidget(workspace.subjects_tab)
-    workspace.subjects_tab.preview_table.setFocus()
-    qtbot.waitUntil(workspace.subjects_tab.preview_table.hasFocus)
+    # The import page keeps settings only; its rows open in a separate window.
+    workspace.subjects_tab.source_path_edit.setFocus()
+    qtbot.waitUntil(workspace.subjects_tab.source_path_edit.hasFocus)
     qtbot.keyClick(
-        workspace.subjects_tab.preview_table,
+        workspace.subjects_tab.source_path_edit,
         Qt.Key.Key_S,
         Qt.KeyboardModifier.ControlModifier,
     )
@@ -2113,3 +2118,47 @@ def test_module_list_has_no_drag_and_moves_via_footer_buttons(qtbot, tmp_path) -
         "AnatQC",
         "FuncQC",
     ]
+
+
+def test_module_filter_with_custom_function_asks_before_saving(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from core.custom_functions import compile_custom_function, custom_function_registry
+
+    custom_function_registry.install(
+        [compile_custom_function("def SITE_OK(site):\n    return site == 'A'")]
+    )
+    try:
+        workspace, config = _workspace(qtbot, tmp_path)
+        expression = _expression("", "formula", "SITE_OK([site])")
+        questions = []
+        answers = [QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]
+
+        def question(_parent, title, text, *args, **kwargs):
+            questions.append((title, text))
+            return answers.pop(0)
+
+        monkeypatch.setattr(QMessageBox, "question", question)
+        qtbot.mouseClick(workspace.set_module_filter_button, Qt.LeftButton)
+        dialog = workspace._module_filter_dialog
+        assert dialog is not None
+        dialog.editor.set_expression(expression)
+        qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+        assert questions[0][0] == "使用了自定义函数"
+        assert "SITE_OK" in questions[0][1]
+        assert dialog.isVisible() and dialog.apply_button.isEnabled()
+        assert not workspace.module_filter_task_controller.busy
+
+        qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+        qtbot.waitUntil(
+            lambda: not workspace.module_filter_task_controller.busy,
+            timeout=2000,
+        )
+        assert len(questions) == 2
+        assert workspace.module_filter_summary.text() == "已筛选：1 条"
+        module = next(m for m in config.modules() if m.name == "example")
+        assert module.to_legacy_dict()["qc_filter"]["schema_version"] == 2
+    finally:
+        custom_function_registry.clear()

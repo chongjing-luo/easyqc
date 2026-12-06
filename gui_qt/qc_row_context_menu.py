@@ -27,6 +27,7 @@ class QcRowContextMenu(QMenu):
         on_copy: Callable[[], None] | None = None,
         on_execute: Callable[[QcModuleMenuEntry], None] | None = None,
         on_open_execute: Callable[[QcModuleMenuEntry], None] | None = None,
+        on_journal: Callable[[], None] | None = None,
         parent: QWidget | None = None,
         language: LanguageController | None = None,
     ) -> None:
@@ -36,7 +37,7 @@ class QcRowContextMenu(QMenu):
         if not callable(on_module) or not callable(on_record):
             raise TypeError("QcRowContextMenu callbacks must be callable")
         if any(callback is not None and not callable(callback)
-               for callback in (on_copy, on_execute, on_open_execute)):
+               for callback in (on_copy, on_execute, on_open_execute, on_journal)):
             raise TypeError("QcRowContextMenu optional callbacks must be callable or None")
         self.context = context
         self.setObjectName("qcRowContextMenu")
@@ -109,6 +110,12 @@ class QcRowContextMenu(QMenu):
                 lambda _checked=False, selected=entry: on_record(selected)
             )
             self.record_actions[entry.key] = action
+        self.journal_action: QAction | None = None
+        if on_journal is not None:
+            self.addSeparator()
+            self.journal_action = self.addAction("写工作日志…")
+            self.journal_action.setObjectName("qcRowJournalAction")
+            self.journal_action.triggered.connect(lambda _checked=False: on_journal())
         if language is not None:
             language.register_root(self)
 

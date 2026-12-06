@@ -122,3 +122,38 @@ def test_sort_fields_have_visible_labels_and_invalid_set_is_atomic(qtbot):
     with pytest.raises(ValueError, match="Unknown sort column"):
         dialog.editor.set_rules((SortRule("missing", False),))
     assert dialog.editor.rules() == applied
+
+
+def test_sort_rows_can_sort_by_formula(qtbot):
+    from gui_qt.sort_panel import MAX_FORMULA_SORT_RULES, SORT_FORMULA_KEY
+
+    formula = SortRule("", False, "ABS([age] - 30)")
+    dialog = SortDialog(COLUMNS, (formula, SortRule("site", True)))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    first, second = dialog.editor.rule_rows
+    assert first.is_formula
+    assert not first.formula_edit.isHidden()
+    assert first.formula_edit.text() == "ABS([age] - 30)"
+    assert second.formula_edit.isHidden()
+    combo = second.column_combo
+    assert combo.itemText(combo.count() - 1) == "用公式排序…"
+
+    combo.setCurrentIndex(combo.findData(SORT_FORMULA_KEY))
+    assert second.is_formula and not second.formula_edit.isHidden()
+    second.formula_edit.setText("  LEN([site]) ")
+    assert dialog.editor.rules() == (formula, SortRule("", True, "LEN([site])"))
+
+    # Two formula keys are not "duplicate columns"; the dialog emits them.
+    emitted = []
+    dialog.applyRequested.connect(emitted.append)
+    qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    assert emitted == [dialog.editor.rules()]
+
+    # Once every column has a key, "add" adds formula keys up to the limit.
+    dialog.editor.set_rules(tuple(SortRule(column) for column in COLUMNS))
+    row = dialog.editor.add_rule()
+    assert row.is_formula and row.formula_edit.text() == ""
+    for _ in range(MAX_FORMULA_SORT_RULES - 1):
+        dialog.editor.add_rule()
+    assert not dialog.editor.add_button.isEnabled()

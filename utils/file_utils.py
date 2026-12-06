@@ -8,11 +8,52 @@
 import json
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
 from utils.logger import log_error, log_info
+
+
+def _read_process_umask() -> int:
+    # Read once at import (the main thread, before any worker starts): os.umask
+    # can only be read by setting it, which is not safe while threads create files.
+    current = os.umask(0)
+    os.umask(current)
+    return current
+
+
+_PROCESS_UMASK = _read_process_umask()
+
+
+def replacement_file_mode(target: str | os.PathLike[str]) -> int:
+    """Permission bits a file written over ``target`` should keep.
+
+    An existing file keeps its own bits; a new file gets the ordinary default
+    for this process (``0o666`` minus the umask), exactly as ``open()`` would.
+    """
+
+    try:
+        return stat.S_IMODE(os.stat(target).st_mode)
+    except OSError:
+        return 0o666 & ~_PROCESS_UMASK
+
+
+def match_replacement_mode(temporary: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+    """Give a private temporary file the permissions ``target`` should have.
+
+    ``tempfile`` creates files readable only by their owner; renaming one over
+    a shared project file would otherwise lock other accounts out of it.
+    """
+
+    if os.name != "posix":
+        return
+    try:
+        os.chmod(temporary, replacement_file_mode(target))
+    except OSError:
+        # Some network file systems refuse chmod; the write itself still counts.
+        pass
 
 class FileUtils:
     """文件操作工具类"""
@@ -74,6 +115,7 @@ class FileUtils:
                 f.write(content)
                 f.flush()
                 os.fsync(f.fileno())
+            match_replacement_mode(temp_path, path)
             os.replace(temp_path, path)
         finally:
             try:

@@ -155,7 +155,9 @@ def _open_lock_file(lock_path: Path) -> int:
     flags |= getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_BINARY", 0)
     try:
-        descriptor = os.open(lock_path, flags, 0o600)
+        # 0o666 minus the umask, like any new file: raters sharing a project
+        # folder under different accounts must all be able to take the lock.
+        descriptor = os.open(lock_path, flags, 0o666)
     except OSError as exc:
         raise RatingWriteLockError(
             f"cannot open rating writer lock {lock_path}: {exc}"

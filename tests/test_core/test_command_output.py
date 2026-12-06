@@ -528,3 +528,44 @@ def test_session_log_append_failure_degrades_once_while_capture_continues(
         for event in batch.events
     )
     journal.close()
+
+
+def test_exit_after_requested_stop_is_flagged_and_logged(tmp_path) -> None:
+    journal = CommandOutputJournal(log_root=tmp_path)
+    try:
+        capture = journal.begin_execution(
+            ViewerExecutionContext(
+                module_name="AnatQC",
+                rater="rater1",
+                easyqcid="SUB001",
+                command_index=0,
+            ),
+            "viewer scan.nii.gz",
+        )
+        for handle in (capture.stdout_handle, capture.stderr_handle):
+            handle.close()
+        journal.mark_started(capture.execution_id, 4321)
+        journal.mark_stop_requested(capture.execution_id)
+        events = journal.finalize(capture.execution_id, -15)
+        exit_event = events[-1]
+        assert exit_event.kind == "exit"
+        assert exit_event.returncode == -15
+        assert exit_event.stop_requested is True
+        assert exit_event.text == "code=-15 stopped-by-easyqc"
+
+        second = journal.begin_execution(
+            ViewerExecutionContext(
+                module_name="AnatQC",
+                rater="rater1",
+                easyqcid="SUB002",
+                command_index=0,
+            ),
+            "viewer scan.nii.gz",
+        )
+        for handle in (second.stdout_handle, second.stderr_handle):
+            handle.close()
+        normal_exit = journal.finalize(second.execution_id, 3)[-1]
+        assert normal_exit.stop_requested is False
+        assert normal_exit.text == "code=3"
+    finally:
+        journal.close()

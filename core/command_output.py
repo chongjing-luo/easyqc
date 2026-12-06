@@ -50,6 +50,8 @@ class CommandOutputEvent:
     text: str
     context: ViewerExecutionContext
     returncode: int | None = None
+    stop_requested: bool = False
+    """True on an EXIT record when EasyQC itself stopped the process."""
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,7 @@ class _ExecutionState:
     pid: int | None = None
     finalized: bool = False
     returncode: int | None = None
+    stop_requested: bool = False
 
 
 class CommandOutputJournal:
@@ -273,6 +276,19 @@ class CommandOutputJournal:
             remaining -= consumed
         return tuple(event for event in self._events if event.sequence > before)
 
+    def mark_stop_requested(self, execution_id: str) -> None:
+        """Record that EasyQC is about to terminate one running execution.
+
+        The following EXIT record then carries ``stop_requested=True`` so a
+        presentation layer does not report the termination (for example when
+        the rater moves to the next item) as a command failure.
+        """
+
+        self._require_open()
+        state = self._state(execution_id)
+        if not state.finalized:
+            state.stop_requested = True
+
     def finalize(
         self,
         execution_id: str,
@@ -310,11 +326,13 @@ class CommandOutputJournal:
             )
         state.finalized = True
         state.returncode = returncode
+        stop_requested = state.stop_requested
         self._emit(
             execution_id,
             "exit",
-            f"code={returncode}",
+            f"code={returncode}" + (" stopped-by-easyqc" if stop_requested else ""),
             returncode=returncode,
+            stop_requested=bool(stop_requested),
         )
         return tuple(event for event in self._events if event.sequence > before)
 
@@ -448,6 +466,7 @@ class CommandOutputJournal:
         text: str,
         *,
         returncode: int | None = None,
+        stop_requested: bool = False,
     ) -> CommandOutputEvent:
         state = self._state(execution_id)
         self._sequence += 1
@@ -459,6 +478,7 @@ class CommandOutputJournal:
             text=self._sanitize(text),
             context=state.context,
             returncode=returncode,
+            stop_requested=stop_requested,
         )
         self._events.append(event)
         self._append_to_session_log(event)

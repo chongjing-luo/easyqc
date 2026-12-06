@@ -11,7 +11,11 @@ from core.table_transform import (
     TableTransformError,
     legacy_select_filter_to_operations,
 )
-from core.table_view_service import TableViewError, TableViewService
+from core.table_view_service import (
+    TableViewError,
+    TableViewService,
+    filter_condition_columns,
+)
 from models.table_view_state import (
     FilterCondition,
     FilterExpression,
@@ -127,11 +131,12 @@ def _module_filter_columns(
         for condition in group.conditions:
             if not isinstance(condition, FilterCondition):
                 return tuple(subjects.columns)
-            if (
-                isinstance(condition.column, str)
-                and condition.column not in requested
-            ):
-                requested.append(condition.column)
+            columns = filter_condition_columns(condition)
+            if columns is None:
+                return tuple(subjects.columns)
+            for column in columns:
+                if isinstance(column, str) and column not in requested:
+                    requested.append(column)
     return tuple(column for column in requested if column in subjects.columns)
 
 

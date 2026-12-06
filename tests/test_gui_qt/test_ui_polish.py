@@ -117,57 +117,29 @@ def test_navigation_rail_tooltips_follow_language(qtbot, tmp_path) -> None:
     assert window.product_tagline_label.text() == "QC WORKSPACE"
 
 
-def test_qc_header_shows_item_position_progress_and_draft_state(
+def test_qc_window_title_carries_item_module_rater_and_unsaved_marker(
     qtbot,
     tmp_path,
 ) -> None:
     controller = _controller_class()(_workflow(tmp_path))
     qtbot.addWidget(controller)
-    controller.resize(900, 760)
     controller.show()
     workspace = controller.workspace
 
-    assert workspace.current_item_label.full_text() == "SUB001"
-    assert workspace.session_meta_label.full_text() == (
-        "Anatomical quality · rater1 · 第 1 / 2 项"
-    )
-    assert workspace.progress_label.full_text() == "已评 0 / 2"
-    assert workspace.progress_bar.value() == 0
-    assert workspace.session_state_label.text() == "未评"
+    assert controller.windowTitle() == "EasyQC · AnatQC · rater1 · SUB001[*]"
+    assert not controller.isWindowModified()
+    assert not hasattr(workspace, "session_header")
 
     workspace.score_buttons["1"]["Good"].click()
-    assert workspace.session_state_label.text() == "未保存"
-    assert workspace.session_state_label.property("tone") == "warning"
-    assert workspace.progress_label.full_text() == "已评 1 / 2"
+    assert controller.isWindowModified()
 
     workspace.save_button.click()
     assert list(_rating_dir(tmp_path).glob("*.json"))
-    assert workspace.session_state_label.text() == "已评"
-    assert workspace.session_state_label.property("tone") == "success"
+    assert not controller.isWindowModified()
 
     workspace.next_button.click()
-    assert workspace.current_item_label.full_text() == "SUB002"
-    assert workspace.session_meta_label.full_text().endswith("第 2 / 2 项")
-    assert workspace.progress_label.full_text() == "已评 1 / 2"
-    assert workspace.session_state_label.text() == "未评"
-
-
-def test_qc_header_keeps_identity_when_window_is_narrow(qtbot, tmp_path) -> None:
-    subjects = __import__("pandas").DataFrame(
-        {"easyqcid": ["CCNPPEK0001_01_anat_long_identity"], "image": ["a.nii"]}
-    )
-    controller = _controller_class()(_workflow(tmp_path, subjects=subjects))
-    qtbot.addWidget(controller)
-    controller.resize(560, 720)
-    controller.show()
-    qtbot.wait(0)
-    workspace = controller.workspace
-
-    assert workspace.current_item_label.toolTip() == "CCNPPEK0001_01_anat_long_identity"
-    assert workspace.current_item_label.width() >= (
-        workspace.session_meta_label.width()
-    )
-    assert controller.minimumSizeHint().width() <= 640
+    assert controller.windowTitle() == "EasyQC · AnatQC · rater1 · SUB002[*]"
+    assert not controller.isWindowModified()
 
 
 def test_positional_digit_keys_rate_single_score_module_but_not_notes(
@@ -235,7 +207,7 @@ def test_digit_keys_are_disabled_for_multi_score_and_read_only_modules(
     qtbot.addWidget(read_only)
     read_only.show()
     workspace = read_only.workspace
-    assert workspace.session_state_label.text() == "只读"
+    assert read_only.windowTitle() == "EasyQC · AnatQC · — · SUB001[*]"
     workspace.queue_table.setFocus()
     qtbot.waitUntil(workspace.queue_table.hasFocus)
     qtbot.keyClick(workspace.queue_table, Qt.Key.Key_1)
@@ -255,9 +227,7 @@ def test_qc_action_tooltips_show_shortcuts_in_both_languages(qtbot, tmp_path) ->
         assert workspace.previous_button.toolTip() == "上一个 · Alt+←"
     language.set_language("en")
     assert workspace.next_button.toolTip().startswith("Next · ")
-    assert workspace.progress_label.full_text() == "Rated 0 / 2"
-    assert workspace.session_state_label.text() == "Not rated"
-    assert "Press 1–3 to rate" in workspace.session_header.toolTip()
+    assert "Press 1–3 to rate" in workspace.score_key_hint_label.toolTip()
     assert workspace.score_key_hint_label.full_text() == "Keys 1–3"
 
 
@@ -293,7 +263,7 @@ def test_theme_can_be_applied_before_any_window_exists(qapp, tmp_path):
     try:
         apply_easyqc_theme(qapp)
         assert "QListWidget#primaryNavigation::item:selected" in qapp.styleSheet()
-        assert "QWidget#qcSessionHeader" in qapp.styleSheet()
+        assert "QGroupBox#scoreGroup QPushButton:checked" in qapp.styleSheet()
     finally:
         qapp.setStyleSheet(original_stylesheet)
 
