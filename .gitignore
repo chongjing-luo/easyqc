@@ -64,3 +64,6 @@ dist/
 /modules/
 /project_backups/
 projects/*/RatingFiles/*.lock
+# 真实质控项目数据（名单、评分文件、模块）只留在本机，不进公开仓库；
+# 历史中的项目数据已于 2026-12-08 清除，示例项目另行发布。
+/projects/
