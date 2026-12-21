@@ -13,6 +13,7 @@ import pytest
 import build as build_script
 from packaging_tools import conda_component_evidence as conda_evidence_module
 from packaging_tools import component_evidence as component_evidence_module
+from packaging_tools import component_evidence_io as component_evidence_io_module
 from packaging_tools import component_inventory as component_inventory_module
 from packaging_tools.artifact_manifest import create_artifact_manifest
 from packaging_tools.contracts import (
@@ -24,6 +25,20 @@ from packaging_tools.contracts import (
     ValidatedReleaseInputs,
     canonical_json_bytes,
     sha256_file,
+)
+
+
+# build_candidate revalidates the native runner before anything else and refuses
+# a linux-x86_64 bundle on macOS and Windows; the Linux candidate also needs the
+# cursor deb.  Conda evidence capture opens files through directory descriptors
+# with O_NOFOLLOW, which Windows does not provide (the capture refuses to run).
+linux_only = pytest.mark.skipif(
+    build_script.SYSTEM != "Linux",
+    reason="a linux-x86_64 release candidate is built only on a Linux runner",
+)
+requires_openat = pytest.mark.skipif(
+    not component_evidence_io_module._SUPPORTS_OPENAT,
+    reason="component evidence capture needs descriptor-relative no-follow I/O",
 )
 
 
@@ -360,6 +375,7 @@ def _install_mock_build(
     return events
 
 
+@linux_only
 def test_build_candidate_finalizes_retains_and_publishes_receipt_last(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -421,6 +437,7 @@ def test_build_candidate_finalizes_retains_and_publishes_receipt_last(
     }
 
 
+@linux_only
 @pytest.mark.parametrize("failure", ["pyinstaller", "missing-toc", "notice-hash"])
 def test_build_candidate_failure_never_emits_a_pass_receipt(
     tmp_path: Path,
@@ -449,6 +466,7 @@ def test_build_candidate_failure_never_emits_a_pass_receipt(
     assert not (packet_root / "build/build-receipt.json").exists()
 
 
+@linux_only
 def test_build_candidate_refuses_an_existing_packet_before_pyinstaller(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -523,16 +541,19 @@ def test_run_pyinstaller_uses_explicit_paths_without_a_resolver(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(build_script.subprocess, "run", fake_run)
+    # run_pyinstaller takes the interpreter as a Path and passes str() of it: on
+    # Windows that is "\exact\python", the same path written with its separator.
+    python_executable = Path("/exact/python")
     build_script.run_pyinstaller(
         None,
-        python_executable=Path("/exact/python"),
+        python_executable=python_executable,
         source_root=source,
         work_path=tmp_path / "work",
         dist_path=tmp_path / "dist",
     )
 
     command, kwargs = observed[0]
-    assert command[:3] == ["/exact/python", "-m", "PyInstaller"]
+    assert command[:3] == [str(python_executable), "-m", "PyInstaller"]
     assert command.count(str(source / "easyqc.spec")) == 1
     assert command[command.index("--workpath") + 1] == str(tmp_path / "work")
     assert command[command.index("--distpath") + 1] == str(tmp_path / "dist")
@@ -843,7 +864,9 @@ def test_python_symlink_aliases_inherit_only_exact_manifest_target_component(
                 ),
                 "source_identity": {
                     "entry_type": "symlink",
-                    "size": len("../libdemo.so".encode()),
+                    # The manifest records lstat().st_size of the link: the target
+                    # text length on POSIX, 0 on Windows.
+                    "size": alias.lstat().st_size,
                     "target_text_sha256": build_script._raw_source_text_sha256(
                         "../libdemo.so"
                     ),
@@ -1292,6 +1315,7 @@ def _existing_collected_row(final_path: str) -> dict[str, object]:
     }
 
 
+@requires_openat
 @pytest.mark.parametrize(
     "final_path_type",
     ["hardlink", "pyc_file", "unix_python_entry_point"],
@@ -1354,6 +1378,7 @@ def test_conda_component_evidence_accepts_exact_owned_leaf_softlink(
         assert retained.is_file() and not retained.is_symlink()
 
 
+@requires_openat
 def test_conda_component_evidence_accepts_two_hop_and_license_softlinks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
