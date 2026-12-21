@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -163,7 +164,11 @@ def test_linux_builder_strips_inherited_setgid_from_staged_directories(
 
 
 def test_inno_renderer_is_per_user_and_escapes_paths(tmp_path: Path) -> None:
-    app = tmp_path / 'EasyQC "application"'
+    # A double quote is a legal file name character only on POSIX; Windows
+    # refuses to create such a directory (WinError 123), so there is nothing
+    # to escape and the renderer is checked with a plain name.
+    quoted = os.name != "nt"
+    app = tmp_path / ('EasyQC "application"' if quoted else "EasyQC application")
     app.mkdir()
     (app / "EasyQC.exe").write_bytes(b"MZ-fake")
     request = BuildRequest(
@@ -181,7 +186,8 @@ def test_inno_renderer_is_per_user_and_escapes_paths(tmp_path: Path) -> None:
     assert "ArchitecturesAllowed=x64compatible" in rendered
     assert 'OutputBaseFilename=EasyQC-1.2.3-windows-x86_64-setup' in rendered
     assert 'Source: "' in rendered
-    assert '""application""' in rendered
+    if quoted:
+        assert '""application""' in rendered
     assert r'Filename: "{app}\EasyQC.exe"' in rendered
     assert "UninstallDisplayIcon" in rendered
 

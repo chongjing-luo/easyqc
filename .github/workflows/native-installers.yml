@@ -178,25 +178,53 @@ jobs:
           APP_PATH_TEMPLATE: ${{ matrix.app_path }}
         run: |
           app_path="${APP_PATH_TEMPLATE/VERSION/${{ steps.release.outputs.version }}}"
+          # 输出留底；失败时把最后几行写进注解（工作流日志要登录且有管理权限才能读）。
+          set +e
           python scripts/build_native_installer.py \
             --version "${{ steps.release.outputs.version }}" \
             --target "${{ matrix.target }}" \
             --app-path "$app_path" \
             --output-dir "dist/native/${{ matrix.target }}" \
-            --source-revision "$GITHUB_SHA"
+            --source-revision "$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/installer.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Installer build failed::/' \
+              "$RUNNER_TEMP/installer.log" | grep -v '^::error title=Installer build failed::$' | tail -n 15 || true
+            exit "$status"
+          fi
 
       - name: Validate package integrity metadata
         shell: bash
         run: |
-          python -c 'import hashlib,json,pathlib; root=pathlib.Path("dist/native/${{ matrix.target }}"); m=json.loads((root/"artifact-manifest.json").read_text("utf-8")); p=root/m["artifact"]; digest=hashlib.sha256(p.read_bytes()).hexdigest(); assert p.is_file(); assert digest==m["sha256"]; assert (root/"SHA256SUMS").read_text("utf-8")==f"{digest}  {p.name}\n"; assert m["signed"] is False'
+          set +e
+          python -c 'import hashlib,json,pathlib; root=pathlib.Path("dist/native/${{ matrix.target }}"); m=json.loads((root/"artifact-manifest.json").read_text("utf-8")); p=root/m["artifact"]; digest=hashlib.sha256(p.read_bytes()).hexdigest(); assert p.is_file(); assert digest==m["sha256"]; assert (root/"SHA256SUMS").read_text("utf-8")==f"{digest}  {p.name}\n"; assert m["signed"] is False' 2>&1 | tee "$RUNNER_TEMP/integrity.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Integrity check failed::/' \
+              "$RUNNER_TEMP/integrity.log" | grep -v '^::error title=Integrity check failed::$' | tail -n 15 || true
+            exit "$status"
+          fi
 
       - name: Install, launch and uninstall Debian package
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          sudo dpkg --install "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-linux-x86_64.deb"
-          /usr/bin/easyqc --help
-          sudo dpkg --remove easyqc
+          # 安装、启动、卸载依次进行，任何一步失败就把输出写进注解，再以那一行的退出码退出。
+          set +e
+          {
+            sudo dpkg --install "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-linux-x86_64.deb" \
+              && /usr/bin/easyqc --help \
+              && sudo dpkg --remove easyqc
+          } 2>&1 | tee "$RUNNER_TEMP/install-launch.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Package install or launch failed::/' \
+              "$RUNNER_TEMP/install-launch.log" | grep -v '^::error title=Package install or launch failed::$' | tail -n 15 || true
+            exit "$status"
+          fi
 
       - name: Install, launch and uninstall Windows setup
         if: runner.os == 'Windows'
@@ -204,14 +232,25 @@ jobs:
         run: |
           $setup = "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-windows-x86_64-setup.exe"
           $log = Join-Path $env:RUNNER_TEMP 'easyqc-inno-install.log'
-          $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/LOG=$log" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "EasyQC setup failed: $($process.ExitCode)" }
-          $app = Join-Path $env:LOCALAPPDATA 'Programs\EasyQC\EasyQC.exe'
-          & $app --help
-          if ($LASTEXITCODE -ne 0) { throw "Installed EasyQC --help failed" }
-          $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\EasyQC\unins000.exe'
-          $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "EasyQC uninstall failed: $($process.ExitCode)" }
+          try {
+            $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/LOG=$log" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "EasyQC setup failed: $($process.ExitCode)" }
+            $app = Join-Path $env:LOCALAPPDATA 'Programs\EasyQC\EasyQC.exe'
+            & $app --help
+            if ($LASTEXITCODE -ne 0) { throw "Installed EasyQC --help failed: exit code $LASTEXITCODE" }
+            $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\EasyQC\unins000.exe'
+            $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "EasyQC uninstall failed: $($process.ExitCode)" }
+          }
+          catch {
+            # 工作流日志要登录且有管理权限才能读：把失败原因和安装日志的末尾写进公开可读的注解。
+            "::error title=Windows setup failed::$($_.Exception.Message -replace '%', '%25')"
+            if (Test-Path -LiteralPath $log) {
+              Get-Content -LiteralPath $log -Tail 15 |
+                ForEach-Object { "::error title=Windows setup failed::$($_ -replace '%', '%25')" }
+            }
+            throw
+          }
 
       - name: Mount and inspect macOS disk image
         if: runner.os == 'macOS'
@@ -221,11 +260,22 @@ jobs:
           mkdir -p "$mountpoint"
           cleanup() { hdiutil detach "$mountpoint" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
-          hdiutil attach -readonly -nobrowse \
-            -mountpoint "$mountpoint" \
-            "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-macos-arm64.dmg"
-          "$mountpoint/EasyQC.app/Contents/MacOS/EasyQC" --help
-          hdiutil detach "$mountpoint"
+          # 挂载、启动依次进行，任何一步失败就把输出写进注解，再以那一行的退出码退出。
+          set +e
+          {
+            hdiutil attach -readonly -nobrowse \
+              --mountpoint "$mountpoint" \
+              "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-macos-arm64.dmg" \
+              && "$mountpoint/EasyQC.app/Contents/MacOS/EasyQC" --help \
+              && hdiutil detach "$mountpoint"
+          } 2>&1 | tee "$RUNNER_TEMP/dmg-check.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Disk image check failed::/' \
+              "$RUNNER_TEMP/dmg-check.log" | grep -v '^::error title=Disk image check failed::$' | tail -n 15 || true
+            exit "$status"
+          fi
           trap - EXIT
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -270,4 +320,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # 脚本先核对每个安装包与随它构建的校验和、清单一致，再发布；任何不符都以非零状态退出。
-          python3 scripts/publish_release_assets.py --tag "$GITHUB_REF_NAME" --directory release
+          # 失败时把输出写进注解（工作流日志要登录且有管理权限才能读）；脚本的报错里不含令牌。
+          set +e
+          python3 scripts/publish_release_assets.py --tag "$GITHUB_REF_NAME" --directory release \
+            2>&1 | tee "$RUNNER_TEMP/publish.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Publishing the installers failed::/' \
+              "$RUNNER_TEMP/publish.log" | grep -v '^::error title=Publishing the installers failed::$' | tail -n 15 || true
+            exit "$status"
+          fi

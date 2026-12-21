@@ -85,12 +85,27 @@ def test_native_installer_workflow_reports_failures_in_annotations() -> None:
         "Run packaging contract tests",
         "Freeze Linux application",
         "Freeze Windows or macOS application",
+        "Build native installer and integrity metadata",
+        "Validate package integrity metadata",
+        "Install, launch and uninstall Debian package",
+        "Mount and inspect macOS disk image",
     ):
         step = _step(text, name)
         assert 'tee "$RUNNER_TEMP/' in step, name
         assert 'status="${PIPESTATUS[0]}"' in step, name
         assert "::error" in step, name
         assert 'exit "$status"' in step, name
+
+    # The Windows step is PowerShell, and publishing is the only step with write
+    # access: both write why they failed to annotations and still fail.
+    windows = _step(text, "Install, launch and uninstall Windows setup")
+    handler = windows.split("catch {", 1)[1]
+    assert "::error title=Windows setup failed::" in handler
+    assert re.search(r"^\s*throw\s*$", handler, flags=re.MULTILINE), "the handler must rethrow"
+    publishing = text.rsplit("name: Attach the installers to the release", 1)[1]
+    assert 'tee "$RUNNER_TEMP/' in publishing
+    assert "::error" in publishing
+    assert 'exit "$status"' in publishing
 
 
 def test_native_installer_workflow_attaches_the_installers_to_the_release_of_a_tag() -> None:
