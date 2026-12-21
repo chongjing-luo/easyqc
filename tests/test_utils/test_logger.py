@@ -297,8 +297,11 @@ def test_console_line_reaches_a_console_that_cannot_hold_it(tmp_path, console) -
 
     With a cp1252 console the line arrives as escapes and stderr holds no
     logging error.  The second case takes the console as the runner provides
-    it: cp1252 on the Windows runner, where the lines logged through the
-    stream's own encoding failed in CI (platform verification run 88).
+    it: cp1252 with the ``surrogateescape`` error handler on the Windows
+    runner, where logging through the stream's own encoding failed in CI
+    (platform verification runs 86 to 88).  A character outside cp1252 is no
+    surrogate, so that handler raises as ``strict`` does, which is also why a
+    fix that only reconfigured ``strict`` streams did nothing there (run 88).
     """
 
     environment = dict(
@@ -327,16 +330,17 @@ def test_console_line_reaches_a_console_that_cannot_hold_it(tmp_path, console) -
     stderr = completed.stderr.decode("utf-8", "backslashreplace")
     assert completed.returncode == 0, stderr
     # The child reports the console it was given, before EasyQC is imported.
-    _, stream_type, encoding, errors = completed.stdout.split(b"\n", 1)[0].decode("ascii").split(" ")
+    # Its print() ends lines with \r\n on Windows.
+    report = completed.stdout.split(b"\n", 1)[0].decode("ascii").strip()
+    _, stream_type, encoding, errors = report.split(" ")
     assert stream_type == "TextIOWrapper"
     if forced:
         assert (encoding, errors) == ("cp1252", "strict")
-    output = completed.stdout.decode(encoding, "backslashreplace")
-    lines = output.split("\n")
+    lines = completed.stdout.decode(encoding, "backslashreplace").splitlines()
     escaped = "ERROR - \\u672a\\u5904\\u7406\\u7684\\u9519\\u8bef"
     plain = "ERROR - 未处理的错误"
-    assert escaped in lines or plain in lines, output
-    assert "Logging error" not in stderr, stderr + output
+    assert escaped in lines or plain in lines, "\n".join(lines)
+    assert "Logging error" not in stderr, stderr + "\n".join(lines)
     if forced:
         # cp1252 has no glyphs for these characters: they arrive as escapes.
-        assert escaped in lines, output
+        assert escaped in lines, "\n".join(lines)
