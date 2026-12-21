@@ -76,9 +76,9 @@ def test_native_installer_workflow_installs_every_qt_xcb_library_the_runner_lack
 def test_native_installer_workflow_reports_failures_in_annotations() -> None:
     """Job logs can only be read by a signed-in reader with admin rights; the
     annotations of a public repository can be read through the API.  Each step
-    that fails for a reason worth knowing keeps its output, and on failure writes
-    the lines that say why to annotations and still fails with the command's own
-    exit code."""
+    that fails for a reason worth knowing keeps its output, and on failure hands
+    the lines that say why to scripts/ci_annotations.py and still fails with the
+    command's own exit code."""
     text = _workflow_text()
 
     for name in (
@@ -93,19 +93,47 @@ def test_native_installer_workflow_reports_failures_in_annotations() -> None:
         step = _step(text, name)
         assert 'tee "$RUNNER_TEMP/' in step, name
         assert 'status="${PIPESTATUS[0]}"' in step, name
-        assert "::error" in step, name
+        assert "scripts/ci_annotations.py" in step, name
         assert 'exit "$status"' in step, name
 
     # The Windows step is PowerShell, and publishing is the only step with write
-    # access: both write why they failed to annotations and still fail.
+    # access: both report why they failed and still fail.
     windows = _step(text, "Install, launch and uninstall Windows setup")
     handler = windows.split("catch {", 1)[1]
-    assert "::error title=Windows setup failed::" in handler
+    assert "scripts/ci_annotations.py" in handler
+    assert "Windows setup failed" in handler
+    assert "--line" in handler and "--log" in handler
     assert re.search(r"^\s*throw\s*$", handler, flags=re.MULTILINE), "the handler must rethrow"
     publishing = text.rsplit("name: Attach the installers to the release", 1)[1]
     assert 'tee "$RUNNER_TEMP/' in publishing
-    assert "::error" in publishing
+    assert "scripts/ci_annotations.py" in publishing
     assert 'exit "$status"' in publishing
+
+
+def test_native_installer_workflow_never_writes_one_annotation_per_line() -> None:
+    """A step shows ten error annotations and drops the rest: runs 8 and 9 showed
+    the first ten of the fifteen lines the contract-test step wrote, one per
+    failed test.  No step writes ``::error`` itself any more; the lines go
+    through scripts/ci_annotations.py, which packs them and is tested where
+    the contract tests run."""
+    text = _workflow_text()
+
+    assert "::error" not in text
+    assert "tests/test_scripts/test_ci_annotations.py" in text
+
+
+def test_native_installer_workflow_mounts_the_disk_image_with_single_dash_options() -> None:
+    """``hdiutil attach`` takes single-dash options: ``--mountpoint`` ended run 9
+    with "unknown option" before the image was ever mounted."""
+
+    step = _step(_workflow_text(), "Mount and inspect macOS disk image")
+    commands = "\n".join(
+        line for line in step.splitlines() if not line.lstrip().startswith("#")
+    )
+
+    assert "hdiutil attach -readonly -nobrowse \\" in commands
+    assert '-mountpoint "$mountpoint"' in commands
+    assert "--mountpoint" not in commands
 
 
 def test_native_installer_workflow_attaches_the_installers_to_the_release_of_a_tag() -> None:

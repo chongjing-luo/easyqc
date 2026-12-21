@@ -1493,6 +1493,7 @@ def test_conda_component_evidence_rejects_unsafe_owned_link_target(
     assert not (tmp_path / "packet/build/evidence/components/conda").exists()
 
 
+@requires_openat
 @pytest.mark.parametrize("problem", ["cycle", "over-limit"])
 def test_conda_component_evidence_rejects_owned_link_cycle_or_bound(
     tmp_path: Path,
@@ -1658,6 +1659,7 @@ def test_conda_component_evidence_rejects_declaration_ownership_or_shape_drift(
     assert not (tmp_path / "packet/build/evidence/components/conda").exists()
 
 
+@requires_openat
 def test_conda_component_evidence_rejects_same_byte_link_chain_drift(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1709,6 +1711,7 @@ def test_conda_component_evidence_rejects_same_byte_link_chain_drift(
     assert not (tmp_path / "packet/build/evidence/components/conda").exists()
 
 
+@requires_openat
 def test_conda_component_evidence_rejects_same_size_target_replacement(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1761,6 +1764,7 @@ def test_conda_component_evidence_rejects_same_size_target_replacement(
     assert not (tmp_path / "packet/build/evidence/components/conda").exists()
 
 
+@requires_openat
 def test_conda_component_evidence_assigns_only_exact_contributors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1960,6 +1964,7 @@ def test_conda_component_evidence_assigns_only_exact_contributors(
             assert sha256_file(retained) == evidence["sha256"]
 
 
+@requires_openat
 def test_conda_component_evidence_leaves_nonmembers_unassigned(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1995,6 +2000,7 @@ def test_conda_component_evidence_leaves_nonmembers_unassigned(
     assert not (build_dir / "evidence/components/conda").exists()
 
 
+@requires_openat
 @pytest.mark.parametrize(
     "metadata_shape",
     ["unsorted-contributor-files", "license-less-empty-marker"],
@@ -2055,6 +2061,7 @@ def test_conda_component_evidence_accepts_real_installed_metadata_shapes(
     ] == member
 
 
+@requires_openat
 @pytest.mark.parametrize("duplicate_kind", ["within-package", "across-packages"])
 def test_conda_component_evidence_rejects_duplicate_file_ownership(
     tmp_path: Path,
@@ -2216,6 +2223,7 @@ def test_conda_component_evidence_rejects_invalid_identity_or_unsafe_path(
     assert not (build_dir / "evidence/components/conda").exists()
 
 
+@requires_openat
 @pytest.mark.parametrize("changed_source", ["metadata", "license"])
 def test_conda_component_evidence_rejects_changed_metadata_or_license(
     tmp_path: Path,
@@ -2339,6 +2347,7 @@ def _alpha_system_source(root: Path) -> Path:
     return root / "lib/libalpha.so.0"
 
 
+@requires_openat
 def test_debian_component_evidence_assigns_exact_merged_usr_contributors(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2480,6 +2489,7 @@ def test_debian_component_evidence_assigns_exact_merged_usr_contributors(
         assert sha256_file(retained) == row["sha256"]
 
 
+@requires_openat
 def test_debian_component_evidence_sorts_multiple_components(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2577,6 +2587,7 @@ def test_debian_component_evidence_leaves_non_system_sources_unassigned(
     assert not (build_dir / "evidence/components/debian").exists()
 
 
+@requires_openat
 @pytest.mark.parametrize("owner_problem", ["zero", "multiple"])
 def test_debian_component_evidence_rejects_zero_or_multiple_owners(
     tmp_path: Path,
@@ -2617,6 +2628,7 @@ def test_debian_component_evidence_rejects_zero_or_multiple_owners(
         )
 
 
+@requires_openat
 def test_debian_component_evidence_rejects_merged_usr_inode_mismatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2682,6 +2694,7 @@ def test_debian_component_evidence_rejects_malformed_system_source(
         )
 
 
+@requires_openat
 @pytest.mark.parametrize(
     "unsafe_link",
     ["source-cycle", "copyright-escape", "copyright-cycle"],
@@ -2807,6 +2820,7 @@ def test_debian_component_evidence_rejects_invalid_dpkg_evidence(
         )
 
 
+@requires_openat
 def test_debian_component_evidence_rejects_changed_copyright(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2857,6 +2871,7 @@ def test_debian_component_evidence_rejects_changed_copyright(
         )
 
 
+@requires_openat
 def test_debian_component_evidence_preserves_empty_license_candidates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3630,6 +3645,7 @@ def test_python_v3_projection_rejects_external_license_record_entry(
         build_script._capture_python_components_v3(collect_rows, build_dir)
 
 
+@requires_openat
 def test_component_evidence_v3_composes_all_seven_source_kinds(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3686,6 +3702,7 @@ def test_component_evidence_v3_composes_all_seven_source_kinds(
     assert not (fixture["build_dir"] / "evidence/python-distributions").exists()
 
 
+@requires_openat
 @pytest.mark.parametrize(
     "shape",
     [
@@ -3747,6 +3764,7 @@ def test_cursor_component_rejects_noncanonical_or_nonregular_soname_shapes(
         )
 
 
+@requires_openat
 @pytest.mark.parametrize(
     "unsafe_target",
     [
@@ -3794,6 +3812,7 @@ def test_cursor_component_rejects_unsafe_leaf_target_text(
         )
 
 
+@requires_openat
 @pytest.mark.parametrize("mutation", ["leaf", "target-same-size"])
 def test_cursor_component_rejects_mutation_between_complete_proofs(
     tmp_path: Path,
@@ -3841,6 +3860,7 @@ def test_cursor_component_rejects_mutation_between_complete_proofs(
         )
 
 
+@requires_openat
 def test_cursor_component_rejects_target_mutation_during_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3885,6 +3905,7 @@ def test_cursor_component_rejects_target_mutation_during_read(
         )
 
 
+@requires_openat
 @pytest.mark.parametrize(
     ("problem", "expected_error"),
     [
@@ -3922,6 +3943,7 @@ def test_component_evidence_v3_rejects_duplicate_component_evidence_and_privacy(
         )
 
 
+@requires_openat
 @pytest.mark.parametrize(
     ("problem", "expected_error"),
     [

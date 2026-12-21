@@ -117,23 +117,22 @@ jobs:
         shell: bash
         run: |
           # 输出留一份；失败时把失败的用例写进注解（公开仓库的注解不登录也能读），
-          # 再以命令自己的退出码退出。
+          # 再以命令自己的退出码退出。一个步骤只显示 10 条注解，一行一条的话第 11 个
+          # 失败起就看不见了；scripts/ci_annotations.py 把这些行整行打包进尽可能少的几条里。
           set +e
           python -m pytest \
             tests/test_scripts/test_native_installer_build.py \
             tests/test_scripts/test_native_installer_workflow.py \
+            tests/test_scripts/test_ci_annotations.py \
             tests/test_packaging_tools \
             -q -ra 2>&1 | tee "$RUNNER_TEMP/contract-tests.log"
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            if grep -qE '^(FAILED|ERROR) ' "$RUNNER_TEMP/contract-tests.log"; then
-              grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/contract-tests.log" | head -n 15 \
-                | perl -pe 's/\r//g; s/%/%25/g; s/^/::error title=Contract test failed::/'
-            else
-              tail -n 12 "$RUNNER_TEMP/contract-tests.log" \
-                | perl -pe 's/\r//g; s/%/%25/g; s/^/::error title=Contract tests did not run::/'
-            fi
+            python scripts/ci_annotations.py \
+              --log "$RUNNER_TEMP/contract-tests.log" \
+              --title "Contract test failed" --what "failed tests" --failed-tests \
+              --otherwise-title "Contract tests did not run" --tail 12 || true
             exit "$status"
           fi
 
@@ -141,7 +140,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          # 同上：输出留底，失败时把最后几行写进注解。
+          # 同上：输出留底，失败时把末尾几十行写进注解。
           set +e
           python build.py --clean \
             --version "${{ steps.release.outputs.version }}" \
@@ -150,8 +149,8 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Freeze failed::/' \
-              "$RUNNER_TEMP/freeze.log" | grep -v '^::error title=Freeze failed::$' | tail -n 15 || true
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/freeze.log" \
+              --title "Freeze failed" --tail 60 || true
             exit "$status"
           fi
 
@@ -159,7 +158,7 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: |
-          # 同上：输出留底，失败时把最后几行写进注解。
+          # 同上：输出留底，失败时把末尾几十行写进注解。
           set +e
           python build.py --clean \
             --version "${{ steps.release.outputs.version }}" \
@@ -167,8 +166,8 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Freeze failed::/' \
-              "$RUNNER_TEMP/freeze.log" | grep -v '^::error title=Freeze failed::$' | tail -n 15 || true
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/freeze.log" \
+              --title "Freeze failed" --tail 60 || true
             exit "$status"
           fi
 
@@ -178,7 +177,7 @@ jobs:
           APP_PATH_TEMPLATE: ${{ matrix.app_path }}
         run: |
           app_path="${APP_PATH_TEMPLATE/VERSION/${{ steps.release.outputs.version }}}"
-          # 输出留底；失败时把最后几行写进注解（工作流日志要登录且有管理权限才能读）。
+          # 输出留底；失败时把末尾几十行写进注解（工作流日志要登录且有管理权限才能读）。
           set +e
           python scripts/build_native_installer.py \
             --version "${{ steps.release.outputs.version }}" \
@@ -189,8 +188,8 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Installer build failed::/' \
-              "$RUNNER_TEMP/installer.log" | grep -v '^::error title=Installer build failed::$' | tail -n 15 || true
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/installer.log" \
+              --title "Installer build failed" --tail 60 || true
             exit "$status"
           fi
 
@@ -202,8 +201,8 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Integrity check failed::/' \
-              "$RUNNER_TEMP/integrity.log" | grep -v '^::error title=Integrity check failed::$' | tail -n 15 || true
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/integrity.log" \
+              --title "Integrity check failed" --tail 60 || true
             exit "$status"
           fi
 
@@ -221,8 +220,8 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Package install or launch failed::/' \
-              "$RUNNER_TEMP/install-launch.log" | grep -v '^::error title=Package install or launch failed::$' | tail -n 15 || true
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/install-launch.log" \
+              --title "Package install or launch failed" --tail 60 || true
             exit "$status"
           fi
 
@@ -244,11 +243,10 @@ jobs:
           }
           catch {
             # 工作流日志要登录且有管理权限才能读：把失败原因和安装日志的末尾写进公开可读的注解。
-            "::error title=Windows setup failed::$($_.Exception.Message -replace '%', '%25')"
-            if (Test-Path -LiteralPath $log) {
-              Get-Content -LiteralPath $log -Tail 15 |
-                ForEach-Object { "::error title=Windows setup failed::$($_ -replace '%', '%25')" }
-            }
+            # 和 bash 步骤一样交给 scripts/ci_annotations.py：一个步骤只显示 10 条注解，一行一条放不下。
+            $report = @('scripts/ci_annotations.py', '--title', 'Windows setup failed', '--tail', '60', '--line', $_.Exception.Message)
+            if (Test-Path -LiteralPath $log) { $report += @('--log', $log) }
+            python @report
             throw
           }
 
@@ -263,8 +261,9 @@ jobs:
           # 挂载、启动依次进行，任何一步失败就把输出写进注解，再以那一行的退出码退出。
           set +e
           {
+            # hdiutil 的选项都是单横线：--mountpoint 会报 unknown option（运行 #9）。
             hdiutil attach -readonly -nobrowse \
-              --mountpoint "$mountpoint" \
+              -mountpoint "$mountpoint" \
               "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-macos-arm64.dmg" \
               && "$mountpoint/EasyQC.app/Contents/MacOS/EasyQC" --help \
               && hdiutil detach "$mountpoint"
@@ -272,8 +271,8 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Disk image check failed::/' \
-              "$RUNNER_TEMP/dmg-check.log" | grep -v '^::error title=Disk image check failed::$' | tail -n 15 || true
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/dmg-check.log" \
+              --title "Disk image check failed" --tail 60 || true
             exit "$status"
           fi
           trap - EXIT
@@ -327,7 +326,7 @@ jobs:
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
-            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Publishing the installers failed::/' \
-              "$RUNNER_TEMP/publish.log" | grep -v '^::error title=Publishing the installers failed::$' | tail -n 15 || true
+            python3 scripts/ci_annotations.py --log "$RUNNER_TEMP/publish.log" \
+              --title "Publishing the installers failed" --tail 60 || true
             exit "$status"
           fi
