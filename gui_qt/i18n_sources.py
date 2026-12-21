@@ -449,6 +449,9 @@ EXACT: dict[str, str] = {
     '代码模板列表必须是数组': 'The code template list must be an array',
     '命令没有输出任何内容': 'The command printed nothing',
     '命令只输出了字段名，没有任何值': 'The command printed only the column name and no values',
+    'Windows 的 cmd.exe 只执行多行代码的第一行，后面的行被忽略；请把代码写成一行（用 & 连接命令），或改用 Python':
+        'On Windows, cmd.exe runs only the first line of multi-line code and drops the rest; '
+        'write the code on one line (join commands with &) or use Python',
     '代码必须是文本': 'The code must be text',
     '模板名称和说明必须是文本': 'The template name and description must be text',
     '代码为空，不能存为模板': 'The code is empty and cannot be saved as a template',

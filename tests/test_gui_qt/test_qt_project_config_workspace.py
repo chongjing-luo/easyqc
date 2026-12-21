@@ -132,6 +132,21 @@ def test_project_list_header_owns_right_side_create_import_actions_and_read_only
     assert workspace.open_project_directory_action.text() == "打开目录"
     assert workspace.remove_project_action.text() == "取消登记"
     assert workspace.load_project_action.text() == "打开项目"
+    # Qt hides toolbar items that do not fit behind the toolbar's "»" button.
+    # With a wider font (Windows) 640 px is not enough for the project info
+    # toolbar, so widen the window until every button is shown.
+    for width in (640, 800, 1000, 1400):
+        workspace.resize(width, 520)
+        qtbot.wait(50)
+        if all(
+            button.isVisible()
+            for button in (
+                workspace.new_project_button,
+                workspace.import_project_button,
+                workspace.load_project_button,
+            )
+        ):
+            break
     assert workspace.new_project_button.isVisible()
     assert workspace.import_project_button.isVisible()
     assert workspace.load_project_button.isVisible()

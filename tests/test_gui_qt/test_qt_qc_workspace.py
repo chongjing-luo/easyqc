@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -1084,7 +1085,9 @@ def test_journal_button_shortcut_and_row_menu_request_an_entry(qtbot, tmp_path) 
     requests: list[tuple[str, str]] = []
     workspace.journalRequested.connect(lambda identity, module: requests.append((identity, module)))
 
-    assert workspace.journal_button.toolTip() == "为当前条目写工作日志 · Ctrl+J"
+    # macOS shows the shortcut the native way (⌘J); elsewhere the compact portable form.
+    shortcut = "⌘J" if sys.platform == "darwin" else "Ctrl+J"
+    assert workspace.journal_button.toolTip() == f"为当前条目写工作日志 · {shortcut}"
     qtbot.mouseClick(workspace.journal_button, Qt.LeftButton)
     workspace.journal_action.trigger()
     module_name = workspace.workflow.current_module.name

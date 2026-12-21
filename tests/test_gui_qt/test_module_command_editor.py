@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QDialog
@@ -159,7 +161,9 @@ def test_removing_a_command_group_asks_first(qtbot, tmp_path) -> None:
     QTimer.singleShot(0, lambda: answer(QMessageBox.No))
     editor.cards[0].remove_button.click()
     assert len(editor.cards) == 2  # kept
-    assert asked[0][0] == "删除命令组 1？"
+    # macOS shows a message box as a native alert, which has no window title.
+    if sys.platform != "darwin":
+        assert asked[0][0] == "删除命令组 1？"
     assert "viewer {image} …" in asked[0][1]
 
     QTimer.singleShot(0, lambda: answer(QMessageBox.Yes))

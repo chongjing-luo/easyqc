@@ -655,7 +655,9 @@ class CodeExecutor:
                 return CommandPreview("script", error="SCRIPT 模板缺少脚本文本")
             try:
                 parts = self._split_plain(self._normalize_command_text(viewer))
-            except ValueError as exc:
+            except (ValueError, CodeExecutorError) as exc:
+                # The Windows splitter raises its own controlled error where
+                # POSIX raises ValueError; a preview reports either as an error.
                 return CommandPreview("script", error=f"无法拆分参数：{exc}")
             return CommandPreview("script", tuple(parts), script_text=body)
         if shell:
@@ -678,7 +680,7 @@ class CodeExecutor:
             )
         try:
             parts = self._split_plain(normalized)
-        except ValueError as exc:
+        except (ValueError, CodeExecutorError) as exc:
             return CommandPreview("direct", error=f"无法拆分参数：{exc}")
         if not parts:
             return CommandPreview("direct", error="命令不能为空")

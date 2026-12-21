@@ -1955,10 +1955,12 @@ def test_column_fit_samples_the_first_rows_and_no_more(qtbot):
     source = pd.DataFrame(
         {
             "easyqcid": [f"SUB{index:04d}" for index in range(rows)],
-            # From row 60 on the text widens by one dot per row, so the width
-            # grows with every row sampled between 61 and about 160.
+            # From row 86 on the text widens by one dot per row, so the width
+            # grows with every row sampled near 120.  At rows 119 to 121 the
+            # text is clearly wider than the header and, whatever the font, well
+            # below the maximum: with a wide font 60 dots at row 120 reached it.
             "growing": [
-                "v" + "." * (index - 59) if index >= 60 else "v" for index in range(rows)
+                "v" + "." * (index - 85) if index >= 86 else "v" for index in range(rows)
             ],
         }
     )

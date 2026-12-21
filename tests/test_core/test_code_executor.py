@@ -1,3 +1,4 @@
+import os
 import signal
 import subprocess
 import sys
@@ -19,6 +20,9 @@ from core.code_executor import (
     split_multicmd_template,
     viewer_startup_window,
 )
+
+# Process groups are POSIX: a test that simulates them cannot run on Windows.
+POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 
 
 @pytest.fixture(autouse=True)
@@ -301,6 +305,19 @@ def test_split_command_windows_keeps_its_unbalanced_quote_error() -> None:
 
     with pytest.raises(CodeExecutorError, match="未闭合的双引号"):
         executor.split_command('echo "abc')
+
+
+def test_preview_command_windows_reports_its_unbalanced_quote_as_a_preview_error() -> None:
+    """The command debugger shows a preview error instead of raising.  The
+    Windows splitter raises CodeExecutorError where POSIX raises ValueError,
+    so on Windows an unclosed quote used to escape from the preview."""
+
+    executor = CodeExecutor(system="Windows")
+
+    preview = executor.preview_command('viewer "{path}', shell=False)
+
+    assert preview.mode == "direct"
+    assert preview.error == "无法拆分参数：命令包含未闭合的双引号"
 
 
 def test_split_command_windows_preserves_quoted_paths_and_unicode() -> None:
@@ -1042,7 +1059,9 @@ def test_startup_check_pending_for_an_owner_counts_only_that_owners_batches(
     is the executor-wide answer, as ``startup_check_pending``."""
 
     first_owner, second_owner = object(), object()
-    executor = CodeExecutor(system="Linux")
+    # The native system: real viewers are started and later stopped the way
+    # this platform stops them (process groups, or taskkill on Windows).
+    executor = CodeExecutor()
     try:
         executor.start_commands(
             {0: _viewer_that_keeps_running()},
@@ -1292,6 +1311,7 @@ def test_spawn_failure_closes_capture_and_temp_file_with_shell_style_exit(
     journal.close()
 
 
+@POSIX
 def test_output_query_finalizes_exited_direct_process_once_but_defers_shell_wrapper(
     tmp_path,
     monkeypatch,

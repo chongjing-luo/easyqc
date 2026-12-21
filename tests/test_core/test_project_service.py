@@ -687,12 +687,14 @@ def test_registry_write_keeps_hand_edits_and_the_sessions_own_changes(
         assert "ALPHA" not in stored["projects"]
         assert "ALPHA" not in service.list_all()
     elif edit is _add_entry:
-        assert stored["projects"]["EPSILON"] == "/elsewhere/easyqc_EPSILON"
+        # Written by hand in POSIX notation; the service writes the path back
+        # in the platform's own notation (\elsewhere\easyqc_EPSILON on Windows).
+        assert stored["projects"]["EPSILON"] == str(Path("/elsewhere/easyqc_EPSILON"))
         assert service.registry.projects["EPSILON"].path == Path(
             "/elsewhere/easyqc_EPSILON"
         )
     else:
-        assert stored["projects"]["ALPHA"] == "/moved/easyqc_ALPHA"
+        assert stored["projects"]["ALPHA"] == str(Path("/moved/easyqc_ALPHA"))
         assert service.registry.projects["ALPHA"].path == Path("/moved/easyqc_ALPHA")
     # Entries nobody touched are as they were.
     assert stored["projects"]["BETA"] == str(tmp_path / "beta-root" / "easyqc_BETA")

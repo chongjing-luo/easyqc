@@ -57,7 +57,12 @@ def source(tmp_path):
     service = ProjectService(tmp_path / "projects.json")
     project = service.create("SRC", tmp_path / "data")
     service.set_constant("subjects_dir", str(tmp_path / "data"))
-    service.set_constant("missing_dir", "/definitely/not/here/xyz")
+    # An absolute path on this platform: "/definitely/not/here/xyz" has no drive
+    # and is not absolute on Windows, where the clone plan would not check it.
+    service.set_constant(
+        "missing_dir",
+        str(Path(tmp_path.anchor) / "definitely" / "not" / "here" / "xyz"),
+    )
     service.add_module("Anat", "Anatomy")
     service.update_module("Anat", rater="rater1")
     # Module filters are written by the configuration flow; set one directly.
@@ -501,6 +506,12 @@ def test_inspect_rating_numbers_with_siblings_loose_files_and_symlinks(source, t
     """
     service, project = source
     _crowd_ratings(project, tmp_path)
+    # REST and rest are two directories only on a case-sensitive filesystem.
+    casefold_rest = [
+        name for name in os.listdir(project.rating_dir) if name.casefold() == "rest"
+    ]
+    if len(casefold_rest) != 2:
+        pytest.skip("filesystem is case-insensitive")
 
     summary = ProjectCloneService(service).inspect("SRC")
 

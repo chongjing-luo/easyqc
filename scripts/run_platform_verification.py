@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,13 @@ _RESERVED_PATHS = {
 }
 _DIAGNOSTIC_TAIL_BYTES = 64 * 1024
 _GITHUB_ANNOTATION_MESSAGE_CHARS = 3500
+# Failure digests are chunks of that size; the first failure keeps a full excerpt.
+_GITHUB_DIGEST_CHUNKS = 3
+_DIGEST_LINE_CHARS = 500
+_SECTION_BANNER = re.compile(r"^=+ .+ =+$")
+_CAPTURED_SECTION = re.compile(r"^-+ Captured .+ -+$")
+# ``pytest --tb=line`` ends one failure with "path/file.py:123: Error: message".
+_LINE_LOCATION = re.compile(r"^.+\.py:\d+: ")
 
 
 def _read_authority(path: Path, parser: object, label: str) -> object:
@@ -105,6 +113,55 @@ def _github_command_escape(value: str) -> str:
     return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _failure_digest(text: str) -> str:
+    """Every failure's own lines from the FAILURES section, without the output
+    the tests captured: in ``--tb=line`` form that is what was asserted and
+    where.  The first failure keeps a full excerpt; the digest is what shows
+    the others."""
+
+    start = text.find("=== FAILURES ===")
+    if start == -1:
+        return ""
+    kept: list[str] = []
+    skipping_captured = False
+    for line in text[start:].splitlines()[1:]:
+        if _SECTION_BANNER.match(line):
+            break
+        if _CAPTURED_SECTION.match(line):
+            skipping_captured = True
+            continue
+        if skipping_captured:
+            # A failure's captured output ends where its location line begins.
+            if not _LINE_LOCATION.match(line):
+                continue
+            skipping_captured = False
+        line = line.rstrip()
+        if len(line) > _DIGEST_LINE_CHARS:
+            line = line[:_DIGEST_LINE_CHARS] + "…"
+        if not line:
+            if not kept or not kept[-1]:
+                continue
+        kept.append(line)
+    return "\n".join(kept).strip("\n")
+
+
+def _line_chunks(text: str, limit: int) -> list[str]:
+    """``text`` cut at line ends into pieces of at most ``limit`` characters."""
+
+    chunks: list[str] = []
+    current = ""
+    for line in text.splitlines():
+        candidate = f"{current}\n{line}" if current else line
+        if current and len(candidate) > limit:
+            chunks.append(current)
+            current = line
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks
+
+
 def _github_failure_annotation_payloads(
     data: bytes,
 ) -> tuple[tuple[str, str], ...]:
@@ -144,6 +201,13 @@ def _github_failure_annotation_payloads(
         (f"failed tests {index}/{len(inventory_chunks)}", message)
         for index, message in enumerate(inventory_chunks, start=1)
     ]
+    digest_chunks = _line_chunks(
+        _failure_digest(text), _GITHUB_ANNOTATION_MESSAGE_CHARS
+    )[:_GITHUB_DIGEST_CHUNKS]
+    payloads.extend(
+        (f"failure digest {index}/{len(digest_chunks)}", chunk)
+        for index, chunk in enumerate(digest_chunks, start=1)
+    )
     failures_index = text.find("=== FAILURES ===")
     if failures_index != -1:
         payloads.append(
