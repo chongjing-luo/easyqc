@@ -7,21 +7,54 @@ import re
 from typing import Any, ClassVar
 
 
+def _from_isoformat(value: str) -> datetime:
+    """解析 ISO 8601 时间戳；末尾的 ``Z``/``z``（UTC）按 ``+00:00`` 解析。"""
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        # Python 3.10 的 fromisoformat 不认 Z；换成 +00:00 再解析一次。
+        if value[-1] not in "Zz":
+            raise
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    # 只有日期的串（如 "2026-12-17Z"）换掉 Z 之后，3.10 会把 + 当成日期与时刻
+    # 之间的分隔符，读成无时区的午夜。带 Z 的串必须读出带时区的时间。
+    if parsed.tzinfo is None:
+        raise ValueError(f"invalid isoformat string: {value!r}")
+    return parsed
+
+
+def _to_local_naive(value: datetime) -> datetime:
+    """带时区的时间换算成本地无时区时间；无时区的原样返回。"""
+    if value.utcoffset() is None:
+        return value
+    try:
+        return value.astimezone().replace(tzinfo=None)
+    except OverflowError as exc:
+        # 调用方把 ValueError 当作读不了的时间值上报（core/module_repository.py、
+        # core/rating_service.py）；本地日历里没有这个时刻时按同一种错误报。
+        raise ValueError(
+            f"time is out of range in the local time zone: {value.isoformat()}"
+        ) from exc
+
+
 def _parse_datetime(value: str | datetime | None) -> datetime | None:
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
         return value
     try:
-        return datetime.fromisoformat(value)
+        parsed = _from_isoformat(value)
     except ValueError:
         return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    # 应用自己写出的时间（datetime.now()）是本地无时区时间；外部工具写的带 Z 或
+    # 偏移的时间戳换算到同一口径，否则下次保存时偏移会被静默丢掉。
+    return _to_local_naive(parsed)
 
 
 def _format_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
-    return value.strftime("%Y-%m-%d %H:%M:%S")
+    return _to_local_naive(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _normalize_num_list(value: Any) -> str:
@@ -36,6 +69,17 @@ def _parse_tag_value(value: Any) -> bool:
     if type(value) is not bool:
         raise ValueError("module tag value must be a JSON Boolean")
     return value
+
+
+def _parse_bool_value(value: Any) -> bool:
+    # 文本 true/false/1/0/yes/no（不分大小写）按字面转：bool("false") 是 True。
+    if isinstance(value, str):
+        literal = value.lower()
+        if literal in ("true", "1", "yes"):
+            return True
+        if literal in ("false", "0", "no"):
+            return False
+    return bool(value)
 
 
 def _parse_interper(value: Any) -> str:
@@ -60,6 +104,15 @@ def _parse_command_groups(
             raise ValueError("module command groups must be objects")
         groups[str(key)] = CommandGroup.from_legacy_dict(str(key), item)
     return groups
+
+
+def _parse_object_field(data: dict[str, Any], field: str) -> dict[str, Any]:
+    # scores、tags 在文件里必须是对象（JSON 的 {}）。写成字符串、列表或 null 时，
+    # 下面的 .items() 只会抛出看不懂的 AttributeError；这里直接点名是哪个字段不对。
+    value = data.get(field, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"模块的 {field} 必须是对象")
+    return value
 
 
 def ordered_command_groups(
@@ -167,12 +220,17 @@ class Score:
 
     @classmethod
     def from_legacy_dict(cls, key: str, data: dict[str, Any]) -> "Score":
+        value = data.get("value")
+        # 评分值可能是整数（如手工改过的文件）；按文本读入，与界面保存的写法一致。
+        # 只认整数：浮点、布尔原样保留。
+        if isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
         return cls(
             key=str(key),
             label=data.get("label", ""),
             num=data.get("num", ""),
             num_=_normalize_num_list(data.get("num_", "")),
-            value=data.get("value"),
+            value=value,
         )
 
     def to_legacy_dict(self) -> dict[str, Any]:
@@ -259,14 +317,14 @@ class QCModule:
             label=data.get("label", data["name"]),
             rater=data.get("rater"),
             easyqcid=data.get("easyqcid"),
-            watch_mode=bool(data.get("watch_mode", False)),
+            watch_mode=_parse_bool_value(data.get("watch_mode", False)),
             scores={
                 str(key): Score.from_legacy_dict(str(key), value)
-                for key, value in data.get("scores", {}).items()
+                for key, value in _parse_object_field(data, "scores").items()
             },
             tags={
                 str(key): Tag.from_legacy_dict(str(key), value)
-                for key, value in data.get("tags", {}).items()
+                for key, value in _parse_object_field(data, "tags").items()
             },
             code=data.get("code"),
             code_exe={str(key): value for key, value in data.get("code_exe", {}).items()}
@@ -274,10 +332,12 @@ class QCModule:
             else data.get("code_exe"),
             notes=data.get("notes"),
             time=_parse_datetime(data.get("time")),
-            interper=data.get("interper", "direct"),
+            # 模块级 interper 与命令组同一条规则：下游只认 == "shell"，别的值会
+            # 静默变成直接执行，所以非法值在加载时就报错。
+            interper=_parse_interper(data.get("interper", "direct")),
             commands=_parse_command_groups(data.get("commands")),
-            control=bool(data.get("control", False)),
-            showing=bool(data.get("showing", True)),
+            control=_parse_bool_value(data.get("control", False)),
+            showing=_parse_bool_value(data.get("showing", True)),
             select_filter=data.get("select_filter"),
             qc_filter=deepcopy(data.get("qc_filter")),
             button=data.get("button", {}),

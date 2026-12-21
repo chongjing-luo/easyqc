@@ -92,7 +92,7 @@ def test_column_and_row_operations_are_recorded(setup):
         DerivedColumnFormula("adult", 'IF([age] >= 18, "yes", "no")'),
         notify=False,
     )
-    service.add_subject_group_column("batch", size=2, order="random", seed=3, notify=False)
+    service.add_rater_assignment_column("rater", ["ra", "rb"], per_item=1, seed=3, notify=False)
     service.rename_subject_column("tmp", "temp", notify=False)
     service.delete_subject_columns(("temp",), notify=False)
     service.delete_subject_rows(("S1", "S3"), notify=False)
@@ -100,13 +100,13 @@ def test_column_and_row_operations_are_recorded(setup):
     entries = _entries(service, journal)
     assert [(entry.tag, entry.title) for entry in entries] == [
         ("column.add", "adult"),
-        ("column.add", "batch"),
+        ("column.add", "rater"),
         ("column.rename", "tmp → temp"),
         ("column.delete", "temp"),
         ("row.delete", "2 行"),
     ]
     assert entries[0].text == '公式：IF([age] >= 18, "yes", "no")'
-    assert entries[1].text == "分组：每组 2 行，随机分组（种子 3）"
+    assert entries[1].text == "评分者分配：ra、rb，每条 1 人\n随机种子 3"
     assert entries[3].text == "删除 1 列：temp"
     assert entries[4].text == "easyqcid：S1、S3"
     assert all(entry.auto for entry in entries)

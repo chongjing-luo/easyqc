@@ -37,6 +37,11 @@ _SCOPE_STATE_FIELDS = {
     "windows_path_installed",
 }
 _MAX_SCOPE_STATE_BYTES = 64 * 1024
+_ROOT_DENIED_MESSAGE = (
+    "cannot enter $EASYQC_ROOT: permission denied (a system-scope install can only "
+    "be used by the account that installed it; other accounts must install their "
+    "own copy with --scope user)"
+)
 
 
 @dataclass(frozen=True)
@@ -226,12 +231,14 @@ def install_stable_launchers(
         exposure_artifacts = (
             (
                 launcher_paths.exposed_product,
-                _posix_exposure_wrapper(launcher_paths.product),
+                _posix_exposure_wrapper(str(root), launcher_paths.product, "easyqc"),
                 True,
             ),
             (
                 launcher_paths.exposed_installer,
-                _posix_exposure_wrapper(launcher_paths.installer),
+                _posix_exposure_wrapper(
+                    str(root), launcher_paths.installer, "easyqc-install"
+                ),
                 True,
             ),
         )
@@ -287,8 +294,25 @@ def install_stable_launchers(
             and path_transition.changed
             and active_windows_adapter is not None
         ):
+            # Another installer may have recorded ownership after ``previous``
+            # was read: adopt its record.  Otherwise restore PATH from a fresh
+            # read so segments appended meanwhile survive.
+            adopted = _recorded_launchers(
+                paths,
+                posix_exposure_root=posix_exposure_root,
+                environment_path=environment_path,
+                windows_path_adapter=active_windows_adapter,
+            )
+            if adopted is not None:
+                return adopted
             try:
-                active_windows_adapter.write_path(paths.scope, path_transition.previous)
+                current = active_windows_adapter.read_path(paths.scope)
+                restored = without_windows_path(
+                    current,
+                    str(launcher_paths.exposure_root),
+                )
+                if restored != current:
+                    active_windows_adapter.write_path(paths.scope, restored)
             except Exception as rollback_exc:
                 raise ManagedRuntimeError(
                     "scope-state write failed and Windows PATH rollback failed"
@@ -369,20 +393,22 @@ def inspect_stable_launchers(
         expected.extend(
             (
                 destination,
-                _posix_exposure_wrapper(canonical),
+                _posix_exposure_wrapper(str(root), canonical, launcher_label),
                 True,
                 label,
             )
-            for destination, canonical, label in (
+            for destination, canonical, label, launcher_label in (
                 (
                     launcher_paths.exposed_product,
                     launcher_paths.product,
                     "exposed easyqc",
+                    "easyqc",
                 ),
                 (
                     launcher_paths.exposed_installer,
                     launcher_paths.installer,
                     "exposed easyqc-install",
+                    "easyqc-install",
                 ),
             )
         )
@@ -424,6 +450,52 @@ def next_windows_path(previous: str, exposure: str) -> WindowsPathUpdate:
     separator = "" if not previous or previous.endswith(";") else ";"
     current = f"{previous}{separator}{exposure}"
     return WindowsPathUpdate(previous, current, True)
+
+
+def without_windows_path(current: str, exposure: str) -> str:
+    """Remove the one segment ``next_windows_path`` appends, if it is present.
+
+    Identity is the same case-insensitive comparison, so the spelling that was
+    appended need not be the spelling still stored.  A value without such a
+    segment is returned unchanged.
+    """
+
+    if not isinstance(current, str) or "\x00" in current:
+        raise ManagedRuntimeError("current Windows PATH is invalid")
+    if not isinstance(exposure, str) or not exposure or "\x00" in exposure:
+        raise ManagedRuntimeError("Windows PATH exposure is invalid")
+    identity = _windows_path_identity(exposure)
+    segments = current.split(";")
+    for index, segment in enumerate(segments):
+        if segment and _windows_path_identity(segment) == identity:
+            del segments[index]
+            return ";".join(segments)
+    return current
+
+
+def _recorded_launchers(
+    paths: ManagedRuntimePaths,
+    *,
+    posix_exposure_root: Path | None,
+    environment_path: str | None,
+    windows_path_adapter: WindowsPathAdapter,
+) -> StableLauncherPaths | None:
+    """Return launchers backed by a valid ownership record, if one exists."""
+
+    state_path = Path(paths.state_root) / "scope-state.json"
+    if not state_path.exists() and not state_path.is_symlink():
+        return None
+    try:
+        inspection = inspect_stable_launchers(
+            paths,
+            posix_exposure_root=posix_exposure_root,
+            environment_path=environment_path,
+            windows_path_adapter=windows_path_adapter,
+        )
+    except ManagedRuntimeError:
+        # An unusable record is no ownership to adopt.
+        return None
+    return inspection.paths if inspection.ready else None
 
 
 def _launcher_paths(
@@ -553,6 +625,9 @@ fail() {{
     printf '%s\\n' "{label}: $*" >&2
     exit 70
 }}
+if [ -d "$EASYQC_ROOT" ] && [ ! -x "$EASYQC_ROOT" ]; then
+    fail "{_ROOT_DENIED_MESSAGE}"
+fi
 POINTER="$EASYQC_ROOT/state/activation.txt"
 if [ ! -f "$POINTER" ] || [ -L "$POINTER" ]; then
     fail "activation pointer is missing or unsafe"
@@ -609,11 +684,16 @@ exec "$PYTHON_REAL" "$ENTRYPOINT_REAL" "$@"
     return text.encode("utf-8")
 
 
-def _posix_exposure_wrapper(canonical: Path) -> bytes:
+def _posix_exposure_wrapper(root: str, canonical: Path, label: str) -> bytes:
     value = str(canonical)
     _safe_posix_root(value)
     return (
         "#!/bin/sh\n"
+        f"EASYQC_ROOT={_sh_literal(_safe_posix_root(root))}\n"
+        "if [ -d \"$EASYQC_ROOT\" ] && [ ! -x \"$EASYQC_ROOT\" ]; then\n"
+        f"    printf '%s\\n' \"{label}: {_ROOT_DENIED_MESSAGE}\" >&2\n"
+        "    exit 70\n"
+        "fi\n"
         f"exec {_sh_literal(value)} \"$@\"\n"
     ).encode("utf-8")
 
@@ -794,6 +874,14 @@ def _write_new_bytes(path: Path, content: bytes, *, mode: int, label: str) -> No
             raise ManagedRuntimeError(
                 f"{label} collision appeared during atomic create"
             ) from exc
+        except OSError as exc:
+            # Anything else is not a collision: the volume itself refused the
+            # hard link, and no other kind of create is attempted.
+            raise ManagedRuntimeError(
+                f"cannot atomically create {label}: {exc} (the disk holding "
+                "this location may not support hard links; choose another "
+                "install location)"
+            ) from exc
         _fsync_directory(path.parent)
     except ManagedRuntimeError:
         raise
@@ -926,4 +1014,5 @@ __all__ = [
     "inspect_stable_launchers",
     "next_windows_path",
     "render_launcher_artifacts",
+    "without_windows_path",
 ]

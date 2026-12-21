@@ -1044,8 +1044,17 @@ class QtJournalWindow(QMainWindow):
             else:
                 saved = self.journal.update(project, self._editing, **values)
         except JournalConflictError as exc:
-            QMessageBox.warning(self, self.language.tr("journal.title"), str(exc))
-            self._leave_edit(reload=True)
+            # While the other change stands, saving again fails the same way, so
+            # say how to keep the work. One sentence per line: a shown message box
+            # has its text translated line by line.
+            QMessageBox.warning(
+                self,
+                self.language.tr("journal.title"),
+                f"{exc}\n{self.language.tr('journal.conflict.way_out')}",
+            )
+            # Keep the editor and the user's draft; the stale list is refreshed
+            # once the edit session ends (cancel or a later successful save).
+            self._reload_deferred = True
             return False
         except JournalError as exc:
             self._set_edit_error(str(exc))

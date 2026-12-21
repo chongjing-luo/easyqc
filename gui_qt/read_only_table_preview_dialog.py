@@ -7,6 +7,7 @@ from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
 
 from core.table_view_service import TableViewService
+from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import LanguageController, get_or_create_language_controller
 from gui_qt.table_workspace import QtTableWorkspace
 from gui_qt.theme import size_window_to_screen
@@ -38,7 +39,7 @@ class ReadOnlyTablePreviewDialog(QDialog):
         self.setObjectName("readOnlyTablePreviewDialog")
         self.setAccessibleName("EasyQC 表格预览")
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setModal(False)
+        make_independent(self)
 
         layout = QVBoxLayout(self)
         self.table_workspace = QtTableWorkspace.from_prepared_service(

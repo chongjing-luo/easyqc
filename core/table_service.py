@@ -13,7 +13,10 @@ from typing import Final, Iterator
 import pandas as pd
 
 from core.rating_write_lock import RatingWriteLockError, rating_write_lock
-from core.table_type_metadata import describe_table_types, read_typed_csv
+from core.table_type_metadata import (
+    csv_columns, decode_table_text, describe_table_types, read_edited_csv,
+    read_typed_csv, rebase_table_types,
+)
 from models.project import Project
 from utils.file_utils import match_replacement_mode
 
@@ -83,19 +86,35 @@ class TableService:
 
     @classmethod
     def _read_snapshot(cls, path: Path) -> TableSnapshot:
-        try:
-            payload = path.read_bytes()
-        except FileNotFoundError:
+        payload = cls._read_bytes(path)
+        if payload is None:
             return TableSnapshot(dataframe=None, revision=None)
+        if not payload.strip():
+            # No header to read: neither a damaged type record nor pandas'
+            # "No columns to parse from file".
+            raise TableServiceError(
+                f"表格文件 {path} 是空的，没有表头，读不出有哪些列。请重新导入这份文件。"
+            )
         digest = hashlib.sha256(payload).hexdigest()
-        schema = cls._read_types(path, digest)
+        schema, edited = cls._read_types(path, digest, payload)
         try:
-            frame = read_typed_csv(payload, schema)
+            # Changed outside EasyQC, a column the record does not keep as text
+            # may hold what was typed there (0011001) among its numbers.
+            frame = read_edited_csv(payload, schema) if edited else read_typed_csv(payload, schema)
         except (TypeError, ValueError) as error:
             if schema is None:
                 raise
             raise TableServiceError(f"表格类型记录无效 {cls._types_path(path)}: {error}") from error
         return TableSnapshot(frame, cls._typed_revision(digest, schema))
+
+    @staticmethod
+    def _read_bytes(path: Path) -> bytes | None:
+        """The bytes of ``path``, or None when there is no such file."""
+
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
 
     @staticmethod
     def _types_path(path: Path) -> Path:
@@ -112,14 +131,21 @@ class TableService:
         return hashlib.sha256(digest.encode("ascii") + b"\0" + cls._canonical_json(schema)).hexdigest()
 
     @classmethod
-    def _read_types(cls, path: Path, digest: str) -> dict | None:
+    def _read_types(cls, path: Path, digest: str, payload: bytes) -> tuple[dict | None, bool]:
+        """``(schema, edited)`` for CSV ``payload`` with SHA-256 ``digest``.
+
+        The schema is None without a record. ``edited`` says the record was
+        not written for these bytes: the file was changed outside EasyQC and
+        its types come from the recorded content.
+        """
+
         types_path = cls._types_path(path)
         try:
-            payload = types_path.read_bytes()
+            record = types_path.read_bytes()
         except FileNotFoundError:
-            return None
+            return None, False
         try:
-            catalog = json.loads(payload)
+            catalog = json.loads(record)
             if (not isinstance(catalog, dict)
                     or set(catalog) != {"format", "schema_version", "versions"}
                     or catalog["format"] != "easyqc-table-types"
@@ -128,14 +154,52 @@ class TableService:
                     or not isinstance(catalog["versions"], dict)
                     or not 1 <= len(catalog["versions"]) <= 2):
                 raise ValueError("invalid type catalog")
-            if digest not in catalog["versions"]:
-                raise ValueError("CSV content no longer matches its type record; reimport the edited CSV explicitly")
-            schema = catalog["versions"][digest]
+            versions = catalog["versions"]
+            if digest in versions:
+                schema, edited = versions[digest], False
+            else:
+                schema, edited = cls._edited_types(path, types_path, payload, versions), True
             if schema is not None and not isinstance(schema, dict):
                 raise ValueError("invalid type schema")
-            return schema
+            return schema, edited
         except (UnicodeError, ValueError) as error:
             raise TableServiceError(f"表格类型记录无效 {types_path}: {error}") from error
+
+    @staticmethod
+    def _edited_types(path: Path, types_path: Path, payload: bytes, versions: dict) -> dict:
+        """The types for a CSV edited outside EasyQC, from its recorded content.
+
+        The record keeps the types of the previous and of the current content;
+        the file on disk is one of them, edited. A version with the same
+        columns still says which of them are text. Where both have them, the
+        one that keeps more columns as written is taken: numbers read as text
+        lose nothing, text read as numbers can lose digits. Without such a
+        version the record cannot say which column is which any more.
+        """
+
+        try:
+            columns = csv_columns(payload)
+        except UnicodeDecodeError:
+            # Name the first byte that does not decode, as read_typed_csv does.
+            decode_table_text(payload)
+            raise
+        same_columns = [
+            schema for schema in versions.values()
+            if isinstance(schema, dict) and schema.get("columns") == columns
+        ]
+        if not same_columns:
+            raise TableServiceError(
+                f"表格文件 {path} 的列与类型记录 {types_path} 保存的对不上"
+                "（名称或顺序不同，多半是在 EasyQC 之外改过），无法确定每一列是文本还是数字。"
+                "请把列恢复成原来的名称和顺序，或删除这个类型记录，再重新导入这份文件。"
+            )
+        keeper = max(
+            same_columns,
+            key=lambda schema: (
+                len(schema["preserved"]) if isinstance(schema.get("preserved"), dict) else -1
+            ),
+        )
+        return rebase_table_types(keeper, payload)
 
     @classmethod
     def _publish_types(cls, path: Path, versions: dict) -> None:
@@ -180,6 +244,18 @@ class TableService:
             raise TableServiceError(
                 f"cannot acquire the project table writer lock: {exc}"
             ) from exc
+
+    @staticmethod
+    def _require_project_folder(project: Project) -> None:
+        """Refuse a save that would rebuild a project folder that is gone."""
+
+        if not project.path.is_dir():
+            # The same sentence as ProjectService for a moved project folder;
+            # they share one English translation.
+            raise TableServiceError(
+                f"项目文件夹不在原来的位置：{project.path}。"
+                "请在“项目管理”里重新导入，或把文件夹改回去"
+            )
 
     @staticmethod
     def _validate_expected_revision(
@@ -244,15 +320,25 @@ class TableService:
         siblings and the shared project lock. The types catalog retains both
         current and candidate schemas: a failed CSV commit keeps the old types
         readable. A stale expected revision raises before any publication.
+        A project folder that is gone (renamed or moved away) is refused
+        before anything is created at its old path.
         """
 
         self._validate_expected_revision(expected_revision)
         path = self.table_path(project, table_type)
+        # Before the writer lock: taking it would create RatingFiles/ inside
+        # a project folder that was renamed or moved away.
+        self._require_project_folder(project)
         with self._project_write_lock(project):
             project.table_dir.mkdir(parents=True, exist_ok=True)
-            digest = self._file_revision(path)
-            current_schema = self._read_types(path, digest) if digest is not None else None
-            current_revision = self._typed_revision(digest, current_schema) if digest is not None else None
+            payload = self._read_bytes(path)
+            digest = None if payload is None else hashlib.sha256(payload).hexdigest()
+            current_schema = (
+                None if payload is None else self._read_types(path, digest, payload)[0]
+            )
+            current_revision = (
+                None if payload is None else self._typed_revision(digest, current_schema)
+            )
             if not isinstance(expected_revision, _UncheckedRevision):
                 if current_revision != expected_revision:
                     raise TableStateConflictError(

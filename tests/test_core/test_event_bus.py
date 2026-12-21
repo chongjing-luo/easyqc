@@ -54,6 +54,67 @@ def test_unsubscribe_stops_callback() -> None:
     assert received == []
 
 
+class _Listener:
+    """A subscriber that handles events with a bound method, as widgets do."""
+
+    def __init__(self) -> None:
+        self.received: list[Event] = []
+
+    def on_event(self, event: Event) -> None:
+        self.received.append(event)
+
+
+def test_unsubscribe_with_a_fresh_bound_method_removes_the_subscriber() -> None:
+    # Each ``listener.on_event`` is a new object, so subscribing and
+    # unsubscribing with the same expression must still meet each other.
+    bus = EventBus()
+    listener = _Listener()
+    bus.subscribe(EventType.PROJECT_CHANGED, listener.on_event)
+
+    bus.unsubscribe(EventType.PROJECT_CHANGED, listener.on_event)
+
+    bus.emit(Event(type=EventType.PROJECT_CHANGED, source="X"))
+    assert listener.received == []
+
+
+def test_unsubscribe_with_the_subscribed_bound_method_removes_the_subscriber() -> None:
+    bus = EventBus()
+    listener = _Listener()
+    handler = listener.on_event
+    bus.subscribe(EventType.PROJECT_CHANGED, handler)
+
+    bus.unsubscribe(EventType.PROJECT_CHANGED, handler)
+
+    bus.emit(Event(type=EventType.PROJECT_CHANGED, source="X"))
+    assert listener.received == []
+
+
+def test_unsubscribe_removes_every_duplicate_of_a_bound_method() -> None:
+    bus = EventBus()
+    listener = _Listener()
+    bus.subscribe(EventType.PROJECT_CHANGED, listener.on_event)
+    bus.subscribe(EventType.PROJECT_CHANGED, listener.on_event)
+
+    bus.unsubscribe(EventType.PROJECT_CHANGED, listener.on_event)
+
+    bus.emit(Event(type=EventType.PROJECT_CHANGED, source="X"))
+    assert listener.received == []
+
+
+def test_unsubscribe_leaves_the_other_subscribers_of_the_type() -> None:
+    bus = EventBus()
+    removed = _Listener()
+    kept = _Listener()
+    bus.subscribe(EventType.PROJECT_CHANGED, removed.on_event)
+    bus.subscribe(EventType.PROJECT_CHANGED, kept.on_event)
+
+    bus.unsubscribe(EventType.PROJECT_CHANGED, removed.on_event)
+
+    bus.emit(Event(type=EventType.PROJECT_CHANGED, source="X"))
+    assert removed.received == []
+    assert len(kept.received) == 1
+
+
 def test_one_handler_exception_does_not_break_others() -> None:
     """AC-4: a failing handler must be isolated; other handlers still run.
     The failure is logged, never silently swallowed."""

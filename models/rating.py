@@ -18,21 +18,54 @@ class _ModuleLike(Protocol):
     def to_legacy_dict(self) -> dict[str, Any]: ...
 
 
+def _from_isoformat(value: str) -> datetime:
+    """解析 ISO 8601 时间戳；末尾的 ``Z``/``z``（UTC）按 ``+00:00`` 解析。"""
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        # Python 3.10 的 fromisoformat 不认 Z；换成 +00:00 再解析一次。
+        if value[-1] not in "Zz":
+            raise
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    # 只有日期的串（如 "2026-12-17Z"）换掉 Z 之后，3.10 会把 + 当成日期与时刻
+    # 之间的分隔符，读成无时区的午夜。带 Z 的串必须读出带时区的时间。
+    if parsed.tzinfo is None:
+        raise ValueError(f"invalid isoformat string: {value!r}")
+    return parsed
+
+
+def _to_local_naive(value: datetime) -> datetime:
+    """带时区的时间换算成本地无时区时间；无时区的原样返回。"""
+    if value.utcoffset() is None:
+        return value
+    try:
+        return value.astimezone().replace(tzinfo=None)
+    except OverflowError as exc:
+        # 调用方把 ValueError 当作读不了的时间值上报（core/module_repository.py、
+        # core/rating_service.py）；本地日历里没有这个时刻时按同一种错误报。
+        raise ValueError(
+            f"time is out of range in the local time zone: {value.isoformat()}"
+        ) from exc
+
+
 def _parse_datetime(value: str | datetime | None) -> datetime | None:
     if value is None or value == "":
         return None
     if isinstance(value, datetime):
         return value
     try:
-        return datetime.fromisoformat(value)
+        parsed = _from_isoformat(value)
     except ValueError:
         return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    # 应用自己写出的时间（datetime.now()）是本地无时区时间；外部工具写的带 Z 或
+    # 偏移的时间戳换算到同一口径，否则下次保存时偏移会被静默丢掉。
+    return _to_local_naive(parsed)
 
 
 def _format_datetime(value: datetime | None) -> str | None:
     if value is None:
         return None
-    return value.strftime("%Y-%m-%d %H:%M:%S")
+    return _to_local_naive(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _parse_tag_value(value: Any) -> bool:
@@ -104,9 +137,9 @@ class Rating:
         legacy_module: _ModuleLike | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if legacy_module is None:
-            data = self.module_payload.copy() if self.module_payload else {}
+            data = dict(self.module_payload) if self.module_payload else {}
         elif isinstance(legacy_module, dict):
-            data = legacy_module.copy()
+            data = dict(legacy_module)
         else:
             to_legacy_dict = getattr(legacy_module, "to_legacy_dict", None)
             if not callable(to_legacy_dict):
@@ -115,6 +148,17 @@ class Rating:
             if not isinstance(converted, dict):
                 raise TypeError("typed module legacy payload must be a mapping")
             data = converted.copy()
+
+        # 下面会原地改写三层：顶层、scores / tags、它们的每一项。只拷贝这三层：调用方传入
+        # 的字典与自带的快照不能被改；而加载路径上每个评分文件要调用两次，深拷贝整个模块
+        # （含命令组）比这贵二十多倍。
+        for section in ("scores", "tags"):
+            entries = data.get(section)
+            if isinstance(entries, dict):
+                data[section] = {
+                    key: dict(entry) if isinstance(entry, dict) else entry
+                    for key, entry in entries.items()
+                }
 
         data["name"] = self.module_name
         data["rater"] = self.rater
@@ -150,7 +194,14 @@ class Rating:
 
         for key, value in self.scores.items():
             if key in module.scores:
-                module.scores[key].value = value
+                # 评分值是整数（不含布尔值）时按文本写进模块，与 Score.from_legacy_dict
+                # 同一条规则：质控窗口按值本身查选项按钮，整数查不到。两个模块不互相
+                # import，所以各写一份。
+                module.scores[key].value = (
+                    str(value)
+                    if isinstance(value, int) and not isinstance(value, bool)
+                    else value
+                )
         for key, value in self.tags.items():
             if key in module.tags:
                 module.tags[key].value = value

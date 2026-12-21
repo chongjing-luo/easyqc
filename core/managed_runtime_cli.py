@@ -29,6 +29,7 @@ from core.managed_runtime_acquisition import (
     inspect_offline_payload,
 )
 from core.managed_runtime_launcher import (
+    StableLauncherPaths,
     WindowsPathAdapter,
     install_stable_launchers,
     inspect_stable_launchers,
@@ -353,19 +354,6 @@ def main(
             args.offline_payload,
             active_context,
         )
-        if args.command == "install":
-            launchers = install_stable_launchers(
-                paths,
-                posix_exposure_root=active_context.posix_exposure_root,
-                environment_path=active_context.environment_path,
-                windows_path_adapter=active_context.windows_path_adapter,
-            )
-            if not launchers.path_contains_exposure:
-                output.write(
-                    "warning: launcher exposure directory is not on PATH; "
-                    f"add {launchers.exposure_root} to a new shell\n"
-                )
-
         request = RuntimeTransactionRequest(
             paths=paths,
             manifest=manifest,
@@ -374,8 +362,36 @@ def main(
             preflight_snapshot=snapshot,
         )
         controller = _controller(active_context)
-        operation = getattr(controller, args.command)
-        result = operation(request)
+        if args.command == "install":
+            launchers: StableLauncherPaths | None = None
+
+            def prepare_installation() -> StableLauncherPaths:
+                nonlocal launchers
+                launchers = install_stable_launchers(
+                    paths,
+                    posix_exposure_root=active_context.posix_exposure_root,
+                    environment_path=active_context.environment_path,
+                    windows_path_adapter=active_context.windows_path_adapter,
+                )
+                return launchers
+
+            # Stable launchers and PATH ownership change only under the lease.
+            result = controller.install(
+                request,
+                prepare_installation=prepare_installation,
+            )
+            if launchers is None:
+                raise ManagedRuntimeError(
+                    "install finished without preparing stable launchers"
+                )
+            if not launchers.path_contains_exposure:
+                output.write(
+                    "warning: launcher exposure directory is not on PATH; "
+                    f"add {launchers.exposure_root} to a new shell\n"
+                )
+        else:
+            operation = getattr(controller, args.command)
+            result = operation(request)
         output.write(_transaction_message(result))
         return 0
     except ManagedRuntimeError as exc:
@@ -418,11 +434,16 @@ def _acquire_verified_artifacts(
                 manifest.target.target_id,
             )
         )
-    destination = Path(paths.install_root) / "downloads" / manifest.release_id
+    # acquire_online may change only its own destination directory, so both
+    # parent levels of the download cache are prepared here.
+    install_root = Path(paths.install_root)
+    downloads_root = install_root / "downloads"
+    _ensure_real_directory(install_root, "install root", parents=True)
+    _ensure_real_directory(downloads_root, "root", parents=False)
     return acquire_online(
         OnlineAcquisitionRequest(
             manifest,
-            destination,
+            downloads_root / manifest.release_id,
             manifest.target.target_id,
         ),
         transport=context.transport,
@@ -502,6 +523,45 @@ def _require_real_directory(path: Path, label: str) -> None:
         raise ManagedRuntimeError(f"cannot inspect {label}") from exc
     if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
         raise ManagedRuntimeError(f"{label} must be a real directory")
+
+
+def _ensure_real_directory(path: Path, label: str, *, parents: bool) -> None:
+    """Create one download-cache directory level or prove it already is real."""
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        try:
+            path.mkdir(parents=parents, mode=0o700)
+        except FileExistsError:
+            pass
+        except PermissionError as exc:
+            raise ManagedRuntimeError(
+                f"download cache permission denied creating {label}: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise ManagedRuntimeError(
+                f"cannot create download cache {label}: {exc}"
+            ) from exc
+        try:
+            metadata = path.lstat()
+        except OSError as exc:
+            raise ManagedRuntimeError(
+                f"cannot inspect download cache {label}: {exc}"
+            ) from exc
+    except PermissionError as exc:
+        raise ManagedRuntimeError(
+            f"download cache permission denied inspecting {label}: {exc}"
+        ) from exc
+    except OSError as exc:
+        raise ManagedRuntimeError(
+            f"cannot inspect download cache {label}: {exc}"
+        ) from exc
+    if stat.S_ISLNK(metadata.st_mode):
+        raise ManagedRuntimeError(
+            f"download cache {label} must not be a symlink: {path}"
+        )
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise ManagedRuntimeError(f"download cache {label} must be a directory: {path}")
 
 
 def _read_regular_bytes(path: Path, label: str, maximum: int) -> bytes:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
+from typing import Any
 
 from PySide6.QtCore import Signal, Slot
 from PySide6.QtWidgets import (
@@ -22,7 +24,9 @@ from PySide6.QtWidgets import (
 from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import ModuleCommandGroupsEditor
 from gui_qt.module_score_table import (
+    default_score_row,
     move_score_row,
+    score_options_text,
     sync_score_table_height,
     update_score_move_actions,
 )
@@ -53,6 +57,9 @@ class QtModuleTemplateEditor(QWidget):
             raise TypeError("QtModuleTemplateEditor requires LanguageController")
         self.language = language
         self._baseline = QCModule(name="", label="")
+        # Who stores a candidate for save_now and says whether it did (a host
+        # sets it); saveRequested alone carries no answer.
+        self._save_handler: Callable[[QCModule], Any] | None = None
         self.setObjectName("moduleTemplateEditor")
         self.setProperty("surface", "true")
         self._build_ui()
@@ -125,6 +132,9 @@ class QtModuleTemplateEditor(QWidget):
         self.module_control = QCheckBox(self.viewer_group)
         viewer_layout.addWidget(self.module_control)
         layout.addWidget(self.viewer_group)
+        # Spare height (a maximized window) goes here, not between sections;
+        # the error line and the buttons stay at the bottom.
+        layout.addStretch(1)
 
         self.error_label = QLabel(self)
         self.error_label.setProperty("role", "error")
@@ -142,7 +152,7 @@ class QtModuleTemplateEditor(QWidget):
         layout.addLayout(actions)
 
         self.add_score_button.clicked.connect(
-            lambda: self._append_score_row(("Quality", "Poor,Fair,Good"))
+            lambda: self._append_score_row(default_score_row(self.language))
         )
         self.remove_score_button.clicked.connect(self._remove_current_score)
         self.move_score_up_button.clicked.connect(
@@ -199,8 +209,9 @@ class QtModuleTemplateEditor(QWidget):
     def clear(self) -> None:
         """Install one blank baseline for creating a template."""
 
-        self.load_module(QCModule(name="", label=""))
-        self._append_score_row(("Quality", "Poor,Fair,Good"))
+        # New templates close earlier viewers by default (Patterns R2-10e).
+        self.load_module(QCModule(name="", label="", control=True))
+        self._append_score_row(default_score_row(self.language))
 
     def load_module(self, module: QCModule) -> None:
         """Load one detached baseline; hidden fields are retained on save."""
@@ -255,7 +266,14 @@ class QtModuleTemplateEditor(QWidget):
             if not label and not values:
                 continue
             key = str(len(module.scores) + 1)
-            module.scores[key] = Score(key, label, values, values)
+            # 分值同样不过保存门：按手册的三种写法展开（范围、数量、逗号选项）。
+            # 畸形写法抛 ValueError，由 _request_save 显示，不发出保存请求。
+            module.scores[key] = Score(
+                key,
+                label,
+                values,
+                score_options_text(row + 1, values),
+            )
         module.tags = {}
         for label in self.tag_editor.tags():
             key = str(len(module.tags) + 1)
@@ -274,7 +292,7 @@ class QtModuleTemplateEditor(QWidget):
     def discard(self) -> None:
         self.load_module(self._baseline)
         if not self._baseline.name and not self.score_table.rowCount():
-            self._append_score_row(("Quality", "Poor,Fair,Good"))
+            self._append_score_row(default_score_row(self.language))
 
     @Slot()
     def _request_save(self) -> None:
@@ -284,6 +302,32 @@ class QtModuleTemplateEditor(QWidget):
             self.set_error(str(exc))
             return
         self.saveRequested.emit(candidate)
+
+    def set_save_handler(self, handler: Callable[[QCModule], Any]) -> None:
+        """Say who stores a candidate for ``save_now`` and whether it did.
+
+        ``handler(candidate)`` returns False when nothing was stored; the
+        reason is shown as for the Save button. Setting one also gives the
+        debug window "Apply and save module"; without one it ends with
+        "Apply".
+        """
+
+        if not callable(handler):
+            raise TypeError("save handler must be callable")
+        self._save_handler = handler
+        self.command_editor.set_apply_saver(self.save_now)
+
+    def save_now(self) -> bool:
+        """Save as the Save button does; False when not stored, the form keeping its input."""
+
+        try:
+            candidate = self.candidate()
+        except Exception as exc:
+            self.set_error(str(exc))
+            return False
+        if self._save_handler is None:
+            raise RuntimeError("module template editor has no save handler")
+        return self._save_handler(candidate) is not False
 
     def set_error(self, message: str) -> None:
         text = str(message).strip()
@@ -320,6 +364,7 @@ class QtModuleTemplateEditor(QWidget):
         self.module_command_hint.setText(tr("cross.command_groups_hint"))
         self.command_editor.retranslate_ui()
         self.module_control.setText(tr("cross.viewer_control"))
+        self.module_control.setToolTip(tr("cross.viewer_control_tooltip"))
         self.discard_button.setText(tr("cross.discard"))
         self.save_button.setText(tr("cross.save_module"))
         self.setAccessibleName(tr("cross.module_editor_accessible"))

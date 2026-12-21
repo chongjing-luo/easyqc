@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import replace
+import threading
 from typing import Any
 
 import numpy as np
@@ -135,9 +136,13 @@ class TableViewService:
         self._source = source.copy(deep=True)
         self._formula_masks: dict[tuple[str, int], pd.Series] = {}
         self._formula_values: dict[tuple[str, int], pd.Series] = {}
+        self._filled_masks: dict[str, np.ndarray] = {}
         self._distinct_value_limit = distinct_value_limit
-        self._profiles = self._profile_columns()
-        self._profile_by_name = {profile.name: profile for profile in self._profiles}
+        # Profiling every column (one nunique each) is the expensive part of
+        # building a service, and only the GUI needs most of it. The profiles
+        # are computed by the first ``.profiles`` reader instead.
+        self._profile_lock = threading.Lock()
+        self._profiles: tuple[ColumnProfile, ...] | None = None
         self._easyqcid_identities = self._normalized_source_identities("easyqcid")
         self._identity_positions = self._build_identity_positions(
             self._easyqcid_identities
@@ -149,7 +154,17 @@ class TableViewService:
 
     @property
     def profiles(self) -> tuple[ColumnProfile, ...]:
-        return self._profiles
+        """Column profiles of the source: computed by the first reader, then cached.
+
+        A background ``prepare_*`` reads this once before the GUI thread gets
+        the service, so the GUI never pays for the profiles. The lock makes
+        concurrent first readers compute them once and share one result.
+        """
+
+        with self._profile_lock:
+            if self._profiles is None:
+                self._profiles = self._profile_columns()
+            return self._profiles
 
     @property
     def source_total(self) -> int:
@@ -215,6 +230,42 @@ class TableViewService:
             matched_total=len(source_positions),
             state=normalized,
         )
+
+    def blank_columns(
+        self,
+        result: TableViewResult,
+        columns: tuple[str, ...] | list[str],
+    ) -> tuple[str, ...]:
+        """Return the ``columns`` that are blank in every row of ``result``.
+
+        A cell is blank when it is missing or text that is empty after
+        trimming spaces. A result without rows has no blank columns (nothing
+        is known about them), so nothing would be hidden.
+        """
+
+        self._validate_result(result)
+        positions = result.source_positions
+        if not len(positions):
+            return ()
+        blank: list[str] = []
+        for column in columns:
+            if column not in self._source.columns:
+                raise TableViewError(f"列不存在: {column}")
+            if not self._filled_mask(column)[positions].any():
+                blank.append(column)
+        return tuple(blank)
+
+    def _filled_mask(self, column: str) -> np.ndarray:
+        cached = self._filled_masks.get(column)
+        if cached is not None:
+            return cached
+        series = self._source[column]
+        filled = series.notna().to_numpy(dtype=bool)
+        if series.dtype == object or isinstance(series.dtype, pd.StringDtype):
+            text = series.astype("string").str.strip()
+            filled &= text.ne("").fillna(False).to_numpy(dtype=bool)
+        self._filled_masks[column] = filled
+        return filled
 
     def get_window(
         self,
@@ -579,13 +630,19 @@ class TableViewService:
                 value=text,
             )
         self._require_column(condition.column)
-        profile = self._profile_by_name[condition.column]
+        # Only the kind is needed here. Deriving it from the column's dtype
+        # does not profile the table; reading ``self.profiles`` would.
+        kind = self._column_kind(condition.column, self._source[condition.column])
         operator = condition.operator.strip().lower()
-        if operator not in _OPERATORS_BY_KIND[profile.kind]:
+        if operator not in _OPERATORS_BY_KIND[kind]:
             raise TableViewError(
-                f"列 '{condition.column}' ({profile.kind.value}) 不支持筛选操作符 '{condition.operator}'"
+                f"列 '{condition.column}' ({kind.value}) 不支持筛选操作符 '{condition.operator}'"
             )
-        value = None if operator in _VALUELESS_OPERATORS else self._normalize_value(profile, operator, condition.value)
+        value = (
+            None
+            if operator in _VALUELESS_OPERATORS
+            else self._normalize_value(condition.column, kind, operator, condition.value)
+        )
         return replace(condition, operator=operator, value=value)
 
     def _normalize_filter_expression(
@@ -671,32 +728,32 @@ class TableViewService:
             )
         return join
 
-    def _normalize_value(self, profile: ColumnProfile, operator: str, value: Any) -> Any:
+    def _normalize_value(self, name: str, kind: ColumnKind, operator: str, value: Any) -> Any:
         if operator in {"in", "not_in"}:
             values = [part.strip() for part in value.split(",")] if isinstance(value, str) else list(value or ())
             if not values:
-                raise TableViewError(f"筛选列 '{profile.name}' 的值列表不能为空")
-            return tuple(self._normalize_scalar(profile, item) for item in values)
+                raise TableViewError(f"筛选列 '{name}' 的值列表不能为空")
+            return tuple(self._normalize_scalar(name, kind, item) for item in values)
         if operator == "between":
             values = [part.strip() for part in value.split(",")] if isinstance(value, str) else list(value or ())
             if len(values) != 2:
-                raise TableViewError(f"筛选列 '{profile.name}' 的区间必须包含两个值")
-            return tuple(self._normalize_scalar(profile, item) for item in values)
+                raise TableViewError(f"筛选列 '{name}' 的区间必须包含两个值")
+            return tuple(self._normalize_scalar(name, kind, item) for item in values)
         if value is None or (isinstance(value, str) and not value.strip()):
-            raise TableViewError(f"筛选列 '{profile.name}' 的值不能为空")
-        return self._normalize_scalar(profile, value)
+            raise TableViewError(f"筛选列 '{name}' 的值不能为空")
+        return self._normalize_scalar(name, kind, value)
 
     @staticmethod
-    def _normalize_scalar(profile: ColumnProfile, value: Any) -> Any:
-        if profile.kind == ColumnKind.TEXT:
+    def _normalize_scalar(name: str, kind: ColumnKind, value: Any) -> Any:
+        if kind == ColumnKind.TEXT:
             return str(value)
-        if profile.kind == ColumnKind.NUMBER:
+        if kind == ColumnKind.NUMBER:
             try:
                 number = float(value)
             except (TypeError, ValueError) as exc:
-                raise TableViewError(f"列 '{profile.name}' 需要数值，收到: {value!r}") from exc
+                raise TableViewError(f"列 '{name}' 需要数值，收到: {value!r}") from exc
             return int(number) if number.is_integer() else number
-        if profile.kind == ColumnKind.BOOLEAN:
+        if kind == ColumnKind.BOOLEAN:
             if isinstance(value, bool):
                 return value
             normalized = str(value).strip().lower()
@@ -704,11 +761,11 @@ class TableViewService:
                 return True
             if normalized in {"false", "0", "no", "n", "否"}:
                 return False
-            raise TableViewError(f"列 '{profile.name}' 需要 true/false，收到: {value!r}")
+            raise TableViewError(f"列 '{name}' 需要 true/false，收到: {value!r}")
         try:
             return pd.to_datetime(value, errors="raise")
         except (TypeError, ValueError) as exc:
-            raise TableViewError(f"列 '{profile.name}' 需要日期/时间，收到: {value!r}") from exc
+            raise TableViewError(f"列 '{name}' 需要日期/时间，收到: {value!r}") from exc
 
     def _evaluate_formula(self, text: str, noun: str) -> pd.Series:
         """Evaluate ``text`` over the whole source; any row error is reported.

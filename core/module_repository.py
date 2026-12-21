@@ -17,7 +17,7 @@ from core.rating_write_lock import (
     rating_write_lock,
 )
 from models.qcmodule import QCModule
-from utils.file_utils import FileUtils
+from utils.file_utils import FileUtils, UnparsableFileError
 
 
 MODULE_FILE_SCHEMA_VERSION = 1
@@ -26,6 +26,47 @@ ModuleScope = Literal["template", "project"]
 
 class ModuleRepositoryError(ValueError):
     """Raised when a module catalog or record violates its file contract."""
+
+
+class _UnrecognizedCatalogEntryError(ModuleRepositoryError):
+    """A catalog entry that is not a module file at all (a stray or backup file)."""
+
+
+class _InvalidModuleContentError(ModuleRepositoryError):
+    """A module file whose ``module`` object is not a valid module.
+
+    The sentence does not name the file. The callers know the path and put it
+    into the sentence with ``in_file``, so that the whole sentence stays one
+    sentence (English mode translates a sentence that starts with a path only
+    up to the path).
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"模块文件内容不合法：{reason}")
+        self.reason = reason
+
+    def in_file(self, path: object) -> str:
+        return f"模块文件 {path} 内容不合法：{self.reason}"
+
+
+_SYSTEM_STRAY_FILE_NAMES = frozenset({".DS_Store", "Thumbs.db"})
+_SYSTEM_STRAY_FILE_PREFIXES = ("~$", "._")
+
+
+def is_system_stray_file(path: Path) -> bool:
+    """Tell an OS or office scratch file from anything a user may own.
+
+    ``.DS_Store`` (macOS Finder), ``Thumbs.db`` (Windows Explorer), ``~$``
+    prefixes (Microsoft Office lock files) and ``._`` prefixes (AppleDouble
+    sidecars) are written by the system, hold no EasyQC data and come back
+    on their own. Nothing here deletes or moves them; a caller that skips
+    one only declines to read it.
+    """
+
+    name = path.name
+    return name in _SYSTEM_STRAY_FILE_NAMES or name.startswith(
+        _SYSTEM_STRAY_FILE_PREFIXES
+    )
 
 
 @dataclass(frozen=True)
@@ -108,7 +149,7 @@ class ModuleRecord:
         try:
             module = QCModule.from_legacy_dict(deepcopy(raw_module))
         except (KeyError, TypeError, ValueError) as exc:
-            raise ModuleRepositoryError(f"invalid QCModule payload: {exc}") from exc
+            raise _InvalidModuleContentError(str(exc)) from exc
         return cls.create(
             module,
             scope=scope,
@@ -156,10 +197,21 @@ class ModuleRepository:
                 f"{exc}"
             ) from exc
 
-    def snapshot(self) -> ModuleCatalogSnapshot:
-        """Read a detached catalog while retaining path-scoped sibling errors."""
+    def snapshot(
+        self, *, missing: Literal["empty", "error"] = "empty"
+    ) -> ModuleCatalogSnapshot:
+        """Read a detached catalog while retaining path-scoped sibling errors.
+
+        A catalog that does not exist yet reads as empty: a first publication
+        has nothing to replace. ``missing="error"`` refuses it instead, for a
+        caller that relies on the catalog still being there.
+        """
 
         if not self.root.exists():
+            if missing == "error":
+                raise ModuleRepositoryError(
+                    f"module repository is missing: {self.root}"
+                )
             return ModuleCatalogSnapshot(records=(), errors=())
         if not self.root.is_dir():
             error = ModuleFileError(
@@ -171,18 +223,30 @@ class ModuleRepository:
         records: list[ModuleRecord] = []
         errors: list[ModuleFileError] = []
         # Replacing a catalog owns the entire directory. Never omit an entry
-        # from validation that a later directory replacement would discard.
+        # from validation that a later directory replacement would discard,
+        # except the system's own scratch files: they hold nothing of the
+        # user's and are skipped without being read.
         for path in sorted(self.root.iterdir(), key=lambda item: item.name):
             try:
-                if path.suffix != ".json" or path.is_symlink() or not path.is_file():
-                    raise ModuleRepositoryError(
-                        "module catalog entry must be a regular lowercase .json file"
+                if not path.is_symlink() and path.is_file() and is_system_stray_file(path):
+                    continue
+                if not _is_module_file_entry(path):
+                    raise _UnrecognizedCatalogEntryError(
+                        "模块目录里有不认识的文件："
+                        f"{path.name}。EasyQC 只认文件名是模块编号的小写 .json 文件；"
+                        "备份或副本请移出这个目录，改过名的模块文件请改回原名"
                     )
                 record = self._read_path(path)
             except (OSError, ValueError, TypeError) as exc:
-                errors.append(
-                    ModuleFileError(path, f"{path.name}: {exc}")
+                # These sentences already name the file; no name prefix again.
+                message = (
+                    str(exc)
+                    if isinstance(exc, (_UnrecognizedCatalogEntryError, UnparsableFileError))
+                    else exc.in_file(path.name)
+                    if isinstance(exc, _InvalidModuleContentError)
+                    else f"{path.name}: {exc}"
                 )
+                errors.append(ModuleFileError(path, message))
                 continue
             records.append(record)
 
@@ -217,7 +281,15 @@ class ModuleRepository:
         try:
             return self._read_path(path)
         except (OSError, ValueError, TypeError) as exc:
-            raise ModuleRepositoryError(f"{path}: {exc}") from exc
+            # A file that cannot be parsed says so with its path already.
+            message = (
+                str(exc)
+                if isinstance(exc, UnparsableFileError)
+                else exc.in_file(path)
+                if isinstance(exc, _InvalidModuleContentError)
+                else f"{path}: {exc}"
+            )
+            raise ModuleRepositoryError(message) from exc
 
     def save(self, record: ModuleRecord) -> ModuleRecord:
         """Atomically persist one record and return a detached saved value."""
@@ -328,10 +400,6 @@ class ModuleRepository:
         """Atomically replace the complete directory with validated records."""
 
         normalized = tuple(self._validated_record(record) for record in records)
-        if not normalized:
-            raise ModuleRepositoryError(
-                "module catalog must contain at least one module"
-            )
         current = self.snapshot()
         if current.errors:
             raise ModuleRepositoryError(
@@ -360,10 +428,14 @@ class ModuleRepository:
         self.root.parent.mkdir(parents=True, exist_ok=True)
         transaction_id = str(uuid4())
         staging = self.root.parent / f".{self.root.name}.stage.{transaction_id}"
-        backup = self.root.parent / f".{self.root.name}.backup.{transaction_id}"
+        backup = self.root.parent / (
+            f"{self.backup_dir_prefix(self.root.name)}{transaction_id}"
+        )
         staging_repository = ModuleRepository(staging, scope=self.scope)
         moved_original = False
         try:
+            # A project may have no modules; the directory still exists.
+            staging.mkdir(parents=True, exist_ok=False)
             for record in normalized:
                 staging_repository._write_record(record)
             staged = staging_repository.snapshot()
@@ -406,6 +478,22 @@ class ModuleRepository:
                 shutil.rmtree(staging)
             if backup.exists() and not moved_original:
                 shutil.rmtree(backup)
+
+    @staticmethod
+    def backup_dir_prefix(directory_name: str) -> str:
+        """Prefix of the backup ``_replace_records`` parks beside a catalog."""
+        return f".{directory_name}.backup."
+
+    def backup_directories(self) -> tuple[Path, ...]:
+        """Return every backup parked beside this catalog; nothing is touched."""
+        prefix = self.backup_dir_prefix(self.root.name)
+        return tuple(
+            sorted(
+                path
+                for path in self.root.parent.iterdir()
+                if path.name.startswith(prefix) and path.is_dir()
+            )
+        )
 
     def remove_catalog(self) -> bool:
         """Remove this exact owned module directory for transaction rollback."""
@@ -579,10 +667,6 @@ class ModuleRepository:
                 "module catalog contains errors: "
                 + "; ".join(error.message for error in snapshot.errors)
             )
-        if not snapshot.records:
-            raise ModuleRepositoryError(
-                "module catalog must contain at least one module"
-            )
         return snapshot.records
 
     def _records_from_settings(
@@ -595,10 +679,6 @@ class ModuleRepository:
             ordered = sorted(modules.items(), key=lambda item: int(item[0]))
         except (TypeError, ValueError) as exc:
             raise ModuleRepositoryError("legacy module keys must be integers") from exc
-        if not ordered:
-            raise ModuleRepositoryError(
-                "legacy qcmodule must contain at least one module"
-            )
         for key, _ in ordered:
             if str(int(key)) != str(key):
                 raise ModuleRepositoryError(
@@ -693,6 +773,25 @@ def _case_insensitive_duplicates(values) -> tuple[str, ...]:
     return tuple(sorted(duplicates, key=str.casefold))
 
 
+def _is_module_file_entry(path: Path) -> bool:
+    """Tell a ``<module_id>.json`` regular file from every other entry.
+
+    The stem is held to the canonical lowercase UUID that ``_read_path``
+    derives from the record, so no entry this rejects was ever accepted:
+    ``_read_path`` refuses any other file name. The check only comes before
+    the file is read, so a stray ``.json`` (a backup copy, a renamed file) is
+    reported as unrecognized instead of as a JSON or file-name failure.
+    """
+
+    if path.suffix != ".json" or path.is_symlink() or not path.is_file():
+        return False
+    try:
+        _canonical_module_id(path.stem)
+    except ModuleRepositoryError:
+        return False
+    return True
+
+
 __all__ = [
     "MODULE_FILE_SCHEMA_VERSION",
     "ModuleCatalogSnapshot",
@@ -700,4 +799,5 @@ __all__ = [
     "ModuleRecord",
     "ModuleRepository",
     "ModuleRepositoryError",
+    "is_system_stray_file",
 ]

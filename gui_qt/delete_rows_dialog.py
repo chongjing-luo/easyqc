@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.independent_windows import make_independent
 from gui_qt.filter_panel import FilterPanel
 from gui_qt.theme import set_button_role
 from models.table_view_state import ColumnProfile, FilterExpression
@@ -33,7 +34,7 @@ class DeleteRowsDialog(QDialog):
         self.setObjectName("deleteRowsDialog")
         self.setWindowTitle("按条件删除行")
         self.setAccessibleName("按筛选条件删除表格行")
-        self.setModal(True)
+        make_independent(self)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._delete_pending = False
 

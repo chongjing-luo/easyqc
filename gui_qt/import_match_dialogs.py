@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.subject_import import ImportChanges
-from gui_qt.i18n import protect_user_text, translate_ui_text
+from gui_qt.independent_windows import make_independent
+from gui_qt.i18n import list_separator, protect_user_text, translate_ui_text
 
 MAX_CHANGE_ROWS = 2000
 
@@ -36,7 +37,7 @@ class ImportColumnsDialog(QDialog):
         super().__init__(parent)
         self.setObjectName("importColumnsDialog")
         self.setWindowTitle(translate_ui_text("写入的列"))
-        self.setModal(True)
+        make_independent(self)
         layout = QVBoxLayout(self)
         hint = QLabel(translate_ui_text("只写入勾选的列；不勾选的列留在导入表中，不写入质控总名单。"), self)
         hint.setWordWrap(True)
@@ -99,6 +100,7 @@ class ImportChangesDialog(QDialog):
 
     def __init__(self, changes: ImportChanges, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        make_independent(self)
         self.setObjectName("importChangesDialog")
         self.setWindowTitle(translate_ui_text("会改动的已有值"))
         layout = QVBoxLayout(self)
@@ -106,7 +108,7 @@ class ImportChangesDialog(QDialog):
         if changes.total:
             summary = translate_ui_text("共 {count} 处：{columns}").format(
                 count=f"{changes.total:,}",
-                columns=translate_ui_text("、").join(
+                columns=list_separator().join(
                     translate_ui_text("{column} {count} 处").format(
                         column=change.column, count=f"{change.count:,}"
                     )

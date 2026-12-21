@@ -198,6 +198,14 @@ def _open_external(p: QPainter) -> None:
     _line(p, 19.0, 5.0, 11.5, 12.5)
 
 
+def _window_return(p: QPainter) -> None:
+    """A page coming back into its window (the reverse of open-external)."""
+
+    _polyline(p, (11.0, 5.0), (6.0, 5.0), (5.0, 6.0), (5.0, 18.0), (6.0, 19.0), (18.0, 19.0), (19.0, 18.0), (19.0, 13.0))
+    _polyline(p, (11.5, 7.5), (11.5, 12.5), (16.5, 12.5))
+    _line(p, 19.0, 5.0, 11.5, 12.5)
+
+
 def _journal(p: QPainter) -> None:
     p.drawRoundedRect(QRectF(5.0, 3.4, 14.4, 17.2), 2.2, 2.2)
     _line(p, 8.6, 3.4, 8.6, 20.6)
@@ -331,6 +339,7 @@ GLYPHS: dict[str, _Painter] = {
     "sliders": _sliders,
     "table": _table,
     "trash": _trash,
+    "window-return": _window_return,
 }
 
 

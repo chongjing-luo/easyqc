@@ -5,7 +5,8 @@ from __future__ import annotations
 import operator as scalar_operator
 import re
 from dataclasses import dataclass
-from typing import Final
+from functools import lru_cache
+from typing import Final, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -165,6 +166,683 @@ def _string_operand(operand: FormulaEvaluation) -> tuple[pd.Series, pd.Series]:
     errors = operand.errors.copy()
     values = operand.values.astype("string").mask(errors.notna(), pd.NA)
     return values, errors
+
+
+def _is_missing_cell(value: object) -> bool:
+    """Whether one row-mode argument cell is empty.
+
+    ``to_numpy(na_value=None)`` turns most missing cells into ``None``, but a
+    ``NaT`` in a numpy datetime64 / timedelta64 column stays ``NaT``.
+    """
+
+    if value is None or value is pd.NaT or value is pd.NA:
+        return True
+    return isinstance(value, float) and value != value
+
+
+# ---- catastrophic backtracking guard for user regexes (M-24) ---------------
+#
+# ``re`` cannot interrupt a match, so a pattern whose structure lets one piece
+# of text be split in exponentially many ways freezes the window for good. The
+# guard reads the parser tree of a pattern and refuses the structures that
+# create such a split inside an endless repetition: a round that can end with a
+# character the next round starts with, two neighbours inside a round that can
+# take the same character, and two alternatives that match the same text. It
+# never runs the pattern. Whatever it cannot reason about is let through, so it
+# narrows the hazard instead of removing it.
+
+
+class _CharClass(NamedTuple):
+    """One single-character matcher and the code points worth trying on it."""
+
+    text: str
+    flags: int
+    hints: tuple[int, ...]
+    exact: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Part:
+    """What one sub-expression can match, in terms of character classes.
+
+    ``head`` is what a match can start with, ``cont_any`` what it can still
+    consume at any complete state and ``cont_ne`` the same at a complete state
+    reached after consuming at least one character. A set is None when the
+    structure is unknown; an unknown set never matches anything.
+    """
+
+    text: str
+    kind: str  # seq | alt | cond | rep | group | atomic | look | single | ref | zero | opaque
+    children: tuple[_Part, ...]
+    minimum: int = 0
+    maximum: int = 0
+    unbounded: bool = False
+    possessive: bool = False
+    single: frozenset[_CharClass] | None = None
+    head: frozenset[_CharClass] | None = None
+    nullable_plain: bool = False
+    can_nonempty: bool = False
+    cont_any: frozenset[_CharClass] | None = None
+    cont_ne: frozenset[_CharClass] | None = None
+    shape: tuple = ()
+    alternatives: tuple[str, ...] | None = None
+    fixed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _RegexHazard:
+    kind: str  # loop | adjacent | branches
+    unit: str
+    left: str
+    right: str
+    witness: str
+
+
+# Trial characters for the intersection of two class sets, one for every
+# region of the \d / \w / \s partition and a few non-ASCII ones. No CJK: ranges
+# and literals of the pattern themselves supply their own code points.
+_PROBE_CHARS: Final = (
+    "0123456789"
+    "abcdefgzABCDFGZ_"
+    " .,;:!?@#$%^&*()-+=[]{}<>|/\\\"'`~"
+    "\n\t\r\f\v\x1c\x85\xa0"
+    "éÉñÑß"
+    "あア۰۹²"
+    "\u0301\U0001F600\x00\x7f"
+)
+_MAX_REPEAT: Final = 2**32 - 1
+_NO_CLASSES: Final = frozenset()
+_CATEGORY_LETTERS: Final = {
+    "DIGIT": "d",
+    "NOT_DIGIT": "D",
+    "WORD": "w",
+    "NOT_WORD": "W",
+    "SPACE": "s",
+    "NOT_SPACE": "S",
+}
+_ANCHOR_TEXT: Final = {
+    "AT_BEGINNING": "^",
+    "AT_BEGINNING_STRING": r"\A",
+    "AT_BOUNDARY": r"\b",
+    "AT_END": "$",
+    "AT_END_STRING": r"\Z",
+    "AT_NON_BOUNDARY": r"\B",
+}
+
+
+def _class_member(code: int) -> str:
+    char = chr(code)
+    if char.isascii() and char.isalnum():
+        return char
+    return "\\U%08x" % code
+
+
+def _range_hints(low: int, high: int) -> list[int]:
+    """Code points of a range worth trying: both ends, a spread, all of Latin-1."""
+
+    if high - low <= 64:
+        return list(range(low, high + 1))
+    hints = {low, high}
+    hints.update(range(low, high + 1, max(1, (high - low) // 16)))
+    if low <= 0xFF:
+        hints.update(range(low, min(high, 0xFF) + 1))
+    return sorted(hints)
+
+
+def _category_text(name: str) -> str | None:
+    for prefix in ("CATEGORY_UNI_", "CATEGORY_"):
+        if name.startswith(prefix):
+            letter = _CATEGORY_LETTERS.get(name[len(prefix):])
+            return None if letter is None else "\\" + letter
+    return None
+
+
+def _in_classes(items: list, flags: int) -> tuple[frozenset[_CharClass] | None, str]:
+    """The classes of a ``[...]`` node; ``(None, "")`` when it is not understood."""
+
+    members: list[str] = []
+    hints: list[int] = []
+    negated = False
+    for op, value in items:
+        name = op.name
+        if name == "NEGATE":
+            negated = True
+        elif name == "LITERAL":
+            members.append(_class_member(value))
+            hints.append(value)
+        elif name == "RANGE":
+            low, high = value
+            members.append(f"{_class_member(low)}-{_class_member(high)}")
+            hints.extend(_range_hints(low, high))
+        elif name == "CATEGORY":
+            letter = _category_text(value.name)
+            if letter is None:
+                return None, ""
+            members.append(letter)
+        else:
+            return None, ""
+    exact = None
+    if negated:
+        text = "[^" + "".join(members) + "]"
+    elif len(members) == 1:
+        text = members[0]
+        if items[0][0].name == "LITERAL" and not flags & re.IGNORECASE:
+            exact = items[0][1]
+    else:
+        text = "[" + "".join(members) + "]"
+    return frozenset({_CharClass(text, flags, tuple(hints), exact)}), text
+
+
+def _single_part(classes: frozenset[_CharClass] | None, text: str) -> _Part:
+    return _Part(
+        text=text,
+        kind="single",
+        children=(),
+        single=classes,
+        head=classes,
+        can_nonempty=True,
+        cont_any=_NO_CLASSES,
+        cont_ne=_NO_CLASSES,
+        shape=(
+            "single",
+            None if classes is None else frozenset((c.text, c.flags) for c in classes),
+        ),
+        fixed=True,
+    )
+
+
+def _zero_part(text: str, kind: str = "zero", children: tuple[_Part, ...] = ()) -> _Part:
+    return _Part(
+        text=text,
+        kind=kind,
+        children=children,
+        head=_NO_CLASSES,
+        cont_any=_NO_CLASSES,
+        cont_ne=_NO_CLASSES,
+        shape=(kind, text),
+        fixed=True,
+    )
+
+
+def _opaque_part() -> _Part:
+    return _Part(
+        text="",
+        kind="opaque",
+        children=(),
+        head=None,
+        can_nonempty=True,
+        cont_any=None,
+        cont_ne=None,
+        shape=("opaque",),
+    )
+
+
+@lru_cache(maxsize=1024)
+def _class_matcher(text: str, flags: int):
+    """``fullmatch`` of one character class, compiled once per class."""
+
+    return re.compile(text, flags).fullmatch
+
+
+def _classes_match(classes: frozenset[_CharClass], char: str) -> bool:
+    # A set holds the alternatives of a union: one matching class is enough.
+    return any(_class_matcher(item.text, item.flags)(char) for item in classes)
+
+
+def _common_char(left, right) -> str | None:
+    """A character both class sets match, or None when there is none."""
+
+    if not left or not right:
+        return None
+    if len(left) == len(right) == 1:
+        first, second = next(iter(left)).exact, next(iter(right)).exact
+        if first is not None and second is not None and first != second:
+            return None
+    seen: set[str] = set()
+    candidates = [chr(code) for item in (*left, *right) for code in item.hints]
+    candidates.extend(_PROBE_CHARS)
+    for char in candidates:
+        if char not in seen:
+            seen.add(char)
+            if _classes_match(left, char) and _classes_match(right, char):
+                return char
+    return None
+
+
+def _union(*sets):
+    result: frozenset = _NO_CLASSES
+    for item in sets:
+        if item is None:
+            return None
+        result = result | item
+    return result
+
+
+def _seq_alternatives(parts: tuple[_Part, ...]) -> tuple[str, ...] | None:
+    """What each alternative matches when a sequence ends with an alternation.
+
+    The parser hoists a common prefix out of the alternatives (``(a|a)`` is
+    parsed as ``a(?:|)``); when one alternative is empty the prefix is put
+    back, so the text still names what each alternative matches.
+    """
+
+    if not parts or parts[-1].kind != "alt":
+        return None
+    if not any(branch.nullable_plain for branch in parts[-1].children):
+        return None
+    prefix = "".join(child.text for child in parts[:-1])
+    return tuple(prefix + branch.text for branch in parts[-1].children)
+
+
+def _seq(parts: tuple[_Part, ...]) -> _Part:
+    head: frozenset = _NO_CLASSES
+    cont_any: frozenset = _NO_CLASSES
+    cont_ne: frozenset = _NO_CLASSES
+    nonempty_before = False
+    nullable = True
+    leading = True
+    for part in parts:
+        if leading:
+            head = _union(head, part.head)
+            leading = part.nullable_plain
+        cont_any = _union(
+            part.cont_any,
+            (cont_any | part.head) if part.nullable_plain else _NO_CLASSES,
+        )
+        if part.nullable_plain and not nonempty_before and not part.can_nonempty:
+            cont_ne = _NO_CLASSES
+        else:
+            cont_ne = _union(
+                part.cont_ne,
+                (part.cont_any | part.head | cont_ne) if part.nullable_plain else _NO_CLASSES,
+            )
+        nonempty_before = nonempty_before or part.can_nonempty
+        nullable = nullable and part.nullable_plain
+    alternatives = _seq_alternatives(parts)
+    if alternatives is None:
+        text = "".join(part.text for part in parts)
+    else:
+        text = "(?:" + "|".join(alternatives) + ")"
+    return _Part(
+        text=text,
+        kind="seq",
+        children=parts,
+        head=head,
+        nullable_plain=nullable,
+        can_nonempty=nonempty_before,
+        cont_any=cont_any,
+        cont_ne=cont_ne,
+        shape=("seq", tuple(part.shape for part in parts)),
+        alternatives=alternatives,
+        fixed=all(part.fixed for part in parts),
+    )
+
+
+def _alt(branches: tuple[_Part, ...], text: str, kind: str = "alt") -> _Part:
+    head: frozenset = _NO_CLASSES
+    cont_any: frozenset = _NO_CLASSES
+    cont_ne: frozenset = _NO_CLASSES
+    for index, branch in enumerate(branches):
+        head = _union(head, branch.head)
+        cont_any = _union(cont_any, branch.cont_any)
+        cont_ne = _union(cont_ne, branch.cont_ne)
+        if branch.nullable_plain:
+            # Having matched nothing, a branch can give way to a later one.
+            for later in branches[index + 1:]:
+                cont_any = _union(cont_any, later.head)
+    return _Part(
+        text=text,
+        kind=kind,
+        children=branches,
+        head=head,
+        nullable_plain=any(branch.nullable_plain for branch in branches),
+        can_nonempty=any(branch.can_nonempty for branch in branches),
+        cont_any=cont_any,
+        cont_ne=cont_ne,
+        shape=(kind, tuple(branch.shape for branch in branches)),
+        alternatives=tuple(branch.text for branch in branches),
+    )
+
+
+def _repeat(child: _Part, low: int, high: int, lazy: bool, possessive: bool) -> _Part:
+    unbounded = high >= _MAX_REPEAT
+    if unbounded:
+        suffix = {0: "*", 1: "+"}.get(low, "{%d,}" % low)
+    elif high == low:
+        suffix = "{%d}" % low
+    else:
+        suffix = "{%d,%d}" % (low, high)
+    if lazy:
+        suffix += "?"
+    elif possessive:
+        suffix += "+"
+    if child.kind in {"seq", "alt", "cond"}:
+        body = "(?:%s)" % child.text
+    else:
+        body = child.text
+    # A round that has consumed something can still grow when another inner
+    # round may follow (two or more are needed for the growth to be visible).
+    extendable = high > low and (unbounded or high >= 2)
+    if possessive:
+        cont_any = cont_ne = _NO_CLASSES
+    else:
+        cont_any = _union(child.cont_any, child.head if high > low else _NO_CLASSES)
+        cont_ne = _union(child.cont_ne, child.head if extendable else _NO_CLASSES)
+    return _Part(
+        text=body + suffix,
+        kind="rep",
+        children=(child,),
+        minimum=low,
+        maximum=high,
+        unbounded=unbounded,
+        possessive=possessive,
+        single=child.single if high == 1 else None,
+        head=child.head,
+        nullable_plain=low == 0 or child.nullable_plain,
+        can_nonempty=child.can_nonempty and high >= 1,
+        cont_any=cont_any,
+        cont_ne=cont_ne,
+        shape=("rep", low, unbounded, child.shape),
+        fixed=low == high and child.fixed,
+    )
+
+
+def _class_part(op, value: int, flags: int) -> _Part:
+    name = op.name
+    if name == "LITERAL":
+        text = re.escape(chr(value))
+        exact = None if flags & re.IGNORECASE else value
+        return _single_part(frozenset({_CharClass(text, flags, (value,), exact)}), text)
+    if name == "NOT_LITERAL":
+        text = "[^%s]" % _class_member(value)
+        return _single_part(
+            frozenset({_CharClass(text, flags, (value,), None)}),
+            text,
+        )
+    if name == "ANY":
+        return _single_part(
+            frozenset({_CharClass(".", flags, (97, 10), None)}),
+            ".",
+        )
+    if name == "CATEGORY":
+        text = _category_text(value.name)
+        if text is None:
+            return _single_part(None, "")
+        return _single_part(frozenset({_CharClass(text, flags, (), None)}), text)
+    classes, text = _in_classes(value, flags)
+    return _single_part(classes, text)
+
+
+def _item(op, value, flags: int, groups: dict) -> _Part:
+    name = op.name
+    if name in {"LITERAL", "NOT_LITERAL", "ANY", "IN", "CATEGORY"}:
+        return _class_part(op, value, flags)
+    if name == "BRANCH":
+        branches = tuple(_sequence(body, flags, groups) for body in value[1])
+        return _alt(branches, "(?:" + "|".join(branch.text for branch in branches) + ")")
+    if name == "SUBPATTERN":
+        if len(value) == 4:
+            group, add, drop, body = value
+            inner = (flags | add) & ~drop
+        else:
+            group, body = value
+            inner = flags
+        child = _sequence(body, inner, groups)
+        if group is not None:
+            groups[group] = child
+        inner_text = (
+            "|".join(child.alternatives) if child.alternatives else child.text
+        )
+        text = "(" + inner_text + ")"
+        if group is None:
+            text = "(?:" + inner_text + ")"
+        return _Part(
+            text=text,
+            kind="group",
+            children=(child,),
+            single=child.single,
+            head=child.head,
+            nullable_plain=child.nullable_plain,
+            can_nonempty=child.can_nonempty,
+            cont_any=child.cont_any,
+            cont_ne=child.cont_ne,
+            shape=("group", child.shape),
+            fixed=child.fixed,
+        )
+    if name in {"MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"}:
+        low, high, body = value
+        return _repeat(
+            _sequence(body, flags, groups),
+            low,
+            high,
+            name == "MIN_REPEAT",
+            name == "POSSESSIVE_REPEAT",
+        )
+    if name == "ATOMIC_GROUP":
+        child = _sequence(value, flags, groups)
+        return _Part(
+            text="(?>" + child.text + ")",
+            kind="atomic",
+            children=(child,),
+            head=child.head,
+            nullable_plain=child.nullable_plain,
+            can_nonempty=child.can_nonempty,
+            cont_any=_NO_CLASSES,
+            cont_ne=_NO_CLASSES,
+            shape=("atomic", child.shape),
+        )
+    if name in {"ASSERT", "ASSERT_NOT"}:
+        direction, body = value
+        child = _sequence(body, flags, groups)
+        if direction >= 0:
+            opener = "(?=" if name == "ASSERT" else "(?!"
+        else:
+            opener = "(?<=" if name == "ASSERT" else "(?<!"
+        return _zero_part(opener + child.text + ")", "look", (child,))
+    if name == "GROUPREF":
+        target = groups.get(value)
+        if target is None:
+            return _opaque_part()
+        return _Part(
+            text="\\%d" % value,
+            kind="ref",
+            children=(),
+            head=target.head,
+            nullable_plain=target.nullable_plain,
+            can_nonempty=target.can_nonempty,
+            cont_any=_NO_CLASSES,
+            cont_ne=_NO_CLASSES,
+            shape=("ref",),
+        )
+    if name == "GROUPREF_EXISTS":
+        # The branch is picked by whether a group matched, not by backtracking.
+        group, yes, no = value
+        branches = [_sequence(yes, flags, groups)]
+        if no is not None:
+            branches.append(_sequence(no, flags, groups))
+        return _alt(
+            tuple(branches),
+            "(?(%d)%s)" % (group, "|".join(branch.text for branch in branches)),
+            "cond",
+        )
+    if name == "AT":
+        return _zero_part(_ANCHOR_TEXT.get(value.name, ""))
+    if name == "FAILURE":
+        return _zero_part("")
+    return _opaque_part()
+
+
+def _sequence(items, flags: int, groups: dict) -> _Part:
+    # An explicit loop, not a comprehension: one frame less per nesting level,
+    # so a pattern is never refused as too deep while ``re`` still accepts it.
+    parts = []
+    for op, value in items:
+        parts.append(_item(op, value, flags, groups))
+    if len(parts) == 1:
+        return parts[0]
+    return _seq(tuple(parts))
+
+
+def _branch_hazard(alternation: _Part, prefix: str) -> _RegexHazard | None:
+    """Two alternatives that certainly can match the same text."""
+
+    branches = alternation.children
+    for first in range(len(branches)):
+        for second in range(first + 1, len(branches)):
+            left, right = branches[first], branches[second]
+            char = "" if left.shape == right.shape else _common_char(left.single, right.single)
+            if char is not None and (char or left.shape == right.shape):
+                return _RegexHazard("branches", "", prefix + left.text, prefix + right.text, char)
+    return None
+
+
+def _ambiguity(node: _Part, follow, open_end: bool) -> _RegexHazard | None:
+    """Ambiguity inside one repeated unit.
+
+    ``follow`` is what may come right after ``node`` (None: anything) and
+    ``open_end`` says whether the end of ``node`` may also be the end of the
+    whole repeated unit. Endless repetitions are not entered: each is checked
+    as a loop of its own. Neither are possessive repetitions, atomic groups and
+    lookarounds: once matched, the engine never backtracks into them.
+    """
+
+    if node.kind == "seq":
+        items = node.children
+        running: frozenset = _NO_CLASSES
+        prefix = ""
+        for index, part in enumerate(items):
+            heads: frozenset = _NO_CLASSES
+            rest_nullable = True
+            for later in items[index + 1:]:
+                heads = _union(heads, later.head)
+                if not later.nullable_plain:
+                    rest_nullable = False
+                    break
+            if rest_nullable:
+                item_follow, item_open = _union(heads, follow), open_end
+            else:
+                item_follow, item_open = heads, False
+            if index:
+                char = _common_char(running, part.head)
+                # A fixed-length neighbour moves what follows it along by one
+                # character; when nothing there can start with what the
+                # neighbour matches, the other split dies at once.
+                if char is not None and (
+                    not part.fixed
+                    or item_open
+                    or _common_char(part.head, item_follow) is not None
+                    or _common_char(running, item_follow) is not None
+                ):
+                    return _RegexHazard(
+                        "adjacent", "", items[index - 1].text, part.text, char
+                    )
+            if part.kind == "alt":
+                found = _branch_hazard(part, prefix)
+                if found is not None:
+                    return found
+            found = _ambiguity(part, item_follow, item_open)
+            if found is not None:
+                return found
+            running = _union(
+                part.cont_any,
+                (running | part.head) if part.nullable_plain else _NO_CLASSES,
+            )
+            prefix += part.text
+        return None
+    if node.kind == "alt":
+        found = _branch_hazard(node, "")
+        if found is not None:
+            return found
+    if node.kind == "rep":
+        if node.unbounded or node.possessive:
+            return None
+        child = node.children[0]
+        again = child.head if node.maximum >= 2 else _NO_CLASSES
+        return _ambiguity(child, _union(follow, again), open_end)
+    if node.kind in {"group", "cond"}:
+        return _ambiguity(node.children[0], follow, open_end)
+    return None
+
+
+def _find_hazard(part: _Part) -> _RegexHazard | None:
+    if part.kind == "rep" and part.unbounded and not part.possessive:
+        unit = part.children[0]
+        char = _common_char(unit.cont_ne, unit.head)
+        if char is not None:
+            return _RegexHazard("loop", unit.text, "", "", char)
+        found = _ambiguity(unit, None, True)
+        if found is not None:
+            return _RegexHazard(found.kind, unit.text, found.left, found.right, found.witness)
+    for child in part.children:
+        found = _find_hazard(child)
+        if found is not None:
+            return found
+    return None
+
+
+def _pattern_parser():
+    """The module ``re`` parses patterns with (``re._parser`` since 3.11)."""
+
+    try:
+        from re import _parser
+    except ImportError:
+        try:
+            import sre_parse as _parser  # Python 3.10
+        except ImportError:
+            return None
+    return None if _parser is None else _parser
+
+
+def _regex_backtracking_hazard(name: str, pattern_text: str, flags: int) -> _RegexHazard | None:
+    """The structure of an endless repetition that splits text in too many ways.
+
+    A pattern that could not be examined is never run: the failure is loud
+    and in the same channel as every other formula error.
+    """
+
+    parser = _pattern_parser()
+    if parser is None:
+        raise FormulaValidationError(
+            f"无法检查函数 {name} 的正则表达式的结构，已拒绝执行"
+        )
+    try:
+        tree = list(parser.parse(pattern_text))
+        return _find_hazard(_sequence(tree, flags, {}))
+    except re.error as exc:  # cannot happen once re.compile accepted it
+        raise FormulaValidationError(
+            f"函数 {name} 的正则表达式无效: {exc}"
+        ) from exc
+    except RecursionError as exc:
+        raise FormulaValidationError(
+            f"无法检查函数 {name} 的正则表达式的结构，已拒绝执行"
+        ) from exc
+
+
+def _shown_char(char: str) -> str:
+    return char.encode("unicode_escape").decode("ascii")
+
+
+def _regex_hazard_message(name: str, pattern_text: str, hazard: _RegexHazard) -> str:
+    if hazard.kind == "loop":
+        detail = (
+            f"可无限重复的部分“{hazard.unit}”的结尾与下一轮的开头能匹配同样的字符"
+            f"（如“{_shown_char(hazard.witness)}”），同一段文本有很多种切法"
+        )
+    elif hazard.kind == "adjacent":
+        detail = (
+            f"可无限重复的部分“{hazard.unit}”里，“{hazard.left}”与紧随其后的“{hazard.right}”"
+            f"能匹配同样的字符（如“{_shown_char(hazard.witness)}”），同一段文本有很多种切法"
+        )
+    else:
+        detail = (
+            f"可无限重复的部分“{hazard.unit}”里有两个分支能匹配同样的文本："
+            f"“{hazard.left}”与“{hazard.right}”"
+        )
+    return (
+        f"函数 {name} 的正则表达式“{pattern_text}”可能让程序长时间卡住，已拒绝执行：{detail}。"
+        f"请改写这个正则后再试，例如把重复的字符合并进一个字符类（如把“(a+)+”写成“a+”）、"
+        f"去掉外层的重复，或合并能匹配同样文本的分支。"
+    )
 
 
 class FormulaEngine:
@@ -696,12 +1374,25 @@ class FormulaEngine:
             if isinstance(raw, pd.Series):
                 if raw.index.equals(index):
                     cells = raw.to_numpy(dtype=object, na_value=None)
-                elif len(raw) == len(index):
-                    cells = raw.to_numpy(dtype=object, na_value=None)
-                else:
+                elif len(raw) != len(index):
                     raise FormulaValidationError(
                         f"自定义函数 {function.name} 返回了 {len(raw)} 行，表格有 {len(index)} 行"
                     )
+                elif not (
+                    isinstance(raw.index, pd.RangeIndex)
+                    and raw.index.equals(pd.RangeIndex(len(raw)))
+                ):
+                    # Same length but other labels: taking the values by
+                    # position would silently put them on the wrong rows.
+                    raise FormulaValidationError(
+                        f"自定义函数 {function.name} 返回的序列要与输入的列一一对应（索引相同）"
+                    )
+                else:
+                    # A result rebuilt inside the function carries a new
+                    # RangeIndex whatever labels the table has (rows picked by
+                    # a filter keep theirs): it was made position by position,
+                    # so it is taken that way and no label can be misplaced.
+                    cells = raw.to_numpy(dtype=object, na_value=None)
             elif isinstance(raw, (list, tuple, np.ndarray, pd.api.extensions.ExtensionArray)):
                 if len(raw) != len(index):
                     raise FormulaValidationError(
@@ -731,10 +1422,7 @@ class FormulaEngine:
             if error_cells[position] is not None:
                 continue
             values = [column[position] for column in columns]
-            if any(
-                value is None or (isinstance(value, float) and value != value)
-                for value in values
-            ):
+            if any(_is_missing_cell(value) for value in values):
                 continue
             try:
                 normalized[position] = normalize_result_value(call(*values))
@@ -768,6 +1456,9 @@ class FormulaEngine:
             raise FormulaValidationError(
                 f"函数 {name} 的正则表达式无效: {exc}"
             ) from exc
+        hazard = _regex_backtracking_hazard(name, pattern_text, pattern.flags)
+        if hazard is not None:
+            raise FormulaValidationError(_regex_hazard_message(name, pattern_text, hazard))
         values, text_errors = _string_operand(args[0])
         errors = _combine_errors(text_errors, *(arg.errors for arg in args[1:]))
         mask = (values.notna() & errors.isna()).to_numpy()

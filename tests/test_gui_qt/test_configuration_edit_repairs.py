@@ -183,9 +183,9 @@ _COMMAND = 'echo "${site}";\nprintf "%s\\n" "${easyqcid}"'
 def _fill_module_draft(workspace, *, command_first):
     # _COMMAND 是 Shell 语法（; 与换行分隔），该命令组选 Shell 执行
     card = workspace.command_editor.cards[0]
-    card.shell_radio.setChecked(True)
+    card.set_values("", "shell")
     if command_first:
-        card.code_edit.setPlainText(_COMMAND)
+        card.set_values(_COMMAND, "shell")
     workspace.module_name.setText("DraftQC")
     workspace.module_label.setText("Draft complete module")
     workspace.module_rater.setText("reviewer_2")
@@ -198,7 +198,7 @@ def _fill_module_draft(workspace, *, command_first):
         workspace.score_table.setItem(row, 1, QTableWidgetItem(options))
     workspace.tag_editor.set_tags(("Needs review", "DraftOnlyTag"))
     if not command_first:
-        card.code_edit.setPlainText(_COMMAND)
+        card.set_values(_COMMAND, "shell")
 
 
 def _assert_module_complete(module):

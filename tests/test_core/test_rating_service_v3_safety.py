@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from core.rating_service import (
     RatingIdentityConflictError,
     RatingScanError,
     RatingService,
+    RatingServiceError,
 )
 from models.project import Project
 from models.rating import Rating
@@ -287,3 +290,251 @@ def test_scan_reports_casefold_identity_collision(tmp_path: Path) -> None:
     assert collisions[0].path == lower
     assert str(upper) in collisions[0].message
     assert str(lower) in collisions[0].message
+
+
+def _requested_target(project: Project, rating: Rating) -> Path:
+    return canonical_rating_path(
+        project.rating_dir,
+        RatingIdentity(rating.module_name, rating.rater, rating.easyqcid),
+    )
+
+
+@pytest.mark.parametrize(
+    "colliding_name",
+    [
+        "ANATQC-RATER_1-SUB001-SESSION-1.json",
+        "anatqc-rater_1-SUB001-session-1.json",
+        "AnatQC-RATER_1-SUB001-session-1.json",
+        "AnatQC-rater_1-SUB001-SESSION-1.json",
+        "AnatQC-rater_1-SUB001-session-1.JSON",
+    ],
+)
+def test_save_names_the_casefold_colliding_json_file_it_refuses(
+    colliding_name: str,
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    rating = _rating()
+    identity = RatingIdentity(rating.module_name, rating.rater, rating.easyqcid)
+    target = _requested_target(project, rating)
+    colliding = target.with_name(colliding_name)
+    colliding.parent.mkdir(parents=True)
+    original = json.dumps(_current_payload(rating), ensure_ascii=False)
+    colliding.write_text(original, encoding="utf-8")
+
+    with pytest.raises(RatingIdentityConflictError) as exc_info:
+        RatingService(project).save_rating(rating)
+
+    assert exc_info.value.path == target
+    assert exc_info.value.requested == identity
+    assert exc_info.value.actual is None
+    assert str(exc_info.value) == (
+        f"没有覆盖评分文件 {target}："
+        f"评分身份与已有文件 {colliding} 只差大小写"
+    )
+    assert colliding.read_text(encoding="utf-8") == original
+    # Case-insensitive filesystems resolve the requested spelling to the
+    # colliding file; what matters is that no second payload was written.
+    if target.exists():
+        assert target.samefile(colliding)
+
+
+@pytest.mark.parametrize(
+    ("lookalike_name", "is_directory"),
+    [
+        ("ANATQC-RATER_1-SUB001-SESSION-1.JSON.BAK", False),
+        ("ANATQC-RATER_1-SUB001-SESSION-1.JSON", True),
+    ],
+)
+def test_save_ignores_lookalike_names_that_are_not_json_files(
+    lookalike_name: str,
+    is_directory: bool,
+    tmp_path: Path,
+) -> None:
+    if is_directory and not _filesystem_is_case_sensitive(tmp_path):
+        pytest.skip(
+            "a directory named like the target except for case requires "
+            "a case-sensitive filesystem"
+        )
+    project = _project(tmp_path)
+    rating = _rating()
+    target = _requested_target(project, rating)
+    lookalike = target.with_name(lookalike_name)
+    lookalike.parent.mkdir(parents=True)
+    if is_directory:
+        lookalike.mkdir()
+    else:
+        lookalike.write_text("{}", encoding="utf-8")
+
+    assert RatingService(project).save_rating(rating) == target
+
+    assert json.loads(target.read_text(encoding="utf-8"))["easyqcid"] == rating.easyqcid
+    assert lookalike.is_dir() == is_directory
+    if not is_directory:
+        assert lookalike.read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize(
+    ("existing_identity", "requested_identity", "level"),
+    [
+        (("anatqc", "rater_1", "SUB001"), ("AnatQC", "rater_1", "SUB001"), "module"),
+        (("AnatQC", "RATER_1", "SUB001"), ("AnatQC", "rater_1", "SUB001"), "rater"),
+    ],
+)
+def test_save_names_the_casefold_colliding_directory_it_refuses(
+    existing_identity: tuple[str, str, str],
+    requested_identity: tuple[str, str, str],
+    level: str,
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    service = RatingService(project)
+    existing = service.save_rating(_rating(*existing_identity))
+    requested = RatingIdentity(*requested_identity)
+    requested_path = canonical_rating_path(project.rating_dir, requested)
+    if level == "module":
+        conflict = project.rating_dir / existing_identity[0]
+        reason = f"模块名与已有的 {conflict} 只差大小写"
+    else:
+        conflict = project.rating_dir / existing_identity[0] / existing_identity[1]
+        reason = f"评分者与已有的 {conflict} 只差大小写"
+
+    with pytest.raises(RatingIdentityConflictError) as exc_info:
+        service.save_rating(_rating(*requested_identity))
+
+    assert exc_info.value.path == requested_path
+    assert exc_info.value.requested == requested
+    assert exc_info.value.actual is None
+    assert str(exc_info.value) == (
+        f"没有覆盖评分文件 {requested_path}：{reason}"
+    )
+    assert existing.exists()
+
+
+def _record_stat_calls(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Return the list every stat-family call is appended to while patched.
+
+    This interpreter's pathlib talks to the kernel through ``Path._accessor``
+    (bound at import), so ``Path.exists()`` / ``Path.is_file()`` never look up
+    ``os.stat``; hooking both layers records each call exactly once.
+    """
+    calls: list[Path] = []
+
+    def spying(original):
+        def wrapper(path, *args, **kwargs):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                calls.append(Path(os.fsdecode(path)))
+            return original(path, *args, **kwargs)
+
+        return wrapper
+
+    accessor = getattr(Path, "_accessor", None)
+    if accessor is not None:
+        monkeypatch.setattr(
+            type(accessor),
+            "stat",
+            staticmethod(spying(type(accessor).stat)),
+        )
+    monkeypatch.setattr(os, "stat", spying(os.stat))
+    monkeypatch.setattr(os, "lstat", spying(os.lstat))
+    return calls
+
+
+def test_save_does_not_stat_unrelated_files_in_a_large_rater_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    service = RatingService(project)
+    rating = _rating()
+    target = _requested_target(project, rating)
+    target.parent.mkdir(parents=True)
+    unrelated = {
+        target.with_name(f"AnatQC-rater_1-OTHER{index:05d}.json")
+        for index in range(2_000)
+    }
+    for path in unrelated:
+        path.touch()
+    stat_calls = _record_stat_calls(monkeypatch)
+
+    assert service.save_rating(rating) == target
+
+    # The old check paid one stat per directory entry: 2,000 here.
+    assert len([path for path in stat_calls if path in unrelated]) < 10
+
+    # Control for the recorder: a real casefold collision among those files is
+    # still found, and it is the only sibling entry the check looks at.
+    colliding = target.with_name("AnatQC-rater_1-SUB001-SESSION-1.json")
+    colliding.write_text("{}", encoding="utf-8")
+    stat_calls.clear()
+    with pytest.raises(RatingIdentityConflictError):
+        service.save_rating(rating)
+    assert [
+        path for path in stat_calls if path in unrelated | {colliding}
+    ] == [colliding]
+
+
+def _can_list(directory: Path) -> bool:
+    try:
+        os.listdir(directory)
+    except OSError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("obstacle", ["regular_file", "mode_0o300"])
+def test_save_reports_a_rater_directory_it_cannot_list(
+    obstacle: str,
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    rating = _rating()
+    target = _requested_target(project, rating)
+    target.parent.mkdir(parents=True)
+    if obstacle == "regular_file":
+        target.parent.rmdir()
+        target.parent.write_text("not a directory", encoding="utf-8")
+        expected_errno = errno.ENOTDIR
+    else:
+        # Searchable and writable but not listable: the save gets as far as
+        # the conflict check, and listing the directory is the call that fails.
+        target.parent.chmod(0o300)
+        if _can_list(target.parent):
+            target.parent.chmod(0o700)
+            pytest.skip("this account or filesystem ignores directory permission bits")
+        expected_errno = errno.EACCES
+    try:
+        with pytest.raises(RatingServiceError) as exc_info:
+            RatingService(project).save_rating(rating)
+    finally:
+        if obstacle == "mode_0o300":
+            target.parent.chmod(0o700)
+
+    assert type(exc_info.value) is RatingServiceError
+    assert isinstance(exc_info.value.__cause__, OSError)
+    assert exc_info.value.__cause__.errno == expected_errno
+    assert str(exc_info.value) == (
+        f"cannot inspect rating files in {target.parent}: {exc_info.value.__cause__}"
+    )
+    assert not target.exists()
+
+
+def test_scan_names_a_broken_rating_file_once(tmp_path: Path) -> None:
+    """T75：解析失败的消息自己带着路径，扫描拼出的那一行不再重复一遍路径。"""
+    project = _project(tmp_path)
+    identity = RatingIdentity("AnatQC", "rater_1", "SUB001")
+    target = canonical_rating_path(project.rating_dir, identity)
+    target.parent.mkdir(parents=True)
+    target.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(RatingScanError) as exc_info:
+        RatingService.find_rating_files_in_rater_dir(
+            target.parent,
+            identity.module_name,
+            identity.easyqcid,
+            identity.rater,
+        )
+
+    message = str(exc_info.value)
+    assert message.count(str(target)) == 1
+    assert f"文件 {target}（json_load）：Expecting property name" in message

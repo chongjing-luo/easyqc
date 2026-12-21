@@ -130,7 +130,7 @@ def outline_custom_function(source: str) -> CustomFunctionOutline:
             f"自定义函数代码不能超过 {MAX_CUSTOM_FUNCTION_SOURCE:,} 个字符"
         )
     try:
-        module = ast.parse(text, filename="<自定义函数>", mode="exec")
+        module = ast.parse(text, filename="<custom-function>", mode="exec")
     except SyntaxError as exc:
         raise CustomFunctionError(
             f"Python 语法错误（第 {exc.lineno} 行）: {exc.msg}"
@@ -218,7 +218,7 @@ def compile_custom_function(
         "pd": pd,
     }
     try:
-        code = compile(outline.module, f"<自定义函数 {name}>", "exec")
+        code = compile(outline.module, f"<custom-function {name}>", "exec")
         exec(code, namespace)  # noqa: S102 - the user's own definition
     except Exception as exc:  # noqa: BLE001 - report any definition error
         raise CustomFunctionError(

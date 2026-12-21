@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -22,8 +25,13 @@ from core.managed_runtime_launcher import (
     inspect_stable_launchers,
     next_windows_path,
     render_launcher_artifacts,
+    without_windows_path,
 )
-from core.managed_runtime_platform import HostPreflightSnapshot, resolve_runtime_paths
+from core.managed_runtime_platform import (
+    HostPreflightSnapshot,
+    ManagedRuntimePaths,
+    resolve_runtime_paths,
+)
 from core.managed_runtime_transaction import (
     RuntimeSmokeCommandResult,
     RuntimeTransactionController,
@@ -254,6 +262,28 @@ def _installed_runtime(tmp_path: Path):
     return paths, launchers
 
 
+def _run_launcher(*command: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        command,
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        check=False,
+    )
+
+
+def _root_denied(label: str, root: Path) -> bytes:
+    return (
+        f"{label}: cannot enter {root}: permission denied (a system-scope install "
+        "can only be used by the account that installed it; other accounts must "
+        "install their own copy with --scope user)\n"
+    ).encode("utf-8")
+
+
+def _sh_literal(value: str) -> str:
+    # The single-quoting every rendered launcher uses for POSIX paths.
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
 @POSIX_INTEGRATION
 def test_posix_stable_launchers_run_in_fresh_shell_and_preserve_argv(
     tmp_path: Path,
@@ -413,6 +443,223 @@ def test_posix_launcher_rejects_malformed_pointer_and_symlinked_authority(
     assert "entrypoint" in symlinked_entrypoint.stderr
 
 
+@POSIX_INTEGRATION
+@pytest.mark.parametrize("relative_path", ["bin/easyqc", "bin/easyqc-install"])
+def test_posix_launcher_reports_unenterable_install_root(
+    tmp_path: Path, relative_path: str
+) -> None:
+    root = tmp_path / "root's folder"
+    root.mkdir(mode=0o700)
+    paths = ManagedRuntimePaths(
+        target=_native_posix_target(),
+        scope="system",
+        install_root=str(root),
+        state_root=str(root / "state"),
+        transaction_lock=str(root / "state" / "transaction.lock"),
+    )
+    artifact = next(
+        item
+        for item in render_launcher_artifacts(paths)
+        if item.relative_path.as_posix() == relative_path
+    )
+    # The canonical launcher lives inside the root, so a caller who cannot
+    # enter the root can only run the rendered bytes from somewhere else.
+    launcher = tmp_path / "outside" / relative_path.rsplit("/", 1)[1]
+    launcher.parent.mkdir()
+    launcher.write_bytes(artifact.content)
+    launcher.chmod(0o755)
+
+    root.chmod(0)
+    try:
+        denied = _run_launcher(str(launcher), "--version")
+    finally:
+        root.chmod(0o700)
+
+    assert denied.returncode == 70
+    assert denied.stderr == _root_denied(launcher.name, root)
+    assert b"activation pointer is missing" not in denied.stderr
+    # An enterable root without an activation pointer keeps the pointer message.
+    enterable = _run_launcher(str(launcher), "--version")
+    assert enterable.returncode == 70
+    assert enterable.stderr == (
+        f"{launcher.name}: activation pointer is missing or unsafe\n"
+    ).encode("utf-8")
+
+
+@POSIX_INTEGRATION
+@pytest.mark.parametrize("launcher_name", ["easyqc", "easyqc-install"])
+def test_posix_exposure_wrapper_reports_unenterable_install_root(
+    tmp_path: Path, launcher_name: str
+) -> None:
+    paths, launchers = _installed_runtime(tmp_path)
+    root = Path(paths.install_root)
+    exposed = launchers.exposure_root / launcher_name
+    root.chmod(0)
+    try:
+        denied = _run_launcher(str(exposed), "--version")
+    finally:
+        root.chmod(0o700)
+
+    assert denied.returncode == 70
+    assert denied.stdout == b""
+    assert denied.stderr == _root_denied(launcher_name, root)
+    assert b"exec:" not in denied.stderr
+
+
+@POSIX_INTEGRATION
+def test_posix_exposure_wrapper_with_enterable_root_matches_the_previous_wrapper(
+    tmp_path: Path,
+) -> None:
+    paths, launchers = _installed_runtime(tmp_path)
+    previous = tmp_path / "previous"
+    previous.mkdir()
+
+    def outcome(result: subprocess.CompletedProcess[bytes]):
+        return result.returncode, result.stdout, result.stderr
+
+    cases = (
+        (launchers.exposed_product, launchers.product, ["中文 空格", "--version"]),
+        (launchers.exposed_installer, launchers.installer, ["status", "--json"]),
+    )
+    for exposed, canonical, arguments in cases:
+        legacy = previous / exposed.name
+        legacy.write_bytes(
+            f"#!/bin/sh\nexec {_sh_literal(str(canonical))} \"$@\"\n".encode(
+                "utf-8"
+            )
+        )
+        legacy.chmod(0o755)
+
+        expected = _run_launcher(str(legacy), *arguments)
+        actual = _run_launcher(str(exposed), *arguments)
+
+        assert expected.returncode == 0
+        assert outcome(actual) == outcome(expected)
+
+    # A missing install root still falls through to ``exec``.  The diagnostic is
+    # the shell's own; it cites the script path and the line of the ``exec``.
+    shutil.rmtree(Path(paths.install_root))
+    for exposed, canonical, arguments in cases:
+        expected = _run_launcher(str(previous / exposed.name), *arguments)
+        actual = _run_launcher(str(exposed), *arguments)
+
+        assert expected.returncode == 127
+        assert actual.returncode == 127
+        assert actual.stdout == expected.stdout == b""
+        not_found = f"exec: {canonical}: not found\n".encode("utf-8")
+        assert expected.stderr.endswith(not_found)
+        assert actual.stderr.endswith(not_found)
+
+
+@POSIX_INTEGRATION
+def test_posix_exposure_wrapper_bytes_are_pinned(tmp_path: Path) -> None:
+    root = tmp_path / "opt/easyqc"
+    exposure = tmp_path / "usr-local-bin"
+    paths = ManagedRuntimePaths(
+        target=_native_posix_target(),
+        scope="system",
+        install_root=str(root),
+        state_root=str(root / "state"),
+        transaction_lock=str(root / "state" / "transaction.lock"),
+    )
+    install_stable_launchers(
+        paths,
+        posix_exposure_root=exposure,
+        environment_path=f"/usr/bin:{exposure}",
+    )
+    denied = (
+        "cannot enter $EASYQC_ROOT: permission denied (a system-scope install can "
+        "only be used by the account that installed it; other accounts must "
+        "install their own copy with --scope user)"
+    )
+    for launcher_name in ("easyqc", "easyqc-install"):
+        assert (exposure / launcher_name).read_bytes() == (
+            "#!/bin/sh\n"
+            f"EASYQC_ROOT={_sh_literal(str(root))}\n"
+            'if [ -d "$EASYQC_ROOT" ] && [ ! -x "$EASYQC_ROOT" ]; then\n'
+            f"    printf '%s\\n' \"{launcher_name}: {denied}\" >&2\n"
+            "    exit 70\n"
+            "fi\n"
+            "exec "
+            f"{_sh_literal(str(root / 'bin' / launcher_name))} \"$@\"\n"
+        ).encode("utf-8")
+
+
+def test_posix_launcher_bytes_are_pinned() -> None:
+    paths = resolve_runtime_paths(RuntimeTargetV1("linux", "22.04", "x86_64"), "system")
+
+    product, installer = (item.content for item in render_launcher_artifacts(paths))
+
+    assert product == (
+        """#!/bin/sh
+set -eu
+EASYQC_ROOT='/opt/easyqc'
+fail() {
+    printf '%s\\n' "easyqc: $*" >&2
+    exit 70
+}
+if [ -d "$EASYQC_ROOT" ] && [ ! -x "$EASYQC_ROOT" ]; then
+    fail "cannot enter $EASYQC_ROOT: permission denied (a system-scope install can only be used by the account that installed it; other accounts must install their own copy with --scope user)"
+fi
+POINTER="$EASYQC_ROOT/state/activation.txt"
+if [ ! -f "$POINTER" ] || [ -L "$POINTER" ]; then
+    fail "activation pointer is missing or unsafe"
+fi
+{
+    IFS= read -r RELEASE_ID || fail "activation pointer is malformed"
+    IFS= read -r PREVIOUS_ID || fail "activation pointer is malformed"
+    IFS= read -r GENERATION || fail "activation pointer is malformed"
+    if IFS= read -r EXTRA; then
+        : "$EXTRA"
+        fail "activation pointer is malformed"
+    fi
+} < "$POINTER"
+case "$RELEASE_ID" in ''|*[!A-Za-z0-9._-]*) fail "active release ID is invalid" ;; esac
+case "$PREVIOUS_ID" in -) ;; ''|*[!A-Za-z0-9._-]*) fail "previous release ID is invalid" ;; esac
+case "$GENERATION" in ''|*[!0-9]*) fail "activation generation is invalid" ;; esac
+VERSION_ROOT="$EASYQC_ROOT/versions/$RELEASE_ID"
+if [ ! -d "$VERSION_ROOT" ] || [ -L "$VERSION_ROOT" ]; then
+    fail "active version root is missing or unsafe"
+fi
+VERSION_REAL=$(CDPATH='' cd -P -- "$VERSION_ROOT" && pwd -P) || fail "cannot resolve active version root"
+[ "$VERSION_REAL" = "$VERSION_ROOT" ] || fail "active version root escapes install root"
+resolve_file() {
+    candidate=$1
+    links=0
+    while [ -L "$candidate" ]; do
+        target=$(readlink "$candidate") || return 1
+        case "$target" in
+            /*) candidate=$target ;;
+            *) candidate=$(dirname -- "$candidate")/$target ;;
+        esac
+        links=$((links + 1))
+        [ "$links" -le 40 ] || return 1
+    done
+    [ -f "$candidate" ] || return 1
+    directory=$(CDPATH='' cd -P -- "$(dirname -- "$candidate")" && pwd -P) || return 1
+    printf '%s/%s\\n' "$directory" "$(basename -- "$candidate")"
+}
+RECEIPT="$VERSION_ROOT/install-receipt.json"
+if [ ! -f "$RECEIPT" ] || [ -L "$RECEIPT" ]; then
+    fail "install receipt is missing or unsafe"
+fi
+RECEIPT_REAL=$(resolve_file "$RECEIPT") || fail "cannot resolve install receipt"
+[ "$RECEIPT_REAL" = "$RECEIPT" ] || fail "install receipt escapes version root"
+PYTHON="$VERSION_ROOT/env/bin/python"
+PYTHON_REAL=$(resolve_file "$PYTHON") || fail "active Python is missing or unsafe"
+case "$PYTHON_REAL" in "$VERSION_REAL"/*) ;; *) fail "active Python escapes version root" ;; esac
+ENTRYPOINT="$VERSION_ROOT/app/easyqc.py"
+[ ! -L "$ENTRYPOINT" ] || fail "active entrypoint is unsafe"
+ENTRYPOINT_REAL=$(resolve_file "$ENTRYPOINT") || fail "active entrypoint is missing or unsafe"
+[ "$ENTRYPOINT_REAL" = "$ENTRYPOINT" ] || fail "active entrypoint escapes version root"
+exec "$PYTHON_REAL" "$ENTRYPOINT_REAL" "$@"
+"""
+    ).encode("utf-8")
+    assert installer == product.replace(
+        b'"easyqc: $*"', b'"easyqc-install: $*"'
+    ).replace(b"app/easyqc.py", b"app/easyqc_install.py")
+
+
 def test_windows_launcher_contract_and_path_transition_are_deterministic() -> None:
     paths = resolve_runtime_paths(
         RuntimeTargetV1("windows", "11", "x86_64"),
@@ -457,6 +704,265 @@ def test_windows_launcher_contract_and_path_transition_are_deterministic() -> No
     repeated = next_windows_path(update.current, r"c:\program files\easyqc\BIN")
     assert repeated.current == update.current
     assert repeated.changed is False
+
+
+def test_without_windows_path_removes_only_the_owned_segment() -> None:
+    exposure = r"C:\Program Files\EasyQC\bin"
+
+    removed = without_windows_path(
+        rf"C:\A;C:\B;C:\C;{exposure};C:\D",
+        exposure,
+    )
+    assert removed == r"C:\A;C:\B;C:\C;C:\D"
+    # The spellings ``next_windows_path`` treats as already present.
+    for present in (
+        r"c:\program files\easyqc\BIN",
+        "C:/Program Files/EasyQC/bin/",
+        r'"C:\Program Files\EasyQC\bin"',
+    ):
+        assert next_windows_path(rf"C:\A;{present}", exposure).changed is False
+        assert without_windows_path(rf"C:\A;{present};C:\B", exposure) == r"C:\A;C:\B"
+    # A parent or a longer directory is a different segment for both functions.
+    for absent in (r"C:\Program Files\EasyQC", r"C:\Program Files\EasyQC\bin-tools"):
+        assert next_windows_path(rf"C:\A;{absent}", exposure).changed is True
+        untouched = rf"{absent};;C:\B;"
+        assert without_windows_path(untouched, exposure) == untouched
+    assert without_windows_path("", exposure) == ""
+    # Only the one segment this installer appended is removed.
+    doubled = rf"C:\A;{exposure};C:\B;{exposure}"
+    assert without_windows_path(doubled, exposure) == rf"C:\A;C:\B;{exposure}"
+
+
+class RecordingWindowsPathAdapter:
+    """In-memory Windows PATH recording every read and every write attempt."""
+
+    def __init__(self, value: str = "") -> None:
+        self.value = value
+        self.reads: list[str] = []
+        self.writes: list[str] = []
+        self.after_write: Callable[[], None] | None = None
+        self.failing_write: int | None = None
+
+    def read_path(self, scope: str) -> str:
+        assert scope == "user"
+        self.reads.append(self.value)
+        return self.value
+
+    def write_path(self, scope: str, value: str) -> None:
+        assert scope == "user"
+        self.writes.append(value)
+        if len(self.writes) == self.failing_write:
+            raise OSError("injected Windows PATH write failure")
+        self.value = value
+        if self.after_write is not None:
+            self.after_write()
+
+
+def _windows_install(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[ManagedRuntimePaths, Path]:
+    """Windows-target paths whose files stay inside ``tmp_path`` on any host.
+
+    A drive-letter root is a relative path on POSIX hosts, so the process is
+    moved into ``tmp_path`` for the test; Windows hosts use a real directory.
+    """
+
+    if sys.platform == "win32":
+        root = tmp_path / "EasyQC"
+    else:
+        monkeypatch.chdir(tmp_path)
+        root = Path(r"C:\EasyQC")
+    paths = ManagedRuntimePaths(
+        target=RuntimeTargetV1("windows", "11", "x86_64"),
+        scope="user",
+        install_root=str(root),
+        state_root=str(root / "state"),
+        transaction_lock=str(root / "state" / "transaction.lock"),
+    )
+    return paths, root
+
+
+def _failing_windows_install(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    unusable_record: bool = False,
+    failing_write: int | None = None,
+) -> tuple[ManagedRuntimePaths, RecordingWindowsPathAdapter]:
+    """Prepare an install whose ownership record write fails after PATH changed.
+
+    Another program appends ``C:\\Unrelated`` right after the exposure is
+    written.  The record write then either meets an obstructed state directory
+    or, with ``unusable_record``, collides with a file that is not a record.
+    """
+
+    paths, root = _windows_install(tmp_path, monkeypatch)
+    record_path = Path(paths.state_root) / "scope-state.json"
+    adapter = RecordingWindowsPathAdapter(r"C:\A;C:\B")
+
+    def other_program_appends() -> None:
+        adapter.after_write = None
+        adapter.value += r";C:\Unrelated"
+        if unusable_record:
+            record_path.parent.mkdir(parents=True)
+            record_path.write_bytes(b"not canonical JSON")
+
+    if not unusable_record:
+        root.mkdir()
+        (root / "state").write_bytes(b"not a directory")
+    adapter.failing_write = failing_write
+    adapter.after_write = other_program_appends
+    return paths, adapter
+
+
+def test_scope_state_collision_adopts_the_valid_record_without_path_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, _root = _windows_install(tmp_path, monkeypatch)
+    initial = r"C:\A;C:\B"
+    adapter = RecordingWindowsPathAdapter(initial)
+    record_path = Path(paths.state_root) / "scope-state.json"
+    competing: list[bytes] = []
+
+    def competing_installer_finishes() -> None:
+        adapter.after_write = None
+        install_stable_launchers(
+            paths,
+            windows_path_adapter=RecordingWindowsPathAdapter(adapter.value),
+        )
+        competing.append(record_path.read_bytes())
+
+    adapter.after_write = competing_installer_finishes
+
+    launchers = install_stable_launchers(paths, windows_path_adapter=adapter)
+
+    exposure = str(launchers.exposure_root)
+    assert competing == [record_path.read_bytes()]
+    # Only the forward write that appended the exposure ever happened.
+    assert adapter.writes == [rf"{initial};{exposure}"]
+    assert next_windows_path(adapter.value, exposure).changed is False
+    assert launchers.path_contains_exposure is True
+    inspection = inspect_stable_launchers(paths, windows_path_adapter=adapter)
+    assert inspection.ready
+    assert launchers == inspection.paths
+
+
+def test_scope_state_failure_restores_path_from_a_fresh_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, adapter = _failing_windows_install(tmp_path, monkeypatch)
+
+    with pytest.raises(ManagedRuntimeError, match="scope-state directory"):
+        install_stable_launchers(paths, windows_path_adapter=adapter)
+
+    initial = r"C:\A;C:\B"
+    unrelated = r"C:\Unrelated"
+    exposure = str(Path(paths.install_root) / "bin")
+    appended = rf"{initial};{exposure}"
+    mutated = rf"{appended};{unrelated}"
+    # Two reads happen before anything is written (``_launcher_paths`` and
+    # ``previous``); the third re-reads PATH immediately before the restore.
+    assert adapter.reads == [initial, initial, mutated]
+    assert adapter.writes == [appended, rf"{initial};{unrelated}"]
+    assert adapter.value == rf"{initial};{unrelated}"
+
+
+def test_scope_state_failure_without_exposure_left_never_writes_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, adapter = _failing_windows_install(tmp_path, monkeypatch)
+    initial = r"C:\A;C:\B"
+    exposure = str(Path(paths.install_root) / "bin")
+    appended = rf"{initial};{exposure}"
+    already_removed = rf"{initial};C:\Unrelated"
+
+    def other_program_replaces_path() -> None:
+        adapter.after_write = None
+        adapter.value = already_removed
+
+    adapter.after_write = other_program_replaces_path
+
+    with pytest.raises(ManagedRuntimeError, match="scope-state directory"):
+        install_stable_launchers(paths, windows_path_adapter=adapter)
+
+    # Nothing is left to remove, so PATH is never written back.
+    assert adapter.reads == [initial, initial, already_removed]
+    assert adapter.writes == [appended]
+    assert adapter.value == already_removed
+
+
+def test_scope_state_collision_with_unusable_record_still_restores_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, adapter = _failing_windows_install(
+        tmp_path, monkeypatch, unusable_record=True
+    )
+
+    with pytest.raises(ManagedRuntimeError, match="scope state collision"):
+        install_stable_launchers(paths, windows_path_adapter=adapter)
+
+    initial = r"C:\A;C:\B"
+    exposure = str(Path(paths.install_root) / "bin")
+    assert adapter.writes == [
+        rf"{initial};{exposure}",
+        rf"{initial};C:\Unrelated",
+    ]
+    assert adapter.value == rf"{initial};C:\Unrelated"
+
+
+def test_scope_state_collision_with_incomplete_record_is_not_adopted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, _root = _windows_install(tmp_path, monkeypatch)
+    initial = r"C:\A;C:\B"
+    adapter = RecordingWindowsPathAdapter(initial)
+    exposure = str(Path(paths.install_root) / "bin")
+
+    def competing_installer_loses_path_segment() -> None:
+        adapter.after_write = None
+        install_stable_launchers(
+            paths,
+            windows_path_adapter=RecordingWindowsPathAdapter(adapter.value),
+        )
+        adapter.value = initial
+
+    adapter.after_write = competing_installer_loses_path_segment
+
+    with pytest.raises(ManagedRuntimeError, match="scope state collision"):
+        install_stable_launchers(paths, windows_path_adapter=adapter)
+
+    # A record without its PATH segment is no ownership to adopt; nothing is
+    # left to restore, so PATH is never written again.
+    assert adapter.writes == [rf"{initial};{exposure}"]
+    assert adapter.value == initial
+
+
+def test_failed_path_rollback_is_reported_and_never_writes_the_stale_value(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, adapter = _failing_windows_install(tmp_path, monkeypatch, failing_write=2)
+
+    with pytest.raises(
+        ManagedRuntimeError,
+        match="scope-state write failed and Windows PATH rollback failed",
+    ):
+        install_stable_launchers(paths, windows_path_adapter=adapter)
+
+    initial = r"C:\A;C:\B"
+    exposure = str(Path(paths.install_root) / "bin")
+    appended = rf"{initial};{exposure}"
+    mutated = rf"{appended};C:\Unrelated"
+    # The failed restore attempted the fresh value minus the exposure; the
+    # value read at the start was never written back.
+    assert adapter.writes == [appended, rf"{initial};C:\Unrelated"]
+    assert adapter.value == mutated
 
 
 def test_new_file_writer_preserves_bytes_when_windows_text_mode_is_simulated(
@@ -504,3 +1010,72 @@ def test_new_file_writer_preserves_bytes_when_windows_text_mode_is_simulated(
     )
 
     assert destination.read_bytes() == expected
+
+
+def test_new_file_writer_still_reports_collision_when_link_finds_existing_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    destination = tmp_path / "easyqc"
+    foreign = b"created by another installer after the existence check"
+    raised: list[OSError] = []
+
+    def colliding_link(source: Path | str, target: Path | str) -> None:
+        collision = FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST))
+        Path(target).write_bytes(foreign)
+        raised.append(collision)
+        raise collision
+
+    monkeypatch.setattr(launcher_module.os, "link", colliding_link)
+
+    with pytest.raises(ManagedRuntimeError) as error:
+        launcher_module._write_new_bytes(
+            destination,
+            b"launcher bytes",
+            mode=0o755,
+            label="canonical launcher",
+        )
+
+    assert (
+        str(error.value) == "canonical launcher collision appeared during atomic create"
+    )
+    assert error.value.__cause__ is raised[0]
+    assert destination.read_bytes() == foreign
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("errno_name", ["EPERM", "ENOTSUP"])
+def test_new_file_writer_reports_refused_hard_link_without_fallback(
+    errno_name: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    code = getattr(errno, errno_name, None)
+    if code is None:
+        pytest.skip(f"this platform does not define errno.{errno_name}")
+    destination = tmp_path / "easyqc"
+    raised: list[OSError] = []
+
+    def refusing_link(source: Path | str, target: Path | str) -> None:
+        refusal = OSError(code, os.strerror(code), str(source), None, str(target))
+        raised.append(refusal)
+        raise refusal
+
+    monkeypatch.setattr(launcher_module.os, "link", refusing_link)
+
+    with pytest.raises(ManagedRuntimeError) as error:
+        launcher_module._write_new_bytes(
+            destination,
+            b"launcher bytes",
+            mode=0o755,
+            label="launcher exposure",
+        )
+
+    message = str(error.value)
+    assert message.startswith("cannot atomically create launcher exposure")
+    assert str(raised[0]) in message
+    assert "may not support hard links" in message
+    assert "another install location" in message
+    assert error.value.__cause__ is raised[0]
+    assert not destination.exists()
+    assert list(tmp_path.iterdir()) == []

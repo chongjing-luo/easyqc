@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.field_help import install_field_help, install_item_help, keyed_item_help
 from gui_qt.filter_condition_row import FilterConditionRow, operator_label
 from models.table_view_state import (
     MAX_FILTER_CONDITIONS,
@@ -97,6 +98,14 @@ class FilterGroupEditor(QGroupBox):
             f"向筛选组 {self.group_id} 添加条件"
         )
         layout.addWidget(self.add_condition_button, 0, Qt.AlignmentFlag.AlignLeft)
+        install_field_help(self.add_condition_button, "help.filter.add_condition")
+        install_item_help(
+            self.join_combo,
+            keyed_item_help(
+                {"all": "help.filter.join.all", "any": "help.filter.join.any"},
+                self.join_combo,
+            ),
+        )
         self.add_condition_button.clicked.connect(
             lambda _checked=False: self.add_condition()
         )
@@ -226,6 +235,14 @@ class FilterPanel(QWidget):
         self.add_group_button = QPushButton("添加组", self)
         self.add_group_button.setAccessibleName("添加筛选组")
         top.addWidget(self.add_group_button)
+        install_field_help(self.add_group_button, "help.filter.add_group")
+        install_item_help(
+            self.top_join_combo,
+            keyed_item_help(
+                {"all": "help.filter.top_join.all", "any": "help.filter.top_join.any"},
+                self.top_join_combo,
+            ),
+        )
         layout.addLayout(top)
 
         self.scroll = QScrollArea(self)

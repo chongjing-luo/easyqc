@@ -8,7 +8,12 @@ at any step leaves no registered half-project and no foreign file removed.
 
 from __future__ import annotations
 
+import errno
+import fnmatch
+import os
+import re
 import shutil
+import stat
 import uuid
 from collections.abc import Mapping
 from copy import deepcopy
@@ -40,6 +45,28 @@ _OTHER_SETTINGS_DEFAULTS: dict[str, Any] = {
     "select_filter": None,
 }
 _RESERVED_SETTINGS_KEYS = frozenset({"schema_version", "constants", "qcmodule"})
+# Errors meaning an entry is gone or cannot be resolved rather than an I/O
+# failure to report; Path.is_file() treats exactly these as "not a file".
+_UNRESOLVED_ENTRY_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+# Names the application uses in the rating root to guard its own writes.  They
+# hold no rating data, so the census leaves them out: on their account the
+# clone dialog must not offer to copy ratings.
+#   .easyqc-rating-write.lock   core/rating_write_lock.py (_LOCK_FILENAME)
+#   .journal-transaction.json   core/journal_service.py (JournalService._writer_lock)
+_RATING_ROOT_LOCK_FILES = frozenset({".easyqc-rating-write.lock", ".journal-transaction.json"})
+
+
+def _glob_name_matcher(pattern: str, *, ignore_case: bool):
+    """Return the matcher ``Path.rglob(pattern)`` applies to entry names.
+
+    pathlib compiles the glob with ``re.IGNORECASE`` in its Windows flavour and
+    without it in its POSIX flavour; the names themselves are never normalized.
+    """
+    return re.compile(fnmatch.translate(pattern), re.IGNORECASE if ignore_case else 0).fullmatch
+
+
+# Path picks its flavour by os.name (WindowsPath or PosixPath); so does this.
+_JSON_NAME = _glob_name_matcher("*.json", ignore_case=os.name == "nt")
 
 
 class ProjectCloneError(ValueError):
@@ -71,6 +98,10 @@ class CloneModuleInfo:
     filter_columns: tuple[str, ...]
     rating_files: int
     rating_bytes: int = 0
+    # Every regular file below the module's rating directory (``rating_files``
+    # counts only ``*.json``).  plan() uses it for the file count of a clone
+    # that copies ratings, so a preview need not walk the directory again.
+    rating_dir_files: int = 0
 
 
 @dataclass(frozen=True)
@@ -92,6 +123,8 @@ class CloneSourceSummary:
     master_list: CloneTableInfo | None
     other_tables: tuple[CloneTableInfo, ...]
     rating_bytes: int
+    # Rating directories the census could not read; plan() reports each one.
+    unreadable_rating_dirs: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,16 +165,82 @@ def _file_size(path: Path) -> int:
         return 0
 
 
-def _tree_stats(root: Path) -> tuple[int, int]:
-    files = 0
+@dataclass
+class _RatingDirCounts:
+    """Regular files below one top-level rating directory, counted in one pass."""
+
+    json_files: int = 0
+    files: int = 0
+    size: int = 0
+
+
+_NO_RATING_FILES = _RatingDirCounts()
+
+
+def _census_ratings(
+    rating_root: Path,
+) -> tuple[dict[str, _RatingDirCounts], int, tuple[Path, ...]]:
+    """Count the regular files below ``rating_root`` in a single pass.
+
+    Returns the counts of every top-level directory, keyed by its casefolded
+    name like :func:`_rating_directories`, the size of the whole tree, and the
+    directories that could not be read.  Files are attributed to the top-level
+    directory holding them; when two top-level names casefold alike, the later
+    one in directory order owns the key.  Files directly in the root count
+    towards the total only, the application's lock files
+    (:data:`_RATING_ROOT_LOCK_FILES`) not at all.  A link to a directory is
+    not entered; any other entry counts if it is (or points to) a regular
+    file.  An unreadable directory is skipped, as ``Path.rglob`` did, and
+    returned last; the root itself must be readable.
+    """
+    top_level: dict[str, str] = {}
+    counted: dict[str, _RatingDirCounts] = {}
+    unreadable: list[Path] = []
     total = 0
-    if not root.is_dir():
-        return 0, 0
-    for path in root.rglob("*"):
-        if path.is_file():
-            files += 1
-            total += _file_size(path)
-    return files, total
+    if not rating_root.is_dir():
+        return {}, 0, ()
+    # (directory to read, top-level directory owning its entries; None = the root)
+    pending = [(os.fspath(rating_root), None)]
+    while pending:
+        directory, owner = pending.pop()
+        try:
+            entries = os.scandir(directory)
+        except PermissionError:
+            if owner is None:
+                raise  # the root: fail loudly, as Path.iterdir() did
+            unreadable.append(Path(directory))
+            continue
+        with entries:
+            for entry in entries:
+                if owner is None and entry.name in _RATING_ROOT_LOCK_FILES:
+                    continue  # the application's own guard, not rating data
+                try:
+                    info = entry.stat(follow_symlinks=False)  # the one stat every entry gets
+                    is_link = stat.S_ISLNK(info.st_mode)
+                    if is_link:
+                        info = entry.stat()  # a link counts as its target, as is_file() did
+                except OSError as exc:
+                    if exc.errno not in _UNRESOLVED_ENTRY_ERRNOS:
+                        raise
+                    continue  # gone, dangling or looping link: neither file nor directory
+                if not is_link and stat.S_ISDIR(info.st_mode):
+                    bucket = entry.path
+                    if owner is None:
+                        top_level[entry.name.casefold()] = bucket
+                        counted.setdefault(bucket, _RatingDirCounts())
+                    pending.append((bucket, owner if owner is not None else bucket))
+                elif stat.S_ISREG(info.st_mode):
+                    total += info.st_size
+                    if owner is not None:
+                        counts = counted[owner]
+                        counts.files += 1
+                        counts.json_files += _JSON_NAME(entry.name) is not None
+                        counts.size += info.st_size
+    return (
+        {key: counted[bucket] for key, bucket in top_level.items()},
+        total,
+        tuple(sorted(unreadable)),
+    )
 
 
 def _csv_header(path: Path) -> tuple[str, ...]:
@@ -241,19 +340,11 @@ class ProjectCloneService:
         """Summarize one source project for the clone dialog (read-only)."""
 
         project, settings, records = self._source(source_name)
-        rating_dirs = _rating_directories(project.rating_dir)
+        rating_counts, rating_bytes, unreadable_dirs = _census_ratings(project.rating_dir)
         modules = []
         for record in sorted(records, key=lambda item: item.display_order):
             payload = record.module.to_legacy_dict()
-            rating_dir = rating_dirs.get(record.module.name.casefold())
-            rating_files = (
-                sum(1 for path in rating_dir.rglob("*.json") if path.is_file())
-                if rating_dir is not None
-                else 0
-            )
-            _count, rating_bytes = (
-                _tree_stats(rating_dir) if rating_dir is not None else (0, 0)
-            )
+            counts = rating_counts.get(record.module.name.casefold(), _NO_RATING_FILES)
             modules.append(
                 CloneModuleInfo(
                     module_id=record.module_id,
@@ -261,8 +352,9 @@ class ProjectCloneService:
                     label=str(record.module.label or record.module.name),
                     rater=record.module.rater,
                     filter_columns=_filter_columns(payload),
-                    rating_files=rating_files,
-                    rating_bytes=rating_bytes,
+                    rating_files=counts.json_files,
+                    rating_bytes=counts.size,
+                    rating_dir_files=counts.files,
                 )
             )
         master: CloneTableInfo | None = None
@@ -281,7 +373,6 @@ class ProjectCloneService:
                     master = info
                 else:
                     others.append(info)
-        _files, rating_bytes = _tree_stats(project.rating_dir)
         other_settings = {
             key: value
             for key, value in settings.items()
@@ -296,6 +387,7 @@ class ProjectCloneService:
             master_list=master,
             other_tables=tuple(others),
             rating_bytes=rating_bytes,
+            unreadable_rating_dirs=unreadable_dirs,
         )
 
     @staticmethod
@@ -375,14 +467,11 @@ class ProjectCloneService:
                 file_count += 1
                 total_bytes += table.size_bytes
         if options.copy_ratings:
-            rating_dirs = _rating_directories(summary.project_path / "RatingFiles")
             for module_id in options.module_ids:
                 module = modules_by_id.get(module_id)
-                directory = rating_dirs.get(module.name.casefold()) if module else None
-                if directory is not None:
-                    files, size = _tree_stats(directory)
-                    file_count += files
-                    total_bytes += size
+                if module is not None:
+                    file_count += module.rating_dir_files
+                    total_bytes += module.rating_bytes
 
         if location.is_dir():
             try:
@@ -424,6 +513,17 @@ class ProjectCloneService:
                         "constant_path_missing",
                         {"name": constant_name, "path": str(value)},
                     )
+                )
+        # The census left these directories out, so the numbers above are short
+        # of them; copying would stop on the first one.
+        for directory in summary.unreadable_rating_dirs:
+            if options.copy_ratings:
+                errors.append(
+                    CloneIssue("rating_dir_unreadable", {"path": str(directory)})
+                )
+            else:
+                warnings.append(
+                    CloneIssue("rating_preview_undercounted", {"path": str(directory)})
                 )
         return ProjectClonePlan(
             target_path=target,

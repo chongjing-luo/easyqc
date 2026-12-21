@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QDialog
 
 from core.project_clone_service import CloneIssue, ProjectCloneService
 from core.table_service import TableService
@@ -12,6 +13,12 @@ from gui_qt.project_clone_dialog import (
     ProjectCloneDialog,
     format_size,
     grouped_warning_lines,
+)
+from tests.test_core.test_project_clone_service import (
+    _FsSpy,
+    _UNREADABLE_DIR,
+    _unreadable,
+    _write,
 )
 from tests.test_gui_qt.test_qt_project_config_workspace import _workspace
 
@@ -125,16 +132,125 @@ def test_project_page_prompt_runs_dialog_and_reports_errors(qtbot, tmp_path, mon
     workspace, config = _workspace(qtbot, tmp_path)
     (tmp_path / "easyqc_SAMPLE_copy").mkdir()
     (tmp_path / "easyqc_SAMPLE_copy" / "keep.txt").write_text("x", encoding="utf-8")
-    captured = {}
 
-    def fake_exec(dialog):
-        captured["dialog"] = dialog
-        return QDialog.Rejected
-
-    monkeypatch.setattr(ProjectCloneDialog, "exec", fake_exec)
     workspace._prompt_clone_project()
-    dialog = captured["dialog"]
+    dialog = workspace.project_clone_dialog
+    # An ordinary window: the project page stays usable while it is open.
+    assert dialog.isVisible() and not dialog.isModal()
+    assert dialog.windowHandle().transientParent() is None
     assert dialog.source_name == "SAMPLE"
     assert not dialog.clone_button.isEnabled()
     assert "目标目录已存在且不为空" in dialog.check_label.text()
+    # Asking again brings the same window back instead of opening a second.
+    workspace._prompt_clone_project()
+    assert workspace.project_clone_dialog is dialog
+    dialog.reject()
+    assert workspace.project_clone_dialog is None
     assert "SAMPLE_copy" not in config.project_service.registry.projects
+
+
+def test_project_page_clone_dialog_accept_starts_the_clone(qtbot, tmp_path, monkeypatch):
+    workspace, config = _workspace(qtbot, tmp_path)
+    started = []
+    monkeypatch.setattr(
+        workspace,
+        "clone_project",
+        lambda source, options, *, open_after=False: started.append((source, open_after)),
+    )
+    workspace._prompt_clone_project()
+    dialog = workspace.project_clone_dialog
+    dialog.accept()
+    assert started == [("SAMPLE", dialog.open_after)]
+
+
+def test_dialog_rating_preview_reuses_inspected_numbers(qtbot, tmp_path, monkeypatch):
+    workspace, config = _workspace(qtbot, tmp_path)
+    config.add_module("AnatQC", "Anatomical QC")
+    rating = tmp_path / "easyqc_SAMPLE" / "RatingFiles"
+    _write(rating / "AnatQC" / "rater1" / "AnatQC-rater1-SUB001.json", 40)
+    _write(rating / "AnatQC" / ".DS_Store", 10)
+
+    dialog = _dialog(qtbot, config)
+    assert dialog.ratings_box.isEnabled()
+    dialog.ratings_box.setChecked(True)
+    assert "50 B" in dialog.ratings_box.text()
+    service = ProjectCloneService(config.project_service, config.table_service)
+    without = service.plan(
+        "SAMPLE",
+        dataclasses.replace(dialog.options(), copy_ratings=False),
+        summary=dialog.summary,
+    )
+    spy = _FsSpy()
+    spy.start(monkeypatch)
+
+    for _ in range(5):
+        dialog.refresh_preview()
+
+    # The JSON file and .DS_Store, as recounting the directory used to report.
+    assert dialog.plan.file_count == without.file_count + 2
+    assert dialog.plan.total_bytes == without.total_bytes + 50
+    assert f"将创建 {without.file_count + 2} 个文件" in dialog.check_label.text()
+    assert spy.listings_below(rating) == {}
+    assert spy.stats_below(rating) == {}
+
+
+def test_dialog_offers_ratings_only_when_the_source_has_rating_files(qtbot, tmp_path):
+    _workspace_widget, config = _workspace(qtbot, tmp_path)
+    rating = tmp_path / "easyqc_SAMPLE" / "RatingFiles"
+    # The two lock files the application keeps in the rating root.
+    _write(rating / ".easyqc-rating-write.lock", 1)
+    _write(rating / ".journal-transaction.json", 1)
+
+    dialog = _dialog(qtbot, config)
+
+    assert dialog.summary.rating_bytes == 0
+    assert not dialog.ratings_box.isEnabled()
+    dialog.ratings_box.setChecked(True)
+    assert not dialog.options().copy_ratings
+
+    config.add_module("AnatQC", "Anatomical QC")
+    _write(rating / "AnatQC" / "rater1" / "AnatQC-rater1-SUB001.json", 40)
+    assert _dialog(qtbot, config).ratings_box.isEnabled()
+
+
+@_UNREADABLE_DIR
+def test_dialog_shows_an_unreadable_rating_directory_in_the_preview(qtbot, tmp_path):
+    _workspace_widget, config = _workspace(qtbot, tmp_path)
+    config.add_module("AnatQC", "Anatomical QC")
+    rating = tmp_path / "easyqc_SAMPLE" / "RatingFiles"
+    _write(rating / "AnatQC" / "rater1" / "AnatQC-rater1-SUB001.json", 40)
+    locked = rating / "AnatQC" / "locked"
+    _write(locked / "AnatQC-rater2-SUB001.json", 30)
+    language = LanguageController(
+        settings=QSettings(str(tmp_path / "clone-language.ini"), QSettings.IniFormat)
+    )
+
+    def lines_naming(directory):
+        return [
+            line for line in dialog.check_label.text().splitlines() if str(directory) in line
+        ]
+
+    with _unreadable(locked):
+        dialog = _dialog(qtbot, config, language=language)
+        assert dialog.ratings_box.isEnabled()
+        # Ratings are not copied: the preview says its rating size is short.
+        assert [line[:2] for line in lines_naming(locked)] == ["! "]
+        assert "无法读取" in lines_naming(locked)[0]
+        assert dialog.clone_button.isEnabled()
+
+        dialog.ratings_box.setChecked(True)
+        dialog.refresh_preview()
+        # Copying them would stop on that directory: the clone is blocked.
+        assert [line[:2] for line in lines_naming(locked)] == ["✕ "]
+        assert "无法读取" in lines_naming(locked)[0]
+        assert not dialog.clone_button.isEnabled()
+
+        language.set_language("en")
+        assert [line[:2] for line in lines_naming(locked)] == ["✕ "]
+        assert "cannot be read" in lines_naming(locked)[0]
+        dialog.ratings_box.setChecked(False)
+        dialog.refresh_preview()
+        assert [line[:2] for line in lines_naming(locked)] == ["! "]
+        assert "cannot be read" in lines_naming(locked)[0]
+        # Translated text, not the finding's code and parameters.
+        assert "rating_" not in dialog.check_label.text()

@@ -7,7 +7,8 @@ EasyQC 一键打包脚本 — 支持 Linux / macOS / Windows
     python build.py --linux-cursor-deb PATH  # Linux x86_64
     python build.py              # macOS / Windows 当前平台
     python build.py --clean ...  # 清理后重新打包
-    python build.py --version 1.0.0  # 指定版本号
+    python build.py --version <版本号>  # 指定版本号（不填则取 easyqc.py 的 EASYQC_VERSION）
+    python build.py --docker-image  # 可选的 Docker 应用镜像（不是 PyInstaller 打包）
 
 前提:
     pip install pyinstaller
@@ -116,6 +117,7 @@ LINUX_CURSOR_ARCHITECTURE = "amd64"
 LINUX_CURSOR_SONAME = "libxcb-cursor.so.0"
 LINUX_CURSOR_NOTICE = SCRIPT_DIR / "packaging" / "licenses" / "xcb-util-cursor.txt"
 LINUX_CURSOR_ENV = "EASYQC_LINUX_CURSOR_LIBRARY"
+PRODUCT_VERSION_ENV = "EASYQC_PRODUCT_VERSION"
 PLATFORMDIRS_VERSION = "4.10.1"
 PLATFORMDIRS_NOTICE = SCRIPT_DIR / "packaging" / "licenses" / "platformdirs.txt"
 PYINSTALLER_EVIDENCE_SCHEMA = "easyqc-release-pyinstaller-evidence-index-v1"
@@ -415,7 +417,62 @@ def verify_linux_cursor_deb(
 # ---------------------------------------------------------------------------
 # 构建
 # ---------------------------------------------------------------------------
+# 访达 / 资源管理器打开过 dist 后留下的系统元数据；可再生成的缓存，随目录一起删除。
+_SYSTEM_METADATA_NAMES = frozenset(
+    {".DS_Store", "Thumbs.db", "desktop.ini", ".Spotlight-V100", ".Trashes", "ehthumbs.db"}
+)
+
+
+def _is_easyqc_dist_entry(name: str) -> bool:
+    """dist 顶层只认可 PyInstaller 产物、改名后的产物目录与原生安装包目录。"""
+    return name in (APP_NAME, f"{APP_NAME}.app", "native") or name.startswith(
+        f"{APP_NAME}-v"
+    )
+
+
+def _require_disposable_dist(dist_dir: Path) -> None:
+    """--clean 只删确认只装着 EasyQC 产物的 dist 目录；否则中止，不动任何文件。"""
+    reasons: list[str] = []
+    if dist_dir.is_symlink():
+        reasons.append(f"dist 是符号链接: {dist_dir}")
+    resolved = dist_dir.resolve()
+    home = Path.home().resolve()
+    cwd = Path.cwd().resolve()
+    if resolved.parent == resolved:
+        reasons.append(f"dist 是文件系统根: {resolved}")
+    if resolved == home or resolved in home.parents:
+        reasons.append(f"dist 是当前用户的主目录或其上级: {resolved}")
+    if SCRIPT_DIR.is_relative_to(resolved):
+        reasons.append(f"dist 包含脚本目录: {resolved}")
+    if cwd.is_relative_to(resolved):
+        reasons.append(f"dist 包含当前工作目录: {resolved}")
+    foreign = (
+        [
+            entry.name
+            for entry in sorted(resolved.iterdir())
+            if not _is_easyqc_dist_entry(entry.name)
+            and entry.name not in _SYSTEM_METADATA_NAMES
+        ]
+        if resolved.is_dir()
+        else []
+    )
+    if not reasons and not foreign:
+        return
+    misplaced = bool(reasons)
+    if foreign:
+        shown = ", ".join(foreign[:10])
+        if len(foreign) > 10:
+            shown += f" …(共 {len(foreign)} 项)"
+        reasons.append(f"含不属于 EasyQC 产物的条目 ({shown})")
+    if misplaced:
+        advice = "请取消 EASYQC_DIST_DIR 改用默认位置，或把它指到只存放 EasyQC 产物的目录"
+    else:
+        advice = "请把这些文件移走，或取消 EASYQC_DIST_DIR 改用默认位置"
+    _abort(f"拒绝清理 dist: {'; '.join(reasons)}。{advice}")
+
+
 def clean():
+    _require_disposable_dist(DIST_DIR)
     for d in [BUILD_DIR, DIST_DIR]:
         if d.exists():
             shutil.rmtree(d)
@@ -430,6 +487,7 @@ def run_pyinstaller(
     source_root: Path | None = None,
     work_path: Path | None = None,
     dist_path: Path | None = None,
+    product_version: str | None = None,
 ) -> None:
     source_root = SCRIPT_DIR if source_root is None else Path(source_root)
     python_executable = (
@@ -443,6 +501,7 @@ def run_pyinstaller(
     build_environment = os.environ.copy()
     for inherited_name in (
         LINUX_CURSOR_ENV,
+        PRODUCT_VERSION_ENV,
         "LD_PRELOAD",
         "LD_AUDIT",
         "PYTHONHOME",
@@ -453,6 +512,9 @@ def run_pyinstaller(
     ):
         build_environment.pop(inherited_name, None)
     build_environment["PYTHONNOUSERSITE"] = "1"
+    if product_version is not None:
+        # easyqc.spec（macOS 的 Info.plist）只认这里给出的版本，不认调用方环境里的值。
+        build_environment[PRODUCT_VERSION_ENV] = product_version
     if SYSTEM == "Linux":
         if cursor_runtime is None:
             _abort("Linux PyInstaller 构建缺少已验证的 cursor library")
@@ -628,6 +690,7 @@ def _revalidate_build_inputs(validated: ValidatedReleaseInputs) -> None:
             bundle.runtime_identity_file,
             "runtime identity",
         ),
+        # 路径那一条腿是自己比自己（恒等）；留这一对是为了 SHA-256 那一条腿，不能删
         (
             validated.runtime_identity.artifact.path,
             validated.runtime_identity.artifact,
@@ -2776,6 +2839,7 @@ def build_candidate(
             source_root=source_root,
             work_path=work_path,
             dist_path=generated_dist,
+            product_version=validated_inputs.bundle.version,
         )
         artifact = _stage_candidate(
             generated_dist,
@@ -2928,6 +2992,9 @@ def verify_linux_bundle(
         ),
         "",
     )
+    # 没有这一行就先中止：下一行对空串取 [0] 会抛 IndexError，让后面的中止走不到
+    if not cursor_line:
+        _abort("Linux bundle ldd 未解析到 cursor ELF")
     cursor_target = cursor_line.partition("=>")[2].strip().split(maxsplit=1)[0]
     if not cursor_target:
         _abort("Linux bundle ldd 未解析到 cursor ELF")
@@ -3010,7 +3077,7 @@ def verify_output():
     return size_mb
 
 def rename_output(version: str):
-    """重命名 dist/EasyQC -> dist/EasyQC-v1.0.0-linux-x86_64"""
+    """重命名 dist/EasyQC -> dist/EasyQC-v<版本号>-linux-x86_64"""
     src = DIST_DIR / APP_NAME
     dst = DIST_DIR / f"{APP_NAME}-v{version}-{OS_LABEL}-{ARCH}"
     if dst.exists():
@@ -3147,6 +3214,51 @@ def platform_notes():
     print()
 
 # ---------------------------------------------------------------------------
+# Docker 应用镜像（可选构建产物）
+# ---------------------------------------------------------------------------
+def _build_docker_image(args: argparse.Namespace, parser: argparse.ArgumentParser):
+    """把 --docker-image 交给 scripts/build_docker_image.py，不进入 PyInstaller 流程。"""
+    conflicts = []
+    if args.clean:
+        conflicts.append("--clean")
+    if args.skip_smoke:
+        conflicts.append("--skip-smoke")
+    if args.linux_cursor_deb is not None:
+        conflicts.append("--linux-cursor-deb")
+    if any(
+        value is not None
+        for value in (args.release_input, args.release_input_sha256, args.packet_root)
+    ):
+        conflicts.append("--release-input/--release-input-sha256/--packet-root")
+    if args.version is not None:
+        conflicts.append("--version")
+    if conflicts:
+        _abort(
+            "--docker-image 不能与 " + " ".join(conflicts) + " 同用："
+            "镜像标签取自 easyqc.py 的 EASYQC_VERSION"
+        )
+    # 延迟导入：PyInstaller 与 release 构建路径不依赖 Docker 构建脚本。
+    # 传空 argv：否则脚本会去解析本进程的 --docker-image。
+    from scripts.build_docker_image import main as docker_image_main
+
+    raise SystemExit(docker_image_main([]))
+
+def _resolve_product_version() -> str:
+    """读取 easyqc.py 的 EASYQC_VERSION：产品版本号的唯一来源。"""
+    # 延迟导入：只有 legacy 流程读它；release 路径下没有 scripts/。
+    try:
+        from scripts.build_native_installer import (
+            NativeInstallerError,
+            read_product_version,
+        )
+    except ImportError as exc:
+        _abort(f"无法读取产品版本：导入 scripts.build_native_installer 失败（{exc}）")
+    try:
+        return read_product_version(SCRIPT_DIR)
+    except NativeInstallerError as exc:
+        _abort(f"无法读取产品版本：{exc}")
+
+# ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
 def main(argv: list[str] | None = None):
@@ -3154,7 +3266,7 @@ def main(argv: list[str] | None = None):
         description=f"EasyQC 一键打包脚本 — 当前平台: {SYSTEM} ({ARCH})"
     )
     parser.add_argument("--clean", action="store_true", help="清理旧构建产物后重新打包")
-    parser.add_argument("--version", default="1.0.0", help="版本号 (默认 1.0.0)")
+    parser.add_argument("--version", default=None, help="版本号 (不填则取 easyqc.py 的 EASYQC_VERSION)")
     parser.add_argument("--skip-smoke", action="store_true", help="跳过二进制冒烟测试")
     parser.add_argument(
         "--linux-cursor-deb",
@@ -3175,7 +3287,15 @@ def main(argv: list[str] | None = None):
         type=Path,
         help="release：必须尚不存在的输出 packet 根目录",
     )
+    parser.add_argument(
+        "--docker-image",
+        action="store_true",
+        help="构建可选的 Docker 应用镜像 easyqc:<版本>（X11 转发显示），不运行 PyInstaller",
+    )
     args = parser.parse_args(argv)
+
+    if args.docker_image:
+        _build_docker_image(args, parser)
 
     release_values = (
         args.release_input,
@@ -3206,6 +3326,13 @@ def main(argv: list[str] | None = None):
         info(f"✓ BuildReceipt: {args.packet_root / 'build/build-receipt.json'}")
         return
 
+    # 版本号在动任何东西之前定下来并校验：--version 未给出时取 easyqc.py 的
+    # EASYQC_VERSION（产品版本号的唯一来源）。它会拼进 rename_output 的目标路径
+    # （已存在就先 rmtree）：只放行成不了路径的字符；不合规时 --clean 也还没有清过。
+    version = args.version if args.version is not None else _resolve_product_version()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version):
+        _abort("--version 只能由字母、数字、点、下划线、加号、连字符组成")
+
     header(f"EasyQC PyInstaller 打包 — {SYSTEM} ({ARCH})")
 
     # 1. 环境检查
@@ -3230,7 +3357,7 @@ def main(argv: list[str] | None = None):
 
     # 4. 打包
     header("开始打包")
-    run_pyinstaller(cursor_runtime)
+    run_pyinstaller(cursor_runtime, product_version=version)
 
     # 5. 验证
     header("验证产物")
@@ -3251,7 +3378,7 @@ def main(argv: list[str] | None = None):
     verify_output()
 
     # 7. 重命名
-    out = rename_output(args.version)
+    out = rename_output(version)
 
     # 8. 清理构建临时文件
     if BUILD_DIR.exists():
@@ -3260,7 +3387,7 @@ def main(argv: list[str] | None = None):
     # 9. 完成
     header("打包完成 ✓")
     print(f"  平台:   {SYSTEM} ({ARCH})")
-    print(f"  版本:   v{args.version}")
+    print(f"  版本:   v{version}")
     print(f"  输出:   {out}")
     print(f"  启动:   {out / EXE_NAME}")
     print()

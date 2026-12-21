@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
@@ -108,9 +109,9 @@ def test_navigation_rail_tooltips_follow_language(qtbot, tmp_path) -> None:
 
     assert [button.toolTip() for button in window.navigation_rail_buttons] == [
         "Project management",
+        "Constants",
         "QC list import",
         "Master QC list",
-        "Constants",
         "QC modules",
         "QC results",
     ]
@@ -268,12 +269,17 @@ def test_theme_can_be_applied_before_any_window_exists(qapp, tmp_path):
         qapp.setStyleSheet(original_stylesheet)
 
 
-def test_theme_still_builds_when_no_asset_location_is_writable(qapp, monkeypatch):
+def test_theme_still_builds_when_no_asset_location_is_writable(
+    qapp,
+    monkeypatch,
+    tmp_path,
+):
     from gui_qt import theme as theme_module
 
     def unwritable(_directory):
         raise OSError("read-only")
 
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(theme_module, "_ASSET_CACHE", None)
     monkeypatch.setattr(theme_module, "_write_assets", unwritable)
     stylesheet = theme_module.build_theme_stylesheet()
@@ -281,4 +287,5 @@ def test_theme_still_builds_when_no_asset_location_is_writable(qapp, monkeypatch
     assert theme_module.theme_asset_paths() == {}
     assert 'image: url("")' in stylesheet
     assert "QPushButton[role=\"primary\"]" in stylesheet
+    assert list(tmp_path.glob("easyqc-theme-*")) == []
     monkeypatch.setattr(theme_module, "_ASSET_CACHE", None)

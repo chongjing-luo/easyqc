@@ -108,10 +108,15 @@ def test_executor_applies_each_shell_override_and_falls_back(monkeypatch):
     executor = CodeExecutor()
     calls = []
     monkeypatch.setattr(executor, "close_current_processes", lambda: calls.append("close"))
-    monkeypatch.setattr(executor, "start_command", lambda command, **kw: calls.append((command, kw["shell"])))
+    monkeypatch.setattr(
+        executor,
+        "_spawn_command",
+        lambda command, **kw: calls.append((command, kw["shell"])) or (command, command),
+    )
+    monkeypatch.setattr(executor, "_confirm_startup", lambda started, deadline: calls.append("confirm"))
     executor.start_commands({"a": "viewer a", "b": "echo b", "c": "echo c"},
                             shell=True, shells={"a": False, "b": True}, control=True)
-    assert calls == ["close", ("viewer a", False), ("echo b", True), ("echo c", True)]
+    assert calls == ["close", ("viewer a", False), ("echo b", True), ("echo c", True), "confirm"]
 
 
 @pytest.mark.parametrize("shells", [{"a": 1}, {"a": "false"}, {"a": None}, {"unused": 0}, []])
@@ -119,7 +124,7 @@ def test_executor_rejects_invalid_modes_before_closing_or_starting(monkeypatch, 
     executor = CodeExecutor()
     calls = []
     monkeypatch.setattr(executor, "close_current_processes", lambda: calls.append("close"))
-    monkeypatch.setattr(executor, "start_command", lambda *args, **kw: calls.append("start"))
+    monkeypatch.setattr(executor, "_spawn_command", lambda *args, **kw: calls.append("start"))
     with pytest.raises(TypeError, match="shells"):
         executor.start_commands({"a": "viewer"}, shells=shells, control=True)
     assert calls == []
@@ -188,6 +193,30 @@ def test_row_command_forwards_group_modes_without_saving_rating(tmp_path):
     assert executor.started[0][1]["output_contexts"][1].easyqcid == "SUB001"
     assert not executor.closed
     assert not list((configuration.current_project.path / "RatingFiles").rglob("*.json"))
+
+
+def test_row_command_keeps_earlier_viewers_open_by_default(tmp_path):
+    """Right-click "仅执行命令" opens several items side by side, whatever the
+    module's own "close before relaunch" (``control`` is on in this module);
+    closing first is the caller's explicit choice."""
+
+    services = build_app_services(tmp_path / "projects.json")
+    configuration = services.configuration_service
+    configuration.create_project("SAMPLE", tmp_path)
+    configuration.replace_subjects(pd.DataFrame({
+        "easyqcid": ["SUB001", "SUB002"], "image": ["/synthetic/a", "/synthetic/b"],
+    }))
+    configuration.save_module(_payload(_groups()), original_name="example")
+    assert _payload(_groups())["control"] is True
+    context = services.project_context_service
+    executor = RecordingExecutor()
+    context._command_executor = executor
+    snapshot = context.snapshot()
+    context.launch_row_command(snapshot, "SUB001", "AnatQC")
+    context.launch_row_command(snapshot, "SUB002", "AnatQC")
+    assert [kwargs["control"] for _commands, kwargs in executor.started] == [False, False]
+    context.launch_row_command(snapshot, "SUB001", "AnatQC", close_previous=True)
+    assert executor.started[-1][1]["control"] is True
 
 
 def test_group_templates_stay_in_rating_json_not_derived_results(tmp_path):

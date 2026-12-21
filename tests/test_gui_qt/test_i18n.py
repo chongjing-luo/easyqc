@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 import pandas as pd
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QLocale, QSettings, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -19,14 +22,20 @@ from PySide6.QtWidgets import (
 )
 
 from core.formula_engine import FormulaEngine
+from core.rating_service import (
+    RatingScanError,
+    RatingScanIssue,
+    RatingScanResult,
+)
 from core.table_view_service import TableViewService
 from gui_qt.columns_dialog import ColumnsDialog
 from gui_qt.columns_panel import ColumnsPanel
 from gui_qt.derived_column_dialog import DerivedColumnDialog
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.i18n import (
-    DEFAULT_LANGUAGE,
+    FALLBACK_LANGUAGE,
     LanguageController,
+    language_for_locale,
     SUPPORTED_LANGUAGES,
 )
 from gui_qt.qc_results_page import QtQcResultsPage
@@ -47,9 +56,10 @@ def _settings(tmp_path, name: str = "language.ini") -> QSettings:
 
 
 def test_language_controller_defaults_to_chinese_and_exposes_two_languages(tmp_path):
+    # The Qt conftest pins the system language to Chinese.
     controller = LanguageController(settings=_settings(tmp_path))
 
-    assert controller.language == DEFAULT_LANGUAGE == "zh_CN"
+    assert controller.language == "zh_CN"
     assert controller.supported_languages == SUPPORTED_LANGUAGES == ("zh_CN", "en")
     assert controller.tr("nav.projects") == "项目管理"
 
@@ -77,9 +87,50 @@ def test_invalid_language_fails_at_public_api_but_settings_boundary_is_safe(tmp_
 
     controller = LanguageController(settings=_settings(tmp_path))
 
+    # An unusable stored value is dropped and the system language is used.
     assert controller.language == "zh_CN"
+    assert _settings(tmp_path).value("ui/language") is None
     with pytest.raises(ValueError, match="Unsupported EasyQC UI language"):
         controller.set_language("xx_INVALID")
+
+
+@pytest.mark.parametrize(
+    ("locale_name", "expected"),
+    [
+        ("zh_CN", "zh_CN"),
+        ("zh_TW", "zh_CN"),
+        ("zh_HK", "zh_CN"),
+        ("en_US", "en"),
+        ("en_GB", "en"),
+        ("de_DE", "en"),
+        ("ja_JP", "en"),
+        ("C", FALLBACK_LANGUAGE),
+    ],
+)
+def test_first_run_language_follows_the_system_locale(locale_name, expected):
+    """Patterns R2-8: non-Chinese systems start in English."""
+
+    assert FALLBACK_LANGUAGE == "en"
+    assert language_for_locale(QLocale(locale_name)) == expected
+
+
+def test_without_a_stored_choice_the_controller_follows_the_system(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr("gui_qt.i18n.system_language", lambda: "en")
+    settings = _settings(tmp_path)
+
+    controller = LanguageController(settings=settings)
+
+    assert controller.language == "en"
+    assert controller.tr("nav.projects") == "Project management"
+    # Following the system is not a choice: nothing is stored ...
+    assert _settings(tmp_path).value("ui/language") is None
+
+    # ... but an explicit choice is kept and wins over the system language.
+    controller.set_language("zh_CN")
+    assert LanguageController(settings=_settings(tmp_path)).language == "zh_CN"
 
 
 def test_translation_formatting_is_strict_and_keeps_business_identifiers(tmp_path):
@@ -169,7 +220,7 @@ def test_translation_formatting_is_strict_and_keeps_business_identifiers(tmp_pat
         ),
         (
             "已从质控总名单删除 2 列：site、age；评分记录已保留",
-            "Deleted 2 Master QC list columns: site、age; "
+            "Deleted 2 Master QC list columns: site, age; "
             "rating records were retained.",
         ),
         (
@@ -181,7 +232,7 @@ def test_translation_formatting_is_strict_and_keeps_business_identifiers(tmp_pat
         (
             "将从质控总名单删除 2 列：site、age。\n"
             "现有评分记录不会被删除。是否继续？",
-            "Delete 2 columns from the Master QC list: site、age.\n"
+            "Delete 2 columns from the Master QC list: site, age.\n"
             "Existing rating records will be retained. Continue?",
         ),
     ),
@@ -194,6 +245,69 @@ def test_compatibility_translations_cover_dynamic_ui_without_rewriting_business_
     controller = LanguageController(settings=_settings(tmp_path), language="en")
 
     assert controller.translate_source(source) == expected
+
+
+def _source_translation_entries() -> list[tuple[int, str, str]]:
+    """``(line, Chinese, English)`` of each written entry of SOURCE_TRANSLATIONS."""
+
+    path = Path(__file__).resolve().parents[2] / "gui_qt" / "i18n.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    assignment = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "SOURCE_TRANSLATIONS"
+    )
+    return [
+        (key.lineno, key.value, ast.literal_eval(value))
+        for key, value in zip(assignment.value.keys, assignment.value.values)
+        if isinstance(key, ast.Constant)
+    ]
+
+
+def test_source_translations_write_each_text_once():
+    """A key written twice hides its earlier entry when the dict is built."""
+
+    lines_of: dict[str, list[int]] = {}
+    for line, chinese, _english in _source_translation_entries():
+        lines_of.setdefault(chinese, []).append(line)
+
+    written_twice = {
+        chinese: lines for chinese, lines in lines_of.items() if len(lines) > 1
+    }
+    assert written_twice == {}, written_twice
+
+
+# Audit L-3: these fourteen texts were written twice in SOURCE_TRANSLATIONS,
+# with the same English both times.
+_FORMERLY_WRITTEN_TWICE = (
+    ("随机种子", "Random seed"),
+    ("启用", "Enabled"),
+    ("外部图像查看器", "External image viewer"),
+    ("按 easyqcid 合并列", "Merge columns by easyqcid"),
+    ("追加行", "Append rows"),
+    ("新列名", "New column name"),
+    ("新建 EasyQC 项目", "Create EasyQC project"),
+    ("选择 EasyQC 项目目录", "Select EasyQC project folder"),
+    ("导入质控模块", "Import QC module"),
+    ("导出质控模块", "Export QC module"),
+    ("项目名称", "Project name"),
+    ("新增列错误", "New-column error"),
+    ("确认生成并写入新列", "Create and write the new column"),
+    ("取消新增列", "Cancel new column"),
+)
+
+
+def test_texts_that_were_written_twice_keep_their_english(tmp_path):
+    controller = LanguageController(settings=_settings(tmp_path), language="en")
+
+    shown = {
+        chinese: controller.translate_source(chinese)
+        for chinese, _english in _FORMERLY_WRITTEN_TWICE
+    }
+
+    assert shown == dict(_FORMERLY_WRITTEN_TWICE)
 
 
 def test_registered_widget_tree_switches_without_reconstruction(qtbot, tmp_path):
@@ -509,6 +623,8 @@ def test_open_table_dialogs_switch_language_without_losing_drafts(qtbot, tmp_pat
         derived_dialog.editor.function_combo.findData("VALUE")
     )
     assert derived_dialog.preview()
+    # The preview is computed in the background: wait for its rows.
+    qtbot.waitUntil(lambda: not derived_dialog.preview_controller.busy, timeout=5000)
     formula_before = derived_dialog.editor.formula()
     preview_before = tuple(
         tuple(
@@ -615,6 +731,8 @@ def test_formula_row_errors_switch_to_english_without_translating_data(
     dialog.name_edit.setText("number")
     dialog.editor.set_formula("VALUE([评分])")
     assert dialog.preview()
+    # The preview is computed in the background: wait for its rows.
+    qtbot.waitUntil(lambda: not dialog.preview_controller.busy, timeout=5000)
     controller.register_root(dialog)
     dialog.show()
 
@@ -689,3 +807,54 @@ def test_table_accessible_descriptions_switch_to_english_without_rebuilding_page
         for text in _widget_presentation_texts(root)
         if any("\u3400" <= char <= "\u9fff" for char in text)
     }
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # The project-level message for a modules folder with a file that is
+        # not valid JSON: the reason inside is translated too.
+        (
+            "项目模块目录包含错误: 无法解析 /p/demo/modules/anatqc.json："
+            "Expecting value: line 1 column 1 (char 0)",
+            "The project's modules folder has errors: Cannot parse "
+            "/p/demo/modules/anatqc.json: Expecting value: line 1 column 1 "
+            "(char 0)",
+        ),
+    ],
+)
+def test_project_catalog_error_translates_the_reason_inside(
+    tmp_path, source, expected
+):
+    controller = LanguageController(settings=_settings(tmp_path), language="en")
+
+    assert controller.translate_source(source) == expected
+
+
+def test_rating_scan_error_with_several_issues_is_english_throughout(tmp_path):
+    """Every issue of one scan is translated, not only the first."""
+
+    def issue(name: str) -> RatingScanIssue:
+        path = Path(f"/p/RatingFiles/demo/rater_1/{name}.json")
+        return RatingScanIssue(
+            path,
+            "json_load",
+            f"无法解析 {path}：Expecting value: line 1 column 1 (char 0)",
+        )
+
+    errors = [issue("a"), issue("b"), issue("c")]
+    message = str(RatingScanError(RatingScanResult(records=[], errors=errors)))
+    controller = LanguageController(settings=_settings(tmp_path), language="en")
+
+    translated = controller.translate_source(message)
+
+    assert translated == "Rating scan failed: " + "\n".join(
+        f"File {error.path} (json_load): Cannot parse {error.path}: "
+        "Expecting value: line 1 column 1 (char 0)"
+        for error in errors
+    )
+    # The whole message, not only the first issue.
+    assert not any(
+        "\u3000" <= char <= "\u9fff" or "\uff01" <= char <= "\uff65"
+        for char in translated
+    )

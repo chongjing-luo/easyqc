@@ -250,15 +250,17 @@ def test_import_tags_distinguish_create_replace_and_merge(journal, project):
         project, created=False, mode="merge_columns", **{**common, "conflict_policy": "update"}
     )
     assert merged.tag == "table.merge"
-    assert "按 easyqcid 合并列；冲突处理：用导入值更新" in merged.text
+    assert "合并列；冲突处理：用导入值更新" in merged.text
 
 
 def test_column_and_row_entries_follow_the_interface_language(project):
     journal = JournalService(author="lcj", language="en", clock=_Clock())
     formula = journal.record_column_formula(project, "site", 'LEFT([easyqcid], 3)', uses_results=True, overwrite=True)
     assert formula.text == "Formula (uses rating results): LEFT([easyqcid], 3)\nReplaced the existing column of the same name"
-    group = journal.record_column_group(project, "batch", size=30, order="random", seed=7)
-    assert group.text == "Groups: 30 rows each, random groups (seed 7)"
+    assigned = journal.record_rater_assignment(
+        project, "rater", ["ra", "rb"], per_item=2, seed=7, strata="site"
+    )
+    assert assigned.text == "Rater assignment: ra, rb, 2 per row\nrandom seed 7; balanced within site"
     deleted = journal.record_column_delete(project, ("a", "b"))
     assert (deleted.title, deleted.text) == ("a, b", "Deleted 2 columns: a, b")
 
@@ -293,3 +295,69 @@ def test_entry_search_covers_title_text_author_module_and_ids():
     for query in ("motion", "FD", "rf", "funcqc", "sub001", ""):
         assert entry.matches(query)
     assert not entry.matches("anat")
+
+
+def test_failed_automatic_recording_is_reported_once_per_reason(tmp_path, monkeypatch):
+    """A listener hears the reason of a failed automatic entry once, hears a
+    changed reason, and hears an empty reason once an entry could be written
+    again. The damaged file is left as it was; manual entries fail as before."""
+    root = tmp_path / "easyqc_Demo"
+    (root / "RatingFiles").mkdir(parents=True)
+    project = Project(name="Demo", path=root)
+    service = JournalService(author="lcj", clock=_Clock(), lock_timeout=0.05)
+    reports: list[str] = []
+    service.on_auto_error = reports.append
+    path = JournalService.path(project)
+    path.write_text('{"version": 1, "entries": [\n{"id":', encoding="utf-8")
+    damaged = path.read_bytes()
+
+    assert service.record_column_rename(project, "a", "b") is None
+    assert service.record_row_delete(project, ("A", "B")) is None
+    assert len(reports) == 1
+    assert reports[0] == service.last_auto_error
+    assert "已损坏" in reports[0] and str(path) in reports[0]
+    assert path.read_bytes() == damaged
+    # Reading and writing by hand fail as before and report nothing.
+    with pytest.raises(JournalError, match="已损坏"):
+        service.load(project)
+    with pytest.raises(JournalError, match="已损坏"):
+        service.add(project, tag="note", title="x")
+    assert len(reports) == 1
+    assert path.read_bytes() == damaged
+
+    # Another program holds the project too long: another reason, told once.
+    def busy(_target):
+        raise journal_module.RatingWriteBusyError("held elsewhere")
+
+    monkeypatch.setattr(journal_module, "rating_write_lock", busy)
+    assert service.record_column_rename(project, "c", "d") is None
+    assert service.record_column_rename(project, "e", "f") is None
+    assert len(reports) == 2
+    assert reports[1] == service.last_auto_error and "其他程序" in reports[1]
+    monkeypatch.undo()
+
+    # Repaired by hand: the next entry is written, and that is told once.
+    path.write_text('{"version": 1, "entries": []}', encoding="utf-8")
+    assert service.record_column_rename(project, "g", "h") is not None
+    assert service.record_column_rename(project, "i", "j") is not None
+    assert reports[2:] == [""]
+    assert service.last_auto_error == ""
+
+    # Failing again afterwards is a new reason again.
+    path.write_text('{"version": 2, "entries": []}', encoding="utf-8")
+    assert service.record_column_rename(project, "k", "l") is None
+    assert len(reports) == 4 and "更新版本" in reports[3]
+
+
+def test_a_raising_listener_does_not_fail_the_change_that_was_recorded(journal, project):
+    """The listener belongs to the interface: if it raises, the automatic
+    recording still ends without an exception and the failure is still kept."""
+
+    def broken(_reason: str) -> None:
+        raise RuntimeError("the listener is broken")
+
+    JournalService.path(project).write_text("{", encoding="utf-8")
+    journal.on_auto_error = broken
+
+    assert journal.record_column_rename(project, "a", "b") is None
+    assert "已损坏" in journal.last_auto_error

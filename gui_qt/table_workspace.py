@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
-from typing import Any
+from typing import Any, NamedTuple
 
 import pandas as pd
-from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QSize, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QElapsedTimer, QEvent, QItemSelectionModel, QPoint, QSize, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -45,6 +45,7 @@ from core.table_export_service import (
     TableExportError,
     TableExportService,
 )
+from core.row_scope import FilteredRows
 from core.table_view_service import (
     QcIdentityError,
     TableViewError,
@@ -52,6 +53,8 @@ from core.table_view_service import (
     filter_condition_columns,
     sort_rule_columns,
 )
+from gui_qt.independent_windows import show_window
+from gui_qt.field_help import install_field_help
 from gui_qt.columns_dialog import ColumnsDialog
 from gui_qt.columns_panel import ColumnsPanel
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
@@ -67,7 +70,7 @@ from gui_qt.table_clipboard import (
     copy_selected_cells, create_copy_menu, install_table_copy_shortcut,
     prepare_cell_context_selection, selected_cell_count,
 )
-from gui_qt.sort_dialog import SortDialog
+from gui_qt.sort_dialog import SortDialog, duplicate_sort_columns
 from gui_qt.sort_panel import SortPanel
 from gui_qt.table_model import QtTableModel, QtTableRowReference, content_column_width
 from gui_qt.task_runner import RevisionedTaskController
@@ -101,7 +104,105 @@ def _sort_rule_columns_available(rule: SortRule, available) -> bool:
     return columns is not None and all(column in available for column in columns)
 
 
+class _BackgroundQuery(NamedTuple):
+    """What the background query of ``_commit_state`` hands back."""
+
+    result: TableViewResult
+    blank_columns: frozenset[str]
+
+
+def _blank_column_candidates(state: TableViewState) -> tuple[str, ...]:
+    """The shown columns a filter may hide: not easyqcid, pinned, or read by a condition."""
+    keep = {"easyqcid", *state.columns.pinned}
+    keep.update(
+        condition.column
+        for condition in state.conditions
+        if condition.column and condition.operator != FORMULA_FILTER_OPERATOR
+    )
+    return tuple(
+        column for column in state.columns.visible_columns if column not in keep
+    )
+
+
+def _blank_columns_of(
+    service: TableViewService | _StoppableService,
+    state: TableViewState,
+    result: TableViewResult,
+) -> frozenset[str]:
+    """The shown columns that are blank in every row ``result`` shows.
+
+    Empty without a filter, or when the filter shows no rows.
+    """
+    if not state.conditions or not result.matched_total:
+        return frozenset()
+    return frozenset(service.blank_columns(result, _blank_column_candidates(state)))
+
+
+def _query_state(
+    service: TableViewService | _StoppableService,
+    state: TableViewState,
+) -> _BackgroundQuery:
+    """Apply ``state`` and find the columns it leaves blank; runs off the GUI thread.
+
+    Every blank-column test scans a whole column, which on a wide text table
+    costs as much as the filter itself. Done here it holds up the "正在应用…"
+    label instead of the GUI thread.
+    """
+    result = service.apply_state(state)
+    return _BackgroundQuery(result, _blank_columns_of(service, result.state, result))
+
+
+class _StoppableService:
+    """The service as a background query reads it once the query can be given up.
+
+    ``TableViewService.blank_columns`` scans every column it is given before
+    it answers, so this asks for one column at a time and looks at
+    ``cancel_event`` before each. Closing the window while a query runs then
+    waits for the column the query is in, not for the columns still to come.
+    """
+
+    def __init__(self, service: TableViewService, cancel_event: Event) -> None:
+        self._service = service
+        self._cancel_event = cancel_event
+
+    def apply_state(self, state: TableViewState) -> TableViewResult:
+        return self._service.apply_state(state)
+
+    def blank_columns(
+        self,
+        result: TableViewResult,
+        columns: tuple[str, ...] | list[str],
+    ) -> tuple[str, ...]:
+        blank: list[str] = []
+        for column in columns:
+            if self._cancel_event.is_set():
+                break
+            blank.extend(self._service.blank_columns(result, (column,)))
+        return tuple(blank)
+
+
+def _run_query(
+    service: TableViewService,
+    state: TableViewState,
+    cancel_event: Event,
+) -> _BackgroundQuery | None:
+    """``_query_state`` as the background task runs it: None once ``cancel_event`` is set.
+
+    The event is looked at before the query starts, between two columns and
+    once it is done. Nothing raises on the way out: the window that asked is
+    closing, and a query that was superseded has been dropped already.
+    """
+    if cancel_event.is_set():
+        return None
+    query = _query_state(_StoppableService(service, cancel_event), state)
+    return None if cancel_event.is_set() else query
+
+
 LEGACY_DEFAULT_COLUMN_WIDTH = 132
+
+# Columns off the first screen are fitted between frames, one 0 ms timer per
+# frame; a frame hands the GUI thread back once it has held it this long.
+COLUMN_FIT_FRAME_BUDGET_MS = 16
 
 
 class QtTableWorkspace(QWidget):
@@ -127,8 +228,7 @@ class QtTableWorkspace(QWidget):
         delete_columns_callback: Callable[[tuple[str, ...]], int] | None = None,
         rename_column_callback: Callable[[str, str], int] | None = None,
         rename_source_columns: Callable[[], tuple[str, ...]] | None = None,
-        group_column_callback: Callable[[str, int, str, object], str] | None = None,
-        rater_assignment_callback: Callable[[list, int, object, object], str] | None = None,
+        rater_assignment_callback: Callable[..., str] | None = None,
         on_data_mutation_committed: Callable[[], None] | None = None,
         protected_delete_columns: tuple[str, ...] = (),
         row_key_columns: tuple[str, ...] = ("easyqcid",),
@@ -152,7 +252,7 @@ class QtTableWorkspace(QWidget):
             raise TypeError("initial_state must be a TableViewState or None")
         if derive_preview_source is not None and not callable(derive_preview_source):
             raise TypeError("derive_preview_source must be callable")
-        if any(value is not None and not callable(value) for value in (rename_column_callback, rename_source_columns, group_column_callback, rater_assignment_callback)):
+        if any(value is not None and not callable(value) for value in (rename_column_callback, rename_source_columns, rater_assignment_callback)):
             raise TypeError("Column rename callbacks must be callable")
         deletion_callbacks = (delete_rows_callback, delete_columns_callback)
         if any(callback is not None for callback in deletion_callbacks) and not all(
@@ -184,6 +284,10 @@ class QtTableWorkspace(QWidget):
         self._scroll_refresh_timer.timeout.connect(
             self._refresh_external_scrollbars
         )
+        self._column_fit_timer = QTimer(self)
+        self._column_fit_timer.setSingleShot(True)
+        self._column_fit_timer.timeout.connect(self._fit_deferred_columns)
+        self._deferred_fit_sections: deque[int] = deque()
         self.service = (
             source if isinstance(source, TableViewService) else TableViewService(source)
         )
@@ -226,6 +330,7 @@ class QtTableWorkspace(QWidget):
         self.exportProgress.connect(self._update_export_progress)
         self._pending_state: TableViewState | None = None
         self._pending_reset_page = False
+        self._query_cancel_event: Event | None = None
         self._export_cancel_event: Event | None = None
         self._export_revision: int | None = None
         self.last_export_receipt: ExportReceipt | None = None
@@ -236,7 +341,6 @@ class QtTableWorkspace(QWidget):
         self.delete_rows_callback = delete_rows_callback
         self.delete_columns_callback = delete_columns_callback
         self.rename_column_callback = rename_column_callback
-        self.group_column_callback = group_column_callback
         self.rater_assignment_callback = rater_assignment_callback
         self.rename_source_columns = rename_source_columns
         self._renamed_view_state: TableViewState | None = None
@@ -250,6 +354,7 @@ class QtTableWorkspace(QWidget):
         self.on_open_qc_record = on_open_qc_record
         self.on_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
+        self.on_debug_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         # Optional "write a journal entry about this row" entry point.
         self.on_write_journal: Callable[[str], None] | None = None
         # Optional Python page in "新增列"; the owner decides table and rules.
@@ -266,16 +371,23 @@ class QtTableWorkspace(QWidget):
         self.sort_dialog: SortDialog | None = None
         self.columns_dialog: ColumnsDialog | None = None
         self.derived_column_dialog: DerivedColumnDialog | None = None
+        # Rows the filter showed when the open new-column window was opened.
+        self._derive_opened_rows: FilteredRows | None = None
         self.delete_rows_dialog: DeleteRowsDialog | None = None
         self.delete_columns_dialog: DeleteColumnsDialog | None = None
         self.rename_column_dialog: RenameColumnDialog | None = None
         self._derive_busy = False
+        self._pending_reveal: str | None = None
         self._inspector_origin_revision: int | None = None
+        # "筛选后隐藏整列为空的列": on by default; set in 列显示.
+        self.hide_empty_columns = True
+        self._empty_columns_cache: tuple[object, ...] | None = None
         self.result = self.service.apply_state(self.applied_state)
         self.selected_source_position: int | None = None
         self.selection_outside_view = False
         self._rendering = False
         self._auto_column_widths: dict[str, int] = {}
+        self._header_only_widths: dict[str, int] = {}
         self._build_ui()
         self._update_data_mutation_actions()
         self._render_result()
@@ -408,8 +520,20 @@ class QtTableWorkspace(QWidget):
         if self.delete_columns_button is not None:
             self.delete_columns_button.setObjectName("deleteTableColumnButton")
             self.delete_columns_button.setAccessibleName("选择删除质控总名单列")
+        for button, key in (
+            (self.filter_button, "help.table.filter"),
+            (self.sort_button, "help.table.sort"),
+            (self.columns_button, "help.table.columns"),
+            (self.derive_button, "help.table.derive"),
+            (self.delete_rows_button, "help.table.delete_rows"),
+            (self.delete_columns_button, "help.table.delete_columns"),
+            (self.rename_column_button, "help.table.rename_column"),
+        ):
+            if button is not None:
+                install_field_help(button, key)
         self.find_edit = QLineEdit(self.action_toolbar)
         self.find_edit.setObjectName("findIdentity")
+        install_field_help(self.find_edit, "help.table.find_identity")
         self.find_edit.setAccessibleName("查找精确 easyqcid")
         self.find_edit.setPlaceholderText("查找精确 easyqcid")
         self.find_edit.setClearButtonEnabled(True)
@@ -438,6 +562,10 @@ class QtTableWorkspace(QWidget):
         )
         self.cancel_export_action.setVisible(False)
         self.find_button = self.action_toolbar.widgetForAction(self.find_action)
+        install_field_help(self.find_button, "help.table.find")
+        install_field_help(
+            self.action_toolbar.widgetForAction(self.export_action), "help.table.export"
+        )
         self.critical_actions = tuple(
             action
             for action in (
@@ -522,6 +650,10 @@ class QtTableWorkspace(QWidget):
         self.table_view.setModel(self.table_model)
         self.pinned_view.setModel(self.table_model)
         self.pinned_view.setSelectionModel(self.table_view.selectionModel())
+        # A viewport that widens uncovers columns still waiting for their width.
+        self._fit_viewports = (self.pinned_view.viewport(), self.table_view.viewport())
+        for viewport in self._fit_viewports:
+            viewport.installEventFilter(self)
         self._copy_views = (self.pinned_view, self.table_view)
         self._copy_shortcuts = [install_table_copy_shortcut(view, self._copy_views) for view in self._copy_views]
         self.pinned_view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -752,6 +884,8 @@ class QtTableWorkspace(QWidget):
         self.inspector_columns_panel.set_state(
             self._columns_with_current_widths(self.applied_state.columns)
         )
+        self.inspector_columns_panel.set_hide_empty(self.hide_empty_columns)
+        self.inspector_columns_panel.set_empty_columns(self.blank_filtered_columns())
         self._set_inspector_error("")
         self._inspector_origin_revision = self.applied_state.revision
 
@@ -780,6 +914,7 @@ class QtTableWorkspace(QWidget):
         )
         self.inspector_sort_panel.set_rules(self.initial_state.sort_rules)
         self.inspector_columns_panel.set_state(self.initial_state.columns)
+        self.inspector_columns_panel.set_hide_empty(True)
         self._set_inspector_error("")
 
     def close_view_inspector(self) -> None:
@@ -802,11 +937,7 @@ class QtTableWorkspace(QWidget):
         except (TypeError, ValueError) as exc:
             self._set_inspector_error(str(exc))
             return False
-        duplicate_columns = sorted(
-            column
-            for column, count in Counter(rule.column for rule in rules).items()
-            if count > 1
-        )
+        duplicate_columns = duplicate_sort_columns(rules)
         if duplicate_columns:
             self.inspector_tabs.setCurrentWidget(self.inspector_sort_panel)
             self.inspector_sort_panel.set_error(
@@ -819,11 +950,14 @@ class QtTableWorkspace(QWidget):
             sort_rules=rules,
             columns=columns,
         )
+        previous_hide_empty = self.hide_empty_columns
+        self.hide_empty_columns = self.inspector_columns_panel.hide_empty()
         if not self._commit_state(
             candidate,
             reset_page=True,
             capture_current_widths=False,
         ):
+            self.hide_empty_columns = previous_hide_empty
             group_id, condition_id = self._locate_filter_error(
                 expression,
                 self.error_text,
@@ -961,6 +1095,11 @@ class QtTableWorkspace(QWidget):
         ):
             self._schedule_pinned_width_update()
             self._schedule_external_scrollbar_refresh()
+        if (
+            event.type() == QEvent.Type.Resize
+            and watched in getattr(self, "_fit_viewports", ())
+        ):
+            self._fit_uncovered_columns()
         return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:
@@ -1026,6 +1165,46 @@ class QtTableWorkspace(QWidget):
     @property
     def filter_count(self) -> int:
         return len(self.applied_state.conditions)
+
+    def blank_filtered_columns(self) -> frozenset[str]:
+        """Shown columns that are blank in every row the applied filter shows.
+
+        Empty without a filter, or when the filter shows no rows. easyqcid,
+        pinned columns and columns a filter condition uses are never listed.
+        A commit that ran in the background brings its answer with the result
+        (see _query_state); a synchronous commit, or a replaced service, asks
+        for it here.
+        """
+
+        visible = self.applied_state.columns.visible_columns
+        cache = self._empty_columns_cache
+        if cache is not None and cache[0] is self.result and cache[1] == visible:
+            return cache[2]
+        blank = _blank_columns_of(self.service, self.applied_state, self.result)
+        self._empty_columns_cache = (self.result, visible, blank)
+        return blank
+
+    def hidden_empty_columns(self) -> frozenset[str]:
+        """The blank filtered columns that are not shown (option on)."""
+
+        return self.blank_filtered_columns() if self.hide_empty_columns else frozenset()
+
+    def shown_columns(self) -> tuple[str, ...]:
+        """The columns on screen and in exports, in order."""
+
+        visible = self.applied_state.columns.visible_columns
+        hidden = self.hidden_empty_columns()
+        if not hidden:
+            return visible
+        return tuple(column for column in visible if column not in hidden)
+
+    def _columns_status_text(self) -> str:
+        shown = len(self.shown_columns())
+        total = len(self.applied_state.columns.order)
+        emptied = len(self.hidden_empty_columns())
+        if emptied:
+            return self._ui_text(f"列 {shown}/{total}（{emptied} 列筛选后为空，未显示）")
+        return self._ui_text(f"列 {shown}/{total}")
 
     @property
     def applied_chip_texts(self) -> tuple[str, ...]:
@@ -1221,6 +1400,7 @@ class QtTableWorkspace(QWidget):
             self.active_row_context_menu = None
         self.service = service
         self._auto_column_widths = {}
+        self._header_only_widths = {}
         self.export_service = TableExportService(service)
         source_state = preferred_state or previous
         self.initial_state = service.default_state(page_size=source_state.page_size)
@@ -1253,6 +1433,7 @@ class QtTableWorkspace(QWidget):
                 self.selected_source_position = previous_source_position
                 self.selection_outside_view = True
                 self._update_status()
+        self._sync_derive_filter_warning()
 
     def open_filter_dialog(self) -> FilterDialog:
         """Open one non-blocking modal draft over the current applied filter."""
@@ -1276,7 +1457,7 @@ class QtTableWorkspace(QWidget):
             lambda _result, current=dialog: self._filter_dialog_finished(current)
         )
         self.filter_dialog = dialog
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _filter_dialog_finished(self, dialog: FilterDialog) -> None:
@@ -1305,7 +1486,7 @@ class QtTableWorkspace(QWidget):
             lambda _result, current=dialog: self._sort_dialog_finished(current)
         )
         self.sort_dialog = dialog
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _sort_dialog_finished(self, dialog: SortDialog) -> None:
@@ -1336,6 +1517,8 @@ class QtTableWorkspace(QWidget):
             self,
             language=self.language,
         )
+        dialog.editor.set_hide_empty(self.hide_empty_columns)
+        dialog.editor.set_empty_columns(self.blank_filtered_columns())
         dialog.applyRequested.connect(
             lambda columns, current=dialog: self._apply_columns_from_dialog(
                 current,
@@ -1346,7 +1529,7 @@ class QtTableWorkspace(QWidget):
             lambda _result, current=dialog: self._columns_dialog_finished(current)
         )
         self.columns_dialog = dialog
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _columns_dialog_finished(self, dialog: ColumnsDialog) -> None:
@@ -1361,7 +1544,10 @@ class QtTableWorkspace(QWidget):
         if not isinstance(columns, ColumnViewState):
             dialog.set_error("列设置窗口返回了无效草稿")
             return
+        previous_hide_empty = self.hide_empty_columns
+        self.hide_empty_columns = dialog.editor.hide_empty()
         if not self.apply_column_state(columns):
+            self.hide_empty_columns = previous_hide_empty
             dialog.set_error(self.error_text)
             return
         dialog.complete_apply()
@@ -1400,6 +1586,7 @@ class QtTableWorkspace(QWidget):
                 if self.python_tab_factory is not None
                 else None
             )
+            filtered_rows = self.derive_filtered_rows()
         except Exception as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return None
@@ -1409,11 +1596,12 @@ class QtTableWorkspace(QWidget):
             self,
             row_count=self.service.source_total,
             existing_columns=tuple(profile.name for profile in self.service.profiles),
-            group_handler=self.group_column_callback,
             assignment_handler=self.rater_assignment_callback,
             allow_overwrite=True,
             python=python,
+            filtered_rows=filtered_rows,
         )
+        self._derive_opened_rows = filtered_rows
         dialog.busyChanged.connect(self._set_derive_busy)
         dialog.columnCommitted.connect(self._derived_column_committed)
         dialog.finished.connect(
@@ -1423,7 +1611,7 @@ class QtTableWorkspace(QWidget):
         )
         self.derived_column_dialog = dialog
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     @Slot(bool)
@@ -1441,6 +1629,7 @@ class QtTableWorkspace(QWidget):
     def _derived_column_committed(self, name: str) -> None:
         self.derive_status_label.setText(f"已生成列：{name}")
         self._set_error("")
+        self.reveal_column(name)
         if self.on_derived_column_committed is None:
             return
         try:
@@ -1454,6 +1643,49 @@ class QtTableWorkspace(QWidget):
     ) -> None:
         if self.derived_column_dialog is dialog:
             self.derived_column_dialog = None
+            self._derive_opened_rows = None
+
+    def derive_filtered_rows(self) -> FilteredRows | None:
+        """The rows the applied filter shows, by easyqcid ("只计算筛选出的行").
+
+        None when the table has no easyqcid column. A long results table
+        shows one easyqcid in several rows; ``view_rows`` counts table rows.
+        """
+
+        if "easyqcid" not in {profile.name for profile in self.service.profiles}:
+            return None
+        if self.filter_count == 0:
+            return FilteredRows(active=False)
+        matched = self.result.matched_total
+        if matched == 0:
+            return FilteredRows(active=True)
+        window = self.service.get_window(
+            self.result, 0, limit=matched, columns=("easyqcid",)
+        )
+        identities = tuple(
+            str(value).strip()
+            for value in window.dataframe["easyqcid"].tolist()
+            if not pd.isna(value) and str(value).strip()
+        )
+        return FilteredRows(active=True, easyqcids=identities, view_rows=matched)
+
+    def _sync_derive_filter_warning(self) -> None:
+        """Tell an open new-column window when the filtered rows changed."""
+
+        dialog = getattr(self, "derived_column_dialog", None)
+        opened = getattr(self, "_derive_opened_rows", None)
+        if dialog is None or opened is None:
+            return
+        try:
+            current = self.derive_filtered_rows()
+        except Exception:  # noqa: BLE001 - a warning only; never block the table
+            current = None
+        changed = (
+            current is None
+            or current.active != opened.active
+            or set(current.easyqcids) != set(opened.easyqcids)
+        )
+        dialog.set_filter_changed(changed)
 
     def _apply_filter_from_dialog(
         self,
@@ -1623,7 +1855,7 @@ class QtTableWorkspace(QWidget):
         token = Event()
         revision = self.result.state.revision
         result = self.result
-        columns = self.applied_state.columns.visible_columns
+        columns = self.shown_columns()
         exporter = self.export_service
         self._export_cancel_event = token
         self._export_revision = revision
@@ -1744,16 +1976,22 @@ class QtTableWorkspace(QWidget):
             return False
         self.selected_source_position = source_position
         self._render_result(scroll_to_selection=True)
-        return bool(self.table_view.selectionModel().selectedIndexes())
+        return self.table_view.selectionModel().hasSelection()
 
     def _selection_changed(self, *_args: Any) -> None:
         if self._rendering:
             return
-        selected = self.table_view.selectionModel().selectedIndexes()
-        if not selected:
+        # Never expand the selection into per-cell indexes: a select-all on a
+        # large table would freeze the interface for minutes. The selection
+        # model answers the same questions from its ranges.
+        selection_model = self.table_view.selectionModel()
+        if not selection_model.hasSelection():
             return
         current = self.table_view.currentIndex()
-        index = current if current in selected else selected[0]
+        if selection_model.isSelected(current):
+            index = current
+        else:
+            index = selection_model.selection()[0].topLeft()
         reference = self.table_model.row_reference(index.row())
         self.selected_source_position = reference.source_position
         self.selection_outside_view = False
@@ -1818,7 +2056,7 @@ class QtTableWorkspace(QWidget):
 
         dialog.renameRequested.connect(apply_rename)
         dialog.finished.connect(lambda _result: setattr(self, "rename_column_dialog", None))
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def open_delete_rows_dialog(self) -> DeleteRowsDialog | None:
@@ -1855,7 +2093,7 @@ class QtTableWorkspace(QWidget):
             )
         )
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _delete_rows_dialog_finished(self, dialog: DeleteRowsDialog) -> None:
@@ -1959,7 +2197,7 @@ class QtTableWorkspace(QWidget):
             )
         )
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _delete_columns_dialog_finished(
@@ -2118,19 +2356,23 @@ class QtTableWorkspace(QWidget):
         self.mutationBusyChanged.emit(bool(busy))
 
     def open_selected_qc(self) -> bool:
-        selected = self.table_view.selectionModel().selectedIndexes()
-        if not selected:
+        selection_model = self.table_view.selectionModel()
+        if not selection_model.hasSelection():
             self._set_error(
                 "所选记录不在当前视图中"
                 if self.selected_source_position is not None
                 else "请先选择一行"
             )
             return False
-        rows = {index.row() for index in selected}
+        rows = {
+            row
+            for selected_range in selection_model.selection()
+            for row in range(selected_range.top(), selected_range.bottom() + 1)
+        }
         if len(rows) != 1:
             self._set_error("请先选择一行")
             return False
-        return self.open_qc_reference(self.table_model.row_reference(selected[0].row()))
+        return self.open_qc_reference(self.table_model.row_reference(rows.pop()))
 
     def open_qc_reference(self, reference: QtTableRowReference) -> bool:
         if not isinstance(reference, QtTableRowReference):
@@ -2180,6 +2422,7 @@ class QtTableWorkspace(QWidget):
         *,
         on_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
         on_open_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
+        on_debug: Callable[[str, QcModuleMenuEntry], None] | None = None,
     ) -> None:
         """Install row facts/open callbacks and optional explicit execution modes."""
 
@@ -2188,13 +2431,14 @@ class QtTableWorkspace(QWidget):
             callable(item) for item in supplied
         ):
             raise TypeError("QC row context actions must be all callable or all None")
-        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute)):
+        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute, on_debug)):
             raise TypeError("QC execution callbacks must be callable or None")
         self.row_context_provider = provider
         self.on_open_qc_module = on_module
         self.on_open_qc_record = on_record
         self.on_execute_qc_module = on_execute
         self.on_open_execute_qc_module = on_open_execute
+        self.on_debug_qc_module = on_debug
         if self.active_row_context_menu is not None:
             self.active_row_context_menu.close()
             self.active_row_context_menu.deleteLater()
@@ -2253,6 +2497,8 @@ class QtTableWorkspace(QWidget):
                 if self.on_execute_qc_module is not None else None,
                 on_open_execute=(lambda entry, callback=self.on_open_execute_qc_module: callback(identity, entry))
                 if self.on_open_execute_qc_module is not None else None,
+                on_debug=(lambda entry, callback=self.on_debug_qc_module: callback(identity, entry))
+                if self.on_debug_qc_module is not None else None,
                 on_journal=(lambda callback=self.on_write_journal: callback(identity))
                 if self.on_write_journal is not None else None,
                 parent=view,
@@ -2293,9 +2539,20 @@ class QtTableWorkspace(QWidget):
             self._pending_state = validated_state
             self._pending_reset_page = reset_page
             self._set_error("")
+            service = self.service
+            # One event per query. A query this one supersedes gets its event
+            # set: dropped already, it leaves the pool's only thread at its
+            # next checkpoint instead of scanning on to an answer nobody takes.
+            if self._query_cancel_event is not None:
+                self._query_cancel_event.set()
+            self._query_cancel_event = cancel_event = Event()
             self.task_controller.submit(
                 validated_state.revision,
-                lambda state=validated_state: self.service.apply_state(state),
+                lambda state=validated_state, cancel_event=cancel_event: _run_query(
+                    service,
+                    state,
+                    cancel_event,
+                ),
             )
             return True
         try:
@@ -2306,18 +2563,33 @@ class QtTableWorkspace(QWidget):
         self._apply_result(next_result, reset_page=reset_page)
         return True
 
-    def _apply_result(self, next_result: TableViewResult, *, reset_page: bool) -> None:
+    def _apply_result(
+        self,
+        next_result: TableViewResult,
+        *,
+        reset_page: bool,
+        blank_columns: frozenset[str] | None = None,
+    ) -> None:
         self.applied_state = next_result.state
         self.result = next_result
         self._set_error("")
+        if blank_columns is not None:
+            # Found by the background query: the render, the column panels and
+            # an export read this instead of scanning the columns here.
+            self._empty_columns_cache = (
+                next_result,
+                next_result.state.columns.visible_columns,
+                blank_columns,
+            )
         self._render_result(keep_scroll=not reset_page)
+        self._sync_derive_filter_warning()
 
     @Slot(int, object)
     def _accept_background_result(self, revision: int, result: object) -> None:
         pending = self._pending_state
         if pending is None or revision != pending.revision:
             return
-        if not isinstance(result, TableViewResult):
+        if not isinstance(result, _BackgroundQuery):
             self._handle_background_error(
                 revision,
                 TableViewError("后台表格查询返回了无效结果"),
@@ -2326,7 +2598,11 @@ class QtTableWorkspace(QWidget):
         reset_page = self._pending_reset_page
         self._pending_state = None
         self._pending_reset_page = False
-        self._apply_result(result, reset_page=reset_page)
+        self._apply_result(
+            result.result,
+            reset_page=reset_page,
+            blank_columns=result.blank_columns,
+        )
 
     @Slot(int, object)
     def _handle_background_error(self, revision: int, error: object) -> None:
@@ -2353,9 +2629,14 @@ class QtTableWorkspace(QWidget):
         self._pending_mutation = None
         self._pinned_width_timer.stop()
         self._scroll_refresh_timer.stop()
+        self._cancel_deferred_fit()
         self._pinned_width_update_pending = False
         self._close_open_dialogs()
         self.close_view_inspector()
+        if self._query_cancel_event is not None:
+            # Destroying the workspace waits for the pool's thread: the query
+            # in flight has to stop at its next checkpoint, not run to its end.
+            self._query_cancel_event.set()
         self.task_controller.cancel()
         self.mutation_task_controller.cancel()
         if self._export_cancel_event is not None:
@@ -2363,15 +2644,40 @@ class QtTableWorkspace(QWidget):
         self.export_task_controller.cancel()
         super().closeEvent(event)
 
+    def _stretched_section(self) -> int | None:
+        """The table's last shown column, which stretches to the edge."""
+
+        header = self.table_view.horizontalHeader()
+        if not header.stretchLastSection():
+            return None
+        for visual in range(header.count() - 1, -1, -1):
+            logical = header.logicalIndex(visual)
+            if not header.isSectionHidden(logical):
+                return logical
+        return None
+
     def _columns_with_current_widths(self, columns: ColumnViewState) -> ColumnViewState:
         if not hasattr(self, "table_model"):
             return columns
         widths = dict(columns.widths)
         pinned = set(columns.pinned)
+        stretched = self._stretched_section()
         for section, column in enumerate(self.table_model.column_names()):
             column = str(column)
+            if column not in pinned and section == stretched:
+                # The last column is stretched to the table's edge, not set by
+                # the person: storing that width kept it that wide (pushing a
+                # newly generated column off-screen) once it was no longer last.
+                continue
             view = self.pinned_view if column in pinned else self.table_view
-            widths[column] = view.columnWidth(section)
+            width = view.columnWidth(section)
+            # A width the fit measured while the table had no rows only knows
+            # the header. It is not the person's, so it is not stored and the
+            # column is fitted again once rows come; one the person resized no
+            # longer equals it, and is stored like any other.
+            if column not in widths and width == self._header_only_widths.get(column):
+                continue
+            widths[column] = width
         ordered = tuple(
             (column, widths[column])
             for column in columns.order
@@ -2387,6 +2693,9 @@ class QtTableWorkspace(QWidget):
     ) -> None:
         """Show every row of the applied result (continuous scrolling)."""
 
+        # Every column is sized afresh below: the pass this interrupts is dropped
+        # before the model changes under its section numbers.
+        self._cancel_deferred_fit()
         scroll_bar = self.table_view.verticalScrollBar()
         previous_scroll = scroll_bar.value()
         self._rendering = True
@@ -2394,10 +2703,11 @@ class QtTableWorkspace(QWidget):
             self.table_model.set_result(
                 self.service,
                 self.result,
-                self.applied_state.columns.visible_columns,
+                self.shown_columns(),
             )
             self.table_model.set_sort_rules(self.applied_state.sort_rules)
             self._configure_columns()
+            self._apply_pending_reveal()
             selected_row = self._restore_selection()
             if scroll_to_selection and selected_row is not None:
                 self.table_view.scrollTo(
@@ -2418,6 +2728,21 @@ class QtTableWorkspace(QWidget):
         visible = self.table_model.column_names()
         pinned = set(self.applied_state.columns.pinned)
         stored = dict(self.applied_state.columns.widths)
+        # Columns on the first screen are fitted in this render; the others get
+        # the placeholder and are fitted between frames (see
+        # _fit_deferred_columns). The first screen runs from the left edge to
+        # the viewport's right edge, so a table that is scrolled to the right
+        # keeps the columns beside it from shrinking under it. The last column
+        # belongs to it too: the table stretches it, which would undo a later
+        # change of its width.
+        table_view = self.table_view
+        table_edge = table_view.horizontalScrollBar().value() + table_view.viewport().width()
+        pinned_edge = self.pinned_view.viewport().width()
+        unpinned = [str(column) not in pinned for column in visible]
+        stretched = max((index for index, free in enumerate(unpinned) if free), default=None)
+        table_left = 0
+        pinned_left = 0
+        deferred: list[int] = []
         for index, column in enumerate(visible):
             # A width the person set wins; otherwise fit the header and the
             # first rows so identifiers are not cut off at a fixed 132 px.
@@ -2427,15 +2752,24 @@ class QtTableWorkspace(QWidget):
             if width is None or width == LEGACY_DEFAULT_COLUMN_WIDTH:
                 width = self._auto_column_widths.get(str(column))
                 if width is None:
-                    width = content_column_width(self.table_view, index)
-                    # Measure once there are rows; an empty table only knows
-                    # its headers.
-                    if self.table_model.rowCount():
-                        self._auto_column_widths[str(column)] = width
+                    if unpinned[index]:
+                        on_first_screen = table_left < table_edge or index == stretched
+                    else:
+                        on_first_screen = pinned_left < pinned_edge
+                    if on_first_screen:
+                        width = self._measure_column(index)
+                    else:
+                        deferred.append(index)
+                        width = LEGACY_DEFAULT_COLUMN_WIDTH
             self.table_view.setColumnWidth(index, width)
             self.pinned_view.setColumnWidth(index, width)
             self.pinned_view.setColumnHidden(index, str(column) not in pinned)
             self.table_view.setColumnHidden(index, str(column) in pinned)
+            if unpinned[index]:
+                table_left += width
+            else:
+                pinned_left += width
+        self._start_deferred_fit(deferred)
         has_pinned = any(str(column) in pinned for column in visible)
         self.pinned_view.setVisible(has_pinned)
         if has_pinned:
@@ -2457,6 +2791,141 @@ class QtTableWorkspace(QWidget):
                 header.setSortIndicatorShown(True)
         else:
             header.setSortIndicatorShown(False)
+
+    def _measure_column(self, section: int) -> int:
+        """Fit one column to its header and first rows; remember the width."""
+
+        width = content_column_width(self.table_view, section)
+        name = str(self.table_model.column_names()[section])
+        # Measure once there are rows; an empty table only knows its headers.
+        if self.table_model.rowCount():
+            self._auto_column_widths[name] = width
+            # Fitted to rows now: what the header alone gave is no longer shown.
+            self._header_only_widths.pop(name, None)
+        else:
+            # Kept apart, so it never passes for the person's width
+            # (see _columns_with_current_widths).
+            self._header_only_widths[name] = width
+        return width
+
+    def _column_view(self, section: int) -> QTableView:
+        """The view that shows the column: pinned columns have their own."""
+
+        if str(self.table_model.column_names()[section]) in self.applied_state.columns.pinned:
+            return self.pinned_view
+        return self.table_view
+
+    def _column_waits_for_fit(self, section: int) -> bool:
+        """Whether the column still shows the placeholder nobody chose."""
+
+        return self._column_view(section).columnWidth(section) == LEGACY_DEFAULT_COLUMN_WIDTH
+
+    def _fit_column_now(self, section: int) -> None:
+        """Measure a waiting column and give both views its width."""
+
+        width = self._measure_column(section)
+        self.table_view.setColumnWidth(section, width)
+        self.pinned_view.setColumnWidth(section, width)
+
+    def _start_deferred_fit(self, sections: list[int]) -> None:
+        """Fit ``sections`` between frames."""
+
+        self._column_fit_timer.stop()
+        self._deferred_fit_sections = deque(sections)
+        if sections:
+            self._column_fit_timer.start(0)
+
+    def _cancel_deferred_fit(self) -> None:
+        self._column_fit_timer.stop()
+        self._deferred_fit_sections.clear()
+
+    def _fit_deferred_columns(self) -> None:
+        """Fit the columns off the first screen, one frame at a time."""
+
+        frame = QElapsedTimer()
+        frame.start()
+        while self._deferred_fit_sections:
+            section = self._deferred_fit_sections.popleft()
+            # The person may have resized the column while it waited: theirs wins.
+            if self._column_waits_for_fit(section):
+                self._fit_column_now(section)
+            if (
+                self._deferred_fit_sections
+                and frame.elapsed() >= COLUMN_FIT_FRAME_BUDGET_MS
+            ):
+                self._column_fit_timer.start(0)
+                return
+
+    def _fit_uncovered_columns(self) -> None:
+        """Fit the waiting columns a viewport now shows, before they are painted at the placeholder."""
+
+        if not self._deferred_fit_sections:
+            return
+        for section in list(self._deferred_fit_sections):
+            view = self._column_view(section)
+            position = view.horizontalHeader().sectionViewportPosition(section)
+            if 0 <= position < view.viewport().width():
+                self._deferred_fit_sections.remove(section)
+                if self._column_waits_for_fit(section):
+                    self._fit_column_now(section)
+        if not self._deferred_fit_sections:
+            self._column_fit_timer.stop()
+
+    def _fit_columns_up_to(self, section: int) -> int:
+        """Fit every waiting column from the left edge up to ``section``; return how many.
+
+        Their widths are what places ``section``, so nothing fitted later
+        moves it (the reveal of a new column scrolls by them).
+        """
+
+        fitted = 0
+        while self._deferred_fit_sections and self._deferred_fit_sections[0] <= section:
+            waiting = self._deferred_fit_sections.popleft()
+            if self._column_waits_for_fit(waiting):
+                self._fit_column_now(waiting)
+                fitted += 1
+        if not self._deferred_fit_sections:
+            self._column_fit_timer.stop()
+        return fitted
+
+    def reveal_column(self, name: str) -> None:
+        """Scroll sideways to ``name`` (a newly generated column).
+
+        The table may only get the column after the project reloads, so the
+        request waits for the render that has it.
+        """
+
+        self._pending_reveal = str(name)
+        self._apply_pending_reveal()
+
+    def _apply_pending_reveal(self) -> None:
+        name = getattr(self, "_pending_reveal", None)
+        if name is None:
+            return
+        columns = [str(column) for column in self.table_model.column_names()]
+        if name not in columns:
+            return
+        self._pending_reveal = None
+        section = columns.index(name)
+        if self.table_view.isColumnHidden(section):
+            return  # pinned: always shown on the left
+        # Columns to the left that are still at the placeholder would shrink
+        # later and slide this one out of the viewport.
+        if self._fit_columns_up_to(section):
+            # Qt brings the scroll range up to date on the next turn of the
+            # event loop; the scroll below needs it now.
+            self.table_view.updateGeometries()
+        scroll_bar = self.table_view.horizontalScrollBar()
+        header = self.table_view.horizontalHeader()
+        left = header.sectionPosition(section)
+        right = left + header.sectionSize(section)
+        visible = self.table_view.viewport().width()
+        value = scroll_bar.value()
+        if left < value:
+            scroll_bar.setValue(left)
+        elif right > value + visible:
+            scroll_bar.setValue(min(right - visible, scroll_bar.maximum()))
+        self._schedule_external_scrollbar_refresh()
 
     def _pinned_section_resized(self, section: int, _old: int, _size: int) -> None:
         columns = self.table_model.column_names()
@@ -2560,11 +3029,9 @@ class QtTableWorkspace(QWidget):
         )
         self.empty_state_label.setVisible(matched == 0)
         self.range_label.setText("")
-        visible = len(self.applied_state.columns.visible_columns)
+        visible = len(self.shown_columns())
         column_total = len(self.applied_state.columns.order)
-        self.columns_status_label.setText(
-            self._ui_text(f"列 {visible}/{column_total}")
-        )
+        self.columns_status_label.setText(self._columns_status_text())
         # A count only appears once something is active, so an untouched
         # table reads "筛选 排序 列显示" instead of a row of zeros.
         filters = len(self.applied_state.conditions)

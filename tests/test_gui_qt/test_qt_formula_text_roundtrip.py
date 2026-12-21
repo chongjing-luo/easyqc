@@ -32,6 +32,8 @@ def test_import_formula_keeps_leading_zero_after_commit_and_window_reload(
         dialog.name_edit.setText(name)
         dialog.editor.set_formula(expression)
         qtbot.mouseClick(dialog.preview_button, Qt.LeftButton)
+        # The preview is computed in the background and 生成列 waits for it.
+        qtbot.waitUntil(lambda: not dialog.preview_controller.busy, timeout=5000)
         if name == "code":
             assert cell(dialog.preview_table, 0, 2) == "02"
             assert cell(dialog.preview_table, 1, 2) == "01"
@@ -41,6 +43,9 @@ def test_import_formula_keeps_leading_zero_after_commit_and_window_reload(
 
     assert page.draft["code"].tolist() == ["02", "01"]
     monkeypatch.setattr(QMessageBox, "question", lambda *_args, **_kwargs: QMessageBox.Yes)
+    # The generated columns asked for a background match recalculation; the
+    # write button stays disabled until it has arrived.
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy)
     qtbot.mouseClick(page.apply_button, Qt.LeftButton)
     qtbot.waitUntil(lambda: not page.task_controller.busy and not window.context_task_controller.busy)
     assert not page.error_text

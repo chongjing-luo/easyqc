@@ -18,6 +18,7 @@
 EasyQC 安装根/
 ├── projects.json                 当前安装的项目登记与 last_project
 ├── constant_templates.json       安装级常量模板
+├── list_generators.json          安装级名单代码模板（Python / Shell）
 ├── app_settings.json             viewer shell 模式等安装设置
 └── modules/                      安装级模块模板
 
@@ -99,7 +100,7 @@ EasyQC 不应把 Excel engine 失败转换为空名单。
 
 ### 8.4 追加字段不一致
 
-“追加行”要求相同字段集合。若本次数据带来新字段，应改用“按 `easyqcid` 合并列”；若目的是重建 schema，则使用替换并认真检查预览。
+“追加行”要求相同字段集合。若本次数据带来新字段，应改用“合并列”（可按 `easyqcid` 或名单的其他列匹配）；若目的是重建 schema，则使用替换并认真检查预览。
 
 ## 9. 常量或新增列被拒绝
 
@@ -183,7 +184,7 @@ easyqc_YYYYMMDD.log
 viewer-commands/viewer_commands_YYYYMMDD_HHMMSS_<pid>.log
 ```
 
-`easyqc_YYYYMMDD.log` 是按日期记录应用事件、异常和 traceback 的日常应用日志。`viewer-commands/...` 是一次 EasyQC 应用会话内全部查看器命令的时间线，包含 `START`、`CMD`、`OUT`、`ERR`、`EXIT` 和 `WARN` 记录，并保留 14 天。质控窗口底部的命令输出面板适合即时观察；需要完整诊断时，应使用“打开日志”查看本次会话的查看器日志，因为界面仅保留最新 5,000 行。
+`easyqc_YYYYMMDD.log` 是按日期记录应用事件、异常和 traceback 的日常应用日志。`viewer-commands/...` 是一次 EasyQC 应用会话内全部查看器命令的时间线，包含 `START`、`CMD`、`OUT`、`ERR`、`EXIT` 和 `WARN` 记录，并保留 14 天。质控窗口底部的状态行和调试窗口的“运行输出”适合即时观察；需要完整诊断时，应在调试窗口里用“打开日志”查看本次会话的查看器日志，因为界面仅保留最新 5,000 行。
 
 查看器日志持久化失败时，当前运行的输出采集和面板内存显示仍可能继续，但“打开日志”不可用，也不能保证重启后仍有完整记录。日常应用文件日志失败时，控制台仍保留日志，GUI 启动后显示一次退化警告。外部程序还可能缓冲 stdout/stderr；EasyQC 只能采集程序已经写出的内容，不能强制其及时 flush，因此输出可能延迟到稍后或进程退出时出现。
 

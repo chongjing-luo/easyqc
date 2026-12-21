@@ -37,7 +37,9 @@ from gui_qt.formula_templates import (
     render_numeric_fixed_formula,
     render_random_formula,
 )
-from gui_qt.i18n import protect_user_text
+from gui_qt.field_help import install_field_help, install_item_help, keyed_item_help
+from gui_qt.formula_help import FUNCTION_ARGUMENTS, FUNCTION_EXAMPLES, example_lines, function_help_html
+from gui_qt.i18n import get_or_create_language_controller, protect_user_text
 from gui_qt.theme import set_button_role
 
 
@@ -61,11 +63,15 @@ class FormulaQuickTemplatePanel(QWidget):
         self,
         columns: tuple[str, ...],
         parent: QWidget | None = None,
+        *,
+        numeric_columns: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__(parent)
         if not columns:
             raise ValueError("公式模板至少需要一个可用列")
         self._columns = columns
+        # Columns whose values are numbers: 条件生成 compares them with a number.
+        self._numeric_columns = numeric_columns
         self.setObjectName("formulaQuickTemplates")
         self.setAccessibleName("快捷公式模板")
 
@@ -125,6 +131,45 @@ class FormulaQuickTemplatePanel(QWidget):
         self._sync_numeric_right_editor()
         self._sync_template_page(self.template_combo.currentIndex())
         self.setFocusProxy(self.template_combo)
+        self._install_help()
+
+    def _install_help(self) -> None:
+        """Hover help for the templates, their fields and each list item."""
+
+        install_field_help(self.template_combo, "help.formula.template")
+        install_item_help(
+            self.template_combo,
+            keyed_item_help(
+                {template: f"help.formula.template.{template}" for _label, template in self._TEMPLATES},
+                self.template_combo,
+            ),
+        )
+        for widget, key in (
+            (self.fixed_type_combo, "help.formula.fixed_type"),
+            (self.fixed_value_edit, "help.formula.fixed_value"),
+            (self.concatenate_separator_edit, "help.formula.concat_separator"),
+            (self.extract_delimiter_edit, "help.formula.extract_delimiter"),
+            (self.condition_compare_edit, "help.formula.condition_compare"),
+            (self.condition_true_edit, "help.formula.condition_values"),
+            (self.condition_false_edit, "help.formula.condition_values"),
+            (self.numeric_right_value_edit, "help.formula.numeric_value"),
+            (self.random_seed_edit, "help.formula.random_seed"),
+            (self.random_seed_button, "help.formula.random_seed_button"),
+            (self.generate_button, "help.formula.generate"),
+        ):
+            install_field_help(widget, key)
+        for combo, prefix in (
+            (self.extract_position_combo, "help.formula.extract_position"),
+            (self.condition_operator_combo, "help.formula.operator"),
+            (self.cleanup_operation_combo, "help.formula.cleanup"),
+            (self.numeric_operator_combo, "help.formula.numeric"),
+            (self.numeric_right_kind_combo, "help.formula.numeric_kind"),
+        ):
+            keys = {
+                combo.itemData(index): f"{prefix}.{combo.itemData(index)}"
+                for index in range(combo.count())
+            }
+            install_item_help(combo, keyed_item_help(keys, combo))
 
     def _column_combo(
         self,
@@ -213,7 +258,7 @@ class FormulaQuickTemplatePanel(QWidget):
         self.condition_false_edit.setAccessibleName("条件不成立文本")
         form.addRow("来源列", self.condition_column_combo)
         form.addRow("比较", self.condition_operator_combo)
-        form.addRow("等于文本", self.condition_compare_edit)
+        form.addRow("比较值", self.condition_compare_edit)
         form.addRow("成立时", self.condition_true_edit)
         form.addRow("不成立时", self.condition_false_edit)
         return page
@@ -356,9 +401,25 @@ class FormulaQuickTemplatePanel(QWidget):
         if not text:
             raise ValueError("请输入固定数值")
         try:
-            return float(text) if any(char in text for char in ".eE") else int(text)
+            return self._parse_number(text)
         except ValueError as exc:
             raise ValueError("固定数值格式无效") from exc
+
+    @staticmethod
+    def _parse_number(text: str) -> int | float:
+        """Read a stripped, non-empty text: a decimal point or an exponent makes a float."""
+        return float(text) if any(char in text for char in ".eE") else int(text)
+
+    def _condition_compare_value(self) -> object:
+        """A numeric source column is compared with a number, any other column with text."""
+        text = self.condition_compare_edit.text()
+        column = str(self.condition_column_combo.currentData())
+        if column not in self._numeric_columns:
+            return text
+        try:
+            return self._parse_number(text.strip())
+        except ValueError as exc:
+            raise ValueError("数值列的比较值必须是数字") from exc
 
     def _random_seed(self) -> int:
         text = self.random_seed_edit.text().strip()
@@ -382,7 +443,7 @@ class FormulaQuickTemplatePanel(QWidget):
             "conditional": lambda: render_conditional_formula(
                 str(self.condition_column_combo.currentData()),
                 str(self.condition_operator_combo.currentData()),
-                self.condition_compare_edit.text(),
+                self._condition_compare_value(),
                 self.condition_true_edit.text(),
                 self.condition_false_edit.text(),
             ),
@@ -435,8 +496,13 @@ class FormulaEditorWidget(QWidget):
         parent: QWidget | None = None,
         *,
         side_by_side: bool = False,
+        numeric_columns: frozenset[str] = frozenset(),
     ) -> None:
-        """``side_by_side`` puts the current formula beside the tools (saves height)."""
+        """``side_by_side`` puts the current formula beside the tools (saves height).
+
+        ``numeric_columns`` names the columns that hold numbers: 条件生成 then
+        compares them with a number instead of with text.
+        """
 
         super().__init__(parent)
         normalized_columns = tuple(str(column) for column in columns)
@@ -456,7 +522,11 @@ class FormulaEditorWidget(QWidget):
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("formulaModes")
         self.tabs.setAccessibleName("公式输入方式")
-        self.quick_panel = FormulaQuickTemplatePanel(self._columns, self.tabs)
+        self.quick_panel = FormulaQuickTemplatePanel(
+            self._columns,
+            self.tabs,
+            numeric_columns=numeric_columns,
+        )
         self.tabs.addTab(self.quick_panel, "快捷模板")
         self.tabs.addTab(self._build_advanced_page(), "高级公式")
         # The tab area is as tall as the page shown, not the tallest page.
@@ -493,6 +563,7 @@ class FormulaEditorWidget(QWidget):
             QSizePolicy.Policy.Expanding,
         )
         formula_layout.addWidget(self.formula_edit, 1)
+        install_field_help(self.formula_edit, "help.formula.syntax")
         self.status_label = QLabel("请输入公式", formula_group)
         self.status_label.setObjectName("formulaStatus")
         self.status_label.setAccessibleName("公式语法状态")
@@ -580,8 +651,19 @@ class FormulaEditorWidget(QWidget):
         self.function_note.setProperty("role", "secondary")
         self.function_note.setWordWrap(True)
         self.function_note.hide()
+        self.function_arguments = QLabel(details)
+        self.function_arguments.setObjectName("formulaFunctionArguments")
+        self.function_arguments.setAccessibleName("公式函数参数")
+        self.function_arguments.setWordWrap(True)
+        self.function_worked = QLabel(details)
+        self.function_worked.setObjectName("formulaFunctionWorked")
+        self.function_worked.setAccessibleName("公式函数结果示例")
+        self.function_worked.setWordWrap(True)
+        self.function_worked.setProperty("role", "secondary")
         details_layout.addWidget(self.function_description)
+        details_layout.addWidget(self.function_arguments)
         details_layout.addWidget(self.function_example)
+        details_layout.addWidget(self.function_worked)
         details_layout.addWidget(self.function_note)
         layout.addWidget(details)
         layout.addStretch(1)
@@ -591,8 +673,27 @@ class FormulaEditorWidget(QWidget):
         )
         self.insert_column_button.clicked.connect(self._insert_column)
         self.insert_function_button.clicked.connect(self._insert_function)
+        install_field_help(self.column_combo, "help.formula.column")
+        install_field_help(self.insert_column_button, "help.formula.insert_column")
+        install_field_help(self.function_combo, "help.formula.function")
+        install_field_help(self.insert_function_button, "help.formula.insert_function")
+        install_item_help(self.function_combo, self._function_item_help)
+        self._language = get_or_create_language_controller()
+        self._details_language = self._language.language
         self._update_function_details()
         return page
+
+    def follow_language(self, controller) -> None:
+        """Called by the controller that localizes this window: the argument
+        and worked-example lines are written in its language."""
+
+        self._language = controller
+        if controller.language != self._details_language:
+            self._update_function_details()
+
+    def _function_item_help(self, row: int, language) -> str:
+        name = self.function_combo.itemData(row)
+        return function_help_html(str(name), language.language) if name else ""
 
     @Slot()
     def _fit_tabs_to_current(self, _index: int | None = None) -> None:
@@ -672,7 +773,7 @@ class FormulaEditorWidget(QWidget):
         style.polish(self.status_label)
 
     @Slot()
-    def _update_function_details(self) -> None:
+    def _update_function_details(self, _language: str | None = None) -> None:
         name = str(self.function_combo.currentData())
         spec = next(
             (
@@ -685,12 +786,28 @@ class FormulaEditorWidget(QWidget):
         if spec is None:  # a custom function removed while the editor is open
             self.function_signature.setText(name)
             self.function_description.clear()
+            self.function_arguments.clear()
             self.function_example.clear()
+            self.function_worked.clear()
             self.function_note.hide()
             return
         self.function_signature.setText(spec.signature)
         self.function_description.setText(spec.description_zh)
         self.function_example.setText(f"示例：{spec.example}")
+        language = self._language.language
+        self._details_language = language
+        builtin = spec.category != CUSTOM_FUNCTION_CATEGORY
+        arguments = FUNCTION_ARGUMENTS.get(spec.name) if builtin else None
+        self.function_arguments.setText(
+            arguments["en" if language == "en" else "zh_CN"] if arguments else ""
+        )
+        self.function_arguments.setVisible(bool(arguments))
+        worked = ""
+        if builtin and spec.name in FUNCTION_EXAMPLES:
+            when, result = example_lines(spec.name, language)
+            worked = f"{when}\n{result}" if when else result
+        self.function_worked.setText(worked)
+        self.function_worked.setVisible(bool(worked))
         note = (
             custom_function_registry.builtin_note(spec.name)
             if spec.category != CUSTOM_FUNCTION_CATEGORY

@@ -31,7 +31,6 @@ projects.json
 *.json.bak
 settings.json
 settings*.json
-!tests/fixtures/ccnppeki_compat/easyqc_CCNPPEKI_COMPAT/settings_CCNPPEKI_COMPAT.json
 code.template
 qcmodule_*.json
 
@@ -61,9 +60,14 @@ dist/
 # 安装根目录的运行时数据(独立于源码发布)
 /app_settings.json
 /constant_templates.json
+/list_generators.json
 /modules/
 /project_backups/
 projects/*/RatingFiles/*.lock
 # 真实质控项目数据（名单、评分文件、模块）只留在本机，不进公开仓库；
 # 历史中的项目数据已于 2026-12-08 清除，示例项目另行发布。
 /projects/
+# 本机的日志、证据和代理输出，以及来历不明的空文件，不进仓库
+/Tmp/
+/Claude outputs/
+/gl

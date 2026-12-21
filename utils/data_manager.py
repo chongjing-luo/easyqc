@@ -6,19 +6,14 @@
 """
 
 import os
-import sys
-from pathlib import Path
 from typing import Any
 import pandas as pd
 import re
 
 
-# 添加项目根目录到Python路径
-project_root = Path(__file__).parent.parent
-sys.path.insert(0, str(project_root))
-
 # 导入日志系统
 from utils.logger import log_error, log_function
+# 仅测试使用；utils 反向依赖 core 是已知例外
 from core.table_transform import TableTransformEngine
 
 class DataManager:
@@ -50,7 +45,7 @@ class DataManager:
         :return: 数据框
         """
         if path.endswith('.list') or path.endswith('.txt'):
-            with open(path, 'r') as f:
+            with open(path, 'r', encoding='utf-8') as f:
                 lines = [line.strip() for line in f.readlines()]  # 去除每行的换行符
             df = pd.DataFrame(lines, columns=['path'])
         elif path.endswith('.csv'):

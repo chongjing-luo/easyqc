@@ -8,7 +8,10 @@ import signal
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping, Sequence
 
 from core.command_output import (
@@ -28,7 +31,110 @@ class CommandTimeoutError(CodeExecutorError):
     """Raised when a command exceeds the configured timeout."""
 
 
+class ProcessTreeStopError(CodeExecutorError):
+    """Base for failures to end a Windows command's process tree."""
+
+
+class TaskkillUnavailableError(ProcessTreeStopError):
+    """``taskkill`` could not be located or started, or did not finish."""
+
+
+class TaskkillRefusedError(ProcessTreeStopError):
+    """``taskkill`` ran and returned a non-zero status."""
+
+
 _VIEWER_STARTUP_TIMEOUT = 0.35
+
+
+# A command started without waiting is left to ``confirm_pending_startup``
+# for this long after its window, so the regular output poll does not
+# finalize it first and its failure is still reported as a start failure.
+_DEFERRED_CHECK_GRACE = 2.0
+
+
+def viewer_startup_window() -> float:
+    """Seconds a started command must survive to count as started."""
+
+    return float(_VIEWER_STARTUP_TIMEOUT)
+_GROUP_POLL_INTERVAL = 0.05
+# Seconds between liveness checks of one backgrounded viewer group, so the
+# output panel's 200 ms poll does not rescan /proc on every tick.
+_GROUP_RECHECK_INTERVAL = 1.0
+_GROUP_NEARBY_PIDS = 32
+# Shell convention for "command could not be executed / not found".
+_SPAWN_FAILURE_RETURNCODE = 127
+
+
+def group_has_live_members(pgid: int) -> bool:
+    """POSIX: whether any process that is not a zombie is in group ``pgid``.
+
+    Viewers start in their own session, so the group id is the launcher's
+    pid and outlives a Shell launcher that put the viewer in the background.
+    Zombies are ignored: an orphan that nothing has reaped yet (for example
+    in a container whose init does not reap) is not a running viewer.
+    """
+
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    proc = Path("/proc")
+    if not proc.is_dir():
+        # macOS: launchd reaps orphans promptly, so the signal probe is exact.
+        return True
+    # Fast path: a launcher's children usually get the next few pids.  The
+    # pgrp field is still checked, so a reused pid cannot give a false match.
+    nearby = range(pgid + 1, pgid + 1 + _GROUP_NEARBY_PIDS)
+    if any(_proc_entry_is_live_member(proc / str(pid), pgid) for pid in nearby):
+        return True
+    return any(
+        entry.name.isdigit() and _proc_entry_is_live_member(entry, pgid)
+        for entry in proc.iterdir()
+    )
+
+
+def _proc_entry_is_live_member(entry: Path, pgid: int) -> bool:
+    try:
+        stat = (entry / "stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    # "pid (comm) state ppid pgrp ..." — comm may contain spaces/parens.
+    fields = stat[stat.rfind(")") + 2 :].split()
+    return len(fields) >= 3 and fields[2] == str(pgid) and fields[0] != "Z"
+
+
+@dataclass(frozen=True)
+class CommandPreview:
+    """How one rendered command would be started, worked out without side effects.
+
+    ``mode`` is ``"direct"`` (``arguments`` go to the program as argv),
+    ``"shell"`` (``shell_text`` is handed to the system Shell) or
+    ``"script"`` (``arguments`` plus one temporary script file holding
+    ``script_text``; the Shell setting does not apply). ``error`` explains
+    why the command could not be started at all.
+    """
+
+    mode: str
+    arguments: tuple[str, ...] = ()
+    shell_text: str = ""
+    script_text: str = ""
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class RunningCommand:
+    """One viewer command EasyQC still tracks (for the manual cleanup list)."""
+
+    execution_id: str
+    pid: int
+    label: str
+    context: ViewerExecutionContext | None
+    started_at: datetime
+    # True when a Shell launcher has exited and only the viewer it put in
+    # the background keeps the command running.
+    launcher_exited: bool
 _VIEWER_ERROR_LIMIT = 2000
 _VIEWER_ERROR_READ_BYTES = 8192
 _FROZEN_QT_ENVIRONMENT_KEYS = (
@@ -43,6 +149,13 @@ _GENERIC_OUTPUT_CONTEXT = ViewerExecutionContext(
 )
 _MULTICMD_KEYWORD = "MULTICMD"
 _MULTICMD_SEPARATOR = ";|"
+# The keyword only counts as a whole word, with no non-blank character
+# touching either side: "MULTICMD=1 viewer" and "xMULTICMD a" are plain
+# commands, not cut at "=1 viewer" and " a".
+_MULTICMD_LEADING_KEYWORD = re.compile(re.escape(_MULTICMD_KEYWORD) + r"(?!\S)")
+_MULTICMD_INLINE_KEYWORD = re.compile(
+    r"(?<!\S)" + re.escape(_MULTICMD_KEYWORD) + r"(?!\S)"
+)
 
 # The pre-Qt MRIcroGL mktemp pipeline is converted to a direct temp-file
 # launch at execution time, so it is exempt from separator validation.
@@ -80,12 +193,12 @@ def split_multicmd_template(template: str) -> tuple[str, str] | None:
     """
 
     stripped = template.strip()
-    if stripped.startswith(_MULTICMD_KEYWORD):
+    if _MULTICMD_LEADING_KEYWORD.match(stripped):
         return "", stripped[len(_MULTICMD_KEYWORD):]
-    index = stripped.find(_MULTICMD_KEYWORD)
-    if index == -1:
+    found = _MULTICMD_INLINE_KEYWORD.search(stripped)
+    if found is None:
         return None
-    return stripped[:index], stripped[index + len(_MULTICMD_KEYWORD):]
+    return stripped[:found.start()], stripped[found.end():]
 
 
 def split_multicmd_segments(command_text: str) -> list[str]:
@@ -278,6 +391,80 @@ def build_external_process_environment(
     return result
 
 
+# Seconds ``taskkill`` gets to end one process tree.
+_TASKKILL_TIMEOUT = 10.0
+# Characters of ``taskkill`` output kept in an error message.
+_TASKKILL_OUTPUT_LIMIT = 300
+
+
+def _tool_output_summary(output: bytes | None) -> str:
+    """Return a tool's output as one printable line, for an error message."""
+
+    text = (output or b"").decode("utf-8", errors="replace")
+    printable = "".join(
+        character if character.isprintable() else " " for character in text
+    )
+    return " ".join(printable.split())[:_TASKKILL_OUTPUT_LIMIT]
+
+
+class TaskkillTreeStopper:
+    """Windows: end a command's whole process tree with ``taskkill``.
+
+    ``taskkill /T`` is documented to end the given process and any child
+    processes it started, so a viewer started by the Shell launcher
+    (``cmd.exe /c ...``) is meant to go with the launcher. Not verified on a
+    real Windows: that the grandchildren really end, and what each non-zero
+    exit status means.
+
+    A non-zero status is reported as a refusal
+    (:class:`TaskkillRefusedError`), never as "``taskkill`` is unavailable"
+    (:class:`TaskkillUnavailableError`). General knowledge, unchecked here:
+    without ``/F`` ``taskkill`` can only close a process that has a window
+    and answers that a console process such as the Shell launcher can only
+    be ended forcefully. The caller must still try the forced request.
+    """
+
+    def stop_tree(self, pid: int, *, force: bool) -> None:
+        """End the tree of ``pid``, forced with ``/F``.
+
+        Raises :class:`TaskkillUnavailableError` when ``taskkill`` cannot be
+        located or run, :class:`TaskkillRefusedError` when it ran and did
+        not report success.
+        """
+
+        system_root = os.environ.get("SystemRoot")
+        if not system_root:
+            # Not looked up on the PATH: only the system's own tool will do.
+            raise TaskkillUnavailableError(
+                "SystemRoot is not set, so taskkill.exe cannot be located "
+                f"(PID {pid})"
+            )
+        command = [
+            str(PureWindowsPath(system_root) / "System32" / "taskkill.exe"),
+            "/PID",
+            str(pid),
+            "/T",
+        ]
+        if force:
+            command.append("/F")
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                timeout=_TASKKILL_TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise TaskkillUnavailableError(
+                f"taskkill could not run for PID {pid}: {exc}"
+            ) from exc
+        if completed.returncode != 0:
+            raise TaskkillRefusedError(
+                f"taskkill ended with status {completed.returncode} for "
+                f"PID {pid}: "
+                f"{_tool_output_summary(completed.stdout + completed.stderr)}"
+            )
+
+
 class CodeExecutor:
     def __init__(
         self,
@@ -285,13 +472,26 @@ class CodeExecutor:
         timeout: float = 300,
         system: str | None = None,
         command_output_journal: CommandOutputJournal | None = None,
+        *,
+        tree_stopper: TaskkillTreeStopper | None = None,
     ) -> None:
         if not isinstance(shell_enabled, bool):
             raise TypeError("shell_enabled must be a Boolean")
         self.shell_enabled = shell_enabled
         self.timeout = timeout
         self.system = system or platform.system()
+        # On Windows a command is ended with its whole tree of processes
+        # (``taskkill``), as its process group is elsewhere. Elsewhere None.
+        if tree_stopper is None and self.system == "Windows":
+            tree_stopper = TaskkillTreeStopper()
+        self._tree_stopper = tree_stopper
         self.current_processes: list[subprocess.Popen] = []
+        # Started without waiting (``defer_startup_check``): each batch with
+        # the time its startup window ends and the owner it was started for;
+        # ``confirm_pending_startup`` checks.
+        self._pending_startup: list[
+            tuple[tuple[tuple[subprocess.Popen, str], ...], float, object | None]
+        ] = []
         self._closed = False
         self._command_output_journal = command_output_journal
         self._pending_temp_files: list[Path] = []
@@ -301,6 +501,9 @@ class CodeExecutor:
         self._finalized_process_ids: set[int] = set()
         self._process_stderr_paths: dict[int, Path] = {}
         self._process_labels: dict[int, str] = {}
+        self._process_contexts: dict[int, ViewerExecutionContext | None] = {}
+        self._process_started_at: dict[int, datetime] = {}
+        self._group_checked_at: dict[int, float] = {}
 
     def _output_journal(self) -> CommandOutputJournal:
         """Return the one command-output journal owned by this executor."""
@@ -414,15 +617,72 @@ class CodeExecutor:
                     "CodeExecutor",
                     show_popup=False,
                 )
-            if self.system == "Windows":
-                parts = self._split_windows_command_line(command)
-            else:
-                parts = shlex.split(command, posix=True)
+            try:
+                parts = self._split_plain(command)
+            except ValueError as exc:
+                raise CodeExecutorError(f"无法拆分参数：{exc}") from exc
         else:
             parts = [str(part) for part in command]
 
         self._validate_command_parts(parts)
         return parts
+
+    def _split_plain(self, command: str) -> list[str]:
+        """Split one normalized command line the way this platform starts it."""
+
+        if self.system == "Windows":
+            return self._split_windows_command_line(command)
+        return shlex.split(command, posix=True)
+
+    def preview_command(self, command: str, *, shell: bool) -> CommandPreview:
+        """Show how ``start_command`` would start one rendered command.
+
+        Pure: unlike ``split_command`` it writes no temporary script and logs
+        nothing, so it can run on every keystroke of the command debugger.
+        The branches mirror ``_command_for_subprocess``: a SCRIPT carrier is
+        always a direct launch, Shell mode passes the text unchanged, and
+        direct mode converts the legacy MRIcroGL pipeline before splitting.
+        """
+
+        if not isinstance(command, str):
+            raise TypeError("command preview requires str")
+        if _is_script_template(command):
+            header, _, body = command.strip().partition("\n")
+            viewer = header[len(_SCRIPT_KEYWORD):].strip()
+            if not viewer:
+                return CommandPreview("script", error="SCRIPT 模板首行缺少查看器命令")
+            if not body.strip():
+                return CommandPreview("script", error="SCRIPT 模板缺少脚本文本")
+            try:
+                parts = self._split_plain(self._normalize_command_text(viewer))
+            except ValueError as exc:
+                return CommandPreview("script", error=f"无法拆分参数：{exc}")
+            return CommandPreview("script", tuple(parts), script_text=body)
+        if shell:
+            if not command.strip():
+                return CommandPreview("shell", error="命令不能为空")
+            return CommandPreview("shell", shell_text=command)
+        normalized = self._normalize_command_text(command)
+        legacy = _LEGACY_MRICROGL_PATTERN.match(normalized)
+        if legacy is not None:
+            try:
+                parts = shlex.split(
+                    legacy.group("viewer"), posix=self.system != "Windows"
+                )
+            except ValueError as exc:
+                return CommandPreview("script", error=f"无法拆分参数：{exc}")
+            return CommandPreview(
+                "script",
+                tuple(parts),
+                script_text=legacy.group("script").replace("\\n", "\n"),
+            )
+        try:
+            parts = self._split_plain(normalized)
+        except ValueError as exc:
+            return CommandPreview("direct", error=f"无法拆分参数：{exc}")
+        if not parts:
+            return CommandPreview("direct", error="命令不能为空")
+        return CommandPreview("direct", tuple(parts))
 
     def _normalize_command_text(self, command: str) -> str:
         return (
@@ -604,6 +864,9 @@ class CodeExecutor:
         self._finalized_process_ids.discard(process.pid)
         self._process_stderr_paths.pop(process.pid, None)
         self._process_labels.pop(process.pid, None)
+        self._process_contexts.pop(process.pid, None)
+        self._process_started_at.pop(process.pid, None)
+        self._group_checked_at.pop(process.pid, None)
 
     @staticmethod
     def _read_bounded_stderr(stderr_path: Path) -> str:
@@ -721,6 +984,8 @@ class CodeExecutor:
                 shell=shell_enabled and not script_carrier,
                 check=False,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 timeout=self.timeout if timeout is None else timeout,
             )
@@ -738,6 +1003,26 @@ class CodeExecutor:
         finally:
             self._cleanup_temp_files(temp_files)
 
+    @staticmethod
+    def _close_unstarted_execution(
+        journal: CommandOutputJournal,
+        execution_id: str,
+        message: str,
+    ) -> None:
+        """Give a command that never spawned its single EXIT record.
+
+        ``begin_execution`` announces the command before ``Popen`` runs, so a
+        spawn failure (missing program, bad working folder) would otherwise
+        leave a START without an EXIT and the output panel would count it as
+        running forever.  Journal problems must not hide the spawn error.
+        """
+
+        try:
+            journal.record_execution_warning(execution_id, message)
+            journal.finalize(execution_id, _SPAWN_FAILURE_RETURNCODE)
+        except Exception:
+            pass
+
     def start_command(
         self,
         command: str | Sequence[str],
@@ -745,6 +1030,27 @@ class CodeExecutor:
         output_context: ViewerExecutionContext | None = None,
         shell: bool | None = None,
     ) -> subprocess.Popen:
+        started = self._spawn_command(
+            command,
+            cwd=cwd,
+            output_context=output_context,
+            shell=shell,
+        )
+        self._confirm_startup(
+            (started,),
+            time.monotonic() + _VIEWER_STARTUP_TIMEOUT,
+        )
+        return started[0]
+
+    def _spawn_command(
+        self,
+        command: str | Sequence[str],
+        cwd: str | os.PathLike[str] | None = None,
+        output_context: ViewerExecutionContext | None = None,
+        shell: bool | None = None,
+    ) -> tuple[subprocess.Popen, str]:
+        """Start one command without waiting; return it with its label."""
+
         self._require_open()
         shell_enabled = self.shell_enabled if shell is None else bool(shell)
         script_carrier = isinstance(command, str) and _is_script_template(command)
@@ -791,6 +1097,11 @@ class CodeExecutor:
         except OSError as exc:
             capture.close_parent_handles()
             self._cleanup_temp_files(temp_files)
+            self._close_unstarted_execution(
+                journal,
+                capture.execution_id,
+                f"命令启动失败: {command_label}: {exc}",
+            )
             log_error(
                 f"viewer 启动失败: {command_label}: {exc}",
                 "CodeExecutor",
@@ -799,15 +1110,22 @@ class CodeExecutor:
             raise CodeExecutorError(
                 f"命令启动失败: {command_label}: {exc}"
             ) from exc
-        except Exception:
+        except Exception as exc:
             capture.close_parent_handles()
             self._cleanup_temp_files(temp_files)
+            self._close_unstarted_execution(
+                journal,
+                capture.execution_id,
+                f"命令启动失败: {command_label}: {exc}",
+            )
             raise
         self.current_processes.append(process)
         self._process_execution_ids[process.pid] = capture.execution_id
         self._process_shell_modes[process.pid] = effective_shell
         self._process_stderr_paths[process.pid] = capture.stderr_path
         self._process_labels[process.pid] = command_label
+        self._process_contexts[process.pid] = output_context
+        self._process_started_at[process.pid] = datetime.now()
         if temp_files:
             self._process_temp_files[process.pid] = temp_files
         try:
@@ -815,13 +1133,34 @@ class CodeExecutor:
         except Exception:
             capture.close_parent_handles()
             raise
+        return process, command_label
 
-        try:
-            returncode = process.wait(timeout=_VIEWER_STARTUP_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return process
+    def _confirm_startup(
+        self,
+        started: Sequence[tuple[subprocess.Popen, str]],
+        deadline: float,
+    ) -> None:
+        """Wait until ``deadline`` (once, shared) for commands that fail at once.
 
-        if returncode != 0:
+        A command still running at the deadline counts as started. Every
+        command that already exited non-zero is reported, in order, in one
+        error; its output is kept in the journal.
+        """
+
+        failures: list[str] = []
+        for process, command_label in started:
+            try:
+                returncode = process.wait(
+                    timeout=max(0.0, deadline - time.monotonic())
+                )
+            except subprocess.TimeoutExpired:
+                continue
+            if returncode == 0:
+                # Keep a successful short-lived wrapper tracked until normal
+                # cleanup. A Shell wrapper may have delegated to a background
+                # GUI process that still needs any command temp files for a
+                # short period.
+                continue
             self._finalize_process_output(process, returncode)
             message = self._startup_failure_message(
                 process,
@@ -830,12 +1169,9 @@ class CodeExecutor:
             )
             log_error(message, "CodeExecutor", show_popup=False)
             self._forget_process(process)
-            raise CodeExecutorError(message)
-
-        # Keep a successful short-lived wrapper tracked until normal cleanup.
-        # A Shell wrapper may have delegated to a background GUI process that
-        # still needs any command temp files for a short period.
-        return process
+            failures.append(message)
+        if failures:
+            raise CodeExecutorError("\n".join(failures))
 
     def start_commands(
         self,
@@ -845,7 +1181,20 @@ class CodeExecutor:
         output_contexts: Mapping[Any, ViewerExecutionContext] | None = None,
         shell: bool | None = None,
         shells: Mapping[Any, bool] | None = None,
+        defer_startup_check: bool = False,
+        startup_owner: object | None = None,
     ) -> list[subprocess.Popen]:
+        """Start every command, then check once that none failed at once.
+
+        With ``defer_startup_check`` the call returns as soon as the commands
+        are started; the caller checks them later (after the startup window)
+        with :meth:`confirm_pending_startup`, so an interactive caller is not
+        held up for the window. ``startup_owner`` marks the batch as that
+        caller's: a check naming the same owner takes only its own batches,
+        so windows sharing an executor do not report each other's failed
+        starts. The owner is only compared for equality, never serialized.
+        """
+
         self._require_open()
         if output_contexts is not None:
             missing_contexts = [
@@ -888,7 +1237,11 @@ class CodeExecutor:
         if control:
             self.close_current_processes()
 
-        processes = []
+        # Start every command first, then give them ONE shared startup window:
+        # with several viewer commands the wait no longer adds up per command.
+        # The trade-off: when one command fails at once, the ones after it are
+        # already running (the caller decides whether to close them).
+        started = []
         for key, command in commands.items():
             context = (
                 output_contexts[key]
@@ -896,15 +1249,103 @@ class CodeExecutor:
                 else None
             )
             key_shell = shells.get(key, shell) if shells is not None else shell
-            processes.append(
-                self.start_command(
+            started.append(
+                self._spawn_command(
                     command,
                     cwd=cwd,
                     output_context=context,
                     shell=key_shell,
                 )
             )
-        return processes
+        deadline = time.monotonic() + _VIEWER_STARTUP_TIMEOUT
+        if defer_startup_check:
+            self._pending_startup.append((tuple(started), deadline, startup_owner))
+        else:
+            self._confirm_startup(started, deadline)
+        return [process for process, _label in started]
+
+    def confirm_pending_startup(
+        self, startup_owner: object | None = None
+    ) -> list[str]:
+        """Check deferred commands whose startup window has ended.
+
+        Returns one message per command that already exited with an error
+        (its output is in the journal, as for a checked start). Commands
+        EasyQC closed meanwhile are skipped; batches whose window has not
+        ended yet stay pending. Never waits.
+
+        With ``startup_owner`` only the batches started for that owner are
+        checked (see :meth:`start_commands`); the other owners' stay pending
+        for their own checks. Without an owner every due batch is checked.
+        """
+
+        now = time.monotonic()
+        due = [
+            batch
+            for batch in self._pending_startup
+            if batch[1] <= now and self._owned_by(batch, startup_owner)
+        ]
+        self._pending_startup = [
+            batch
+            for batch in self._pending_startup
+            if batch[1] > now or not self._owned_by(batch, startup_owner)
+        ]
+        messages: list[str] = []
+        for started, _deadline, _owner in due:
+            tracked = tuple(
+                (process, label)
+                for process, label in started
+                if process in self.current_processes
+            )
+            try:
+                self._confirm_startup(tracked, now)
+            except CodeExecutorError as exc:
+                messages.append(str(exc))
+        return messages
+
+    @staticmethod
+    def _owned_by(batch, startup_owner: object | None) -> bool:
+        """Whether a check asking for ``startup_owner`` takes this batch.
+
+        ``None`` asks for every batch; an owner only for the batches started
+        with it.
+        """
+
+        return startup_owner is None or batch[2] == startup_owner
+
+    @property
+    def startup_check_pending(self) -> bool:
+        return bool(self._pending_startup)
+
+    def startup_check_pending_for(
+        self, startup_owner: object | None = None
+    ) -> bool:
+        """Whether deferred starts are still waiting for their check.
+
+        With ``startup_owner``, only the batches started for it are counted,
+        so a window sharing the executor does not wait for another's starts.
+        Without an owner it is the executor-wide answer of
+        :attr:`startup_check_pending` (a property, so it cannot take one).
+        """
+
+        return any(
+            self._owned_by(batch, startup_owner) for batch in self._pending_startup
+        )
+
+    def _awaiting_startup_check(self) -> set[subprocess.Popen]:
+        """Deferred commands still waiting for ``confirm_pending_startup``.
+
+        Every owner's: the poll must not finalize a failed start, whoever
+        started it, before a check can report it.
+        """
+
+        now = time.monotonic()
+        return {
+            process
+            for started, deadline, _owner in self._pending_startup
+            if deadline + _DEFERRED_CHECK_GRACE > now
+            for process, _label in started
+        }
 
     def command_output_since(self, after_sequence: int) -> CommandOutputBatch:
         """Poll bounded output and return a non-destructive sequence view."""
@@ -912,95 +1353,236 @@ class CodeExecutor:
         self._require_open()
         journal = self._output_journal()
         journal.poll()
+        self._reconcile_finished_processes()
+        return journal.events_since(after_sequence)
+
+    def _background_group_alive(self, process: subprocess.Popen) -> bool | None:
+        """After a launcher exited: does its process group still run?
+
+        ``None`` on Windows, where the group cannot be inspected; the command
+        then stays listed until it is stopped or cleaned up by hand.
+        """
+
+        if self.system == "Windows":
+            return None
+        now = time.monotonic()
+        checked_at = self._group_checked_at.get(process.pid)
+        if checked_at is not None and now - checked_at < _GROUP_RECHECK_INTERVAL:
+            return True
+        alive = group_has_live_members(process.pid)
+        self._group_checked_at[process.pid] = now
+        return alive
+
+    def _reconcile_finished_processes(self, *, fresh: bool = False) -> None:
+        """Finalize tracked commands that have ended, so they stop counting.
+
+        ``fresh`` skips the once-per-second throttle on group checks; the
+        running-commands list uses it so what the user sees is current.
+        """
+
+        if fresh:
+            self._group_checked_at.clear()
+        awaiting = self._awaiting_startup_check()
         for process in tuple(self.current_processes):
             returncode = process.poll()
-            if returncode is None:
+            if returncode is None or process in awaiting:
                 continue
             if (
                 self._process_shell_modes.get(process.pid, False)
                 and returncode == 0
+                and self._background_group_alive(process) is not False
             ):
+                # The Shell put the viewer in the background (or, on Windows,
+                # it cannot be told); keep tracking it and its temp files
+                # until the viewer itself has gone.
                 continue
             self._finalize_process_output(process, returncode)
             self._forget_process(process)
-        return journal.events_since(after_sequence)
+
+    def running_commands(self) -> tuple[RunningCommand, ...]:
+        """Commands EasyQC still tracks, in start order (ended ones dropped)."""
+
+        self._require_open()
+        self._reconcile_finished_processes(fresh=True)
+        return tuple(
+            RunningCommand(
+                execution_id=self._process_execution_ids.get(process.pid, ""),
+                pid=process.pid,
+                label=self._process_labels.get(process.pid, ""),
+                context=self._process_contexts.get(process.pid),
+                started_at=self._process_started_at.get(process.pid, datetime.now()),
+                launcher_exited=process.poll() is not None,
+            )
+            for process in self.current_processes
+        )
+
+    def stop_commands(self, execution_ids, timeout: float = 5) -> int:
+        """Stop the tracked commands with these ids; return how many stopped.
+
+        Ids that are no longer tracked (the command ended meanwhile) are
+        skipped. Stopping closes the viewer, including one a Shell launcher
+        put in the background.
+        """
+
+        self._require_open()
+        wanted = {str(execution_id) for execution_id in execution_ids}
+        targets = [
+            process
+            for process in self.current_processes
+            if self._process_execution_ids.get(process.pid) in wanted
+        ]
+        for process in targets:
+            self._stop_process(process, timeout)
+        return len(targets)
 
     def close_current_processes(self, timeout: float = 5) -> None:
         remaining: list[subprocess.Popen] = []
+        for process in tuple(self.current_processes):
+            if not self._stop_process(process, timeout):
+                remaining.append(process)
+        self.current_processes = remaining
 
-        for process in self.current_processes:
+    def _signal_group_until_gone(self, pgid: int, timeout: float) -> None:
+        """POSIX: SIGTERM the group, then SIGKILL whatever is left at timeout."""
+
+        for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
-                returncode = process.poll()
-                if returncode is not None:
-                    self._finalize_process_output(process, returncode)
-                    if returncode != 0:
-                        command_label = self._process_labels.get(
-                            process.pid,
-                            "<viewer>",
-                        )
-                        log_error(
-                            self._startup_failure_message(
-                                process,
-                                command_label,
-                                returncode,
-                            ),
-                            "CodeExecutor",
-                            show_popup=False,
-                        )
-                    self._forget_process(process)
-                    continue
+                os.killpg(pgid, sig)
+            except ProcessLookupError:
+                return
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if not group_has_live_members(pgid):
+                    return
+                time.sleep(_GROUP_POLL_INTERVAL)
 
-                self._mark_stop_requested(process)
-                if self.system == "Windows":
-                    process.terminate()
+    def _stop_tree(
+        self,
+        process: subprocess.Popen,
+        *,
+        force: bool,
+    ) -> ProcessTreeStopError | None:
+        """Windows: end ``process`` with everything it started.
+
+        Returns ``None`` when the tree was ended. Otherwise the error is
+        returned and ``process`` alone is ended too, except when only the
+        polite request was refused: ``taskkill`` is there, so the caller
+        goes on to the forced request, which needs the launcher alive.
+        """
+
+        try:
+            self._tree_stopper.stop_tree(process.pid, force=force)
+        except ProcessTreeStopError as exc:
+            # A refusal of the polite request is left to the forced request;
+            # every other failure ends the launcher here.
+            if force or not isinstance(exc, TaskkillRefusedError):
+                if force:
+                    process.kill()
                 else:
-                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                    process.terminate()
+            return exc
+        return None
 
-                try:
-                    returncode = process.wait(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    if self.system == "Windows":
-                        process.kill()
-                    else:
-                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                    returncode = process.wait()
-                if returncode is None:
-                    returncode = process.returncode
-                if returncode is None:
-                    raise RuntimeError(
-                        "viewer process ended without an observable return code"
-                    )
-                self._finalize_process_output(process, returncode)
-                self._forget_process(process)
-            except ProcessLookupError as exc:
-                try:
-                    returncode = process.poll()
-                    if returncode is None:
-                        raise RuntimeError(
-                            "viewer process disappeared before its return code "
-                            f"became observable: {exc}"
-                        ) from exc
+    def _stop_process(self, process: subprocess.Popen, timeout: float) -> bool:
+        """Stop and forget one tracked command; False if it must be kept."""
+
+        try:
+            returncode = process.poll()
+            if returncode is not None:
+                if (
+                    self._process_shell_modes.get(process.pid, False)
+                    and self._background_group_alive(process) is True
+                ):
+                    # The Shell launcher exited but the viewer it put in the
+                    # background still runs: close that too.
+                    self._mark_stop_requested(process)
+                    self._signal_group_until_gone(process.pid, timeout)
                     self._finalize_process_output(process, returncode)
                     self._forget_process(process)
-                except Exception as recovery_exc:
+                    return True
+                self._finalize_process_output(process, returncode)
+                if returncode != 0:
+                    command_label = self._process_labels.get(
+                        process.pid,
+                        "<viewer>",
+                    )
                     log_error(
-                        "viewer 进程清理失败 "
-                        f"(PID {getattr(process, 'pid', '?')}): "
-                        f"{recovery_exc}",
+                        self._startup_failure_message(
+                            process,
+                            command_label,
+                            returncode,
+                        ),
                         "CodeExecutor",
                         show_popup=False,
                     )
-                    remaining.append(process)
-            except Exception as exc:
+                self._forget_process(process)
+                return True
+
+            self._mark_stop_requested(process)
+            tree_stop_error: ProcessTreeStopError | None = None
+            if self.system == "Windows":
+                tree_stop_error = self._stop_tree(process, force=False)
+            else:
+                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+
+            try:
+                if isinstance(tree_stop_error, TaskkillRefusedError):
+                    # The polite request was refused: waiting out the timeout
+                    # cannot change that, so force the request right away.
+                    raise subprocess.TimeoutExpired("viewer", timeout)
+                returncode = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if self.system == "Windows":
+                    tree_stop_error = self._stop_tree(process, force=True)
+                else:
+                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                returncode = process.wait()
+            if returncode is None:
+                returncode = process.returncode
+            if returncode is None:
+                raise RuntimeError(
+                    "viewer process ended without an observable return code"
+                )
+            if tree_stop_error is not None:
+                # Said out loud, once per stop: what the command started may
+                # still run after only its own process was ended.
                 log_error(
-                    f"viewer 进程清理失败 (PID {getattr(process, 'pid', '?')}): "
-                    f"{exc}",
+                    "无法结束进程树，只结束了直接子进程 "
+                    f"(PID {process.pid}): {tree_stop_error}",
                     "CodeExecutor",
                     show_popup=False,
                 )
-                remaining.append(process)
-
-        self.current_processes = remaining
+            self._finalize_process_output(process, returncode)
+            self._forget_process(process)
+            return True
+        except ProcessLookupError as exc:
+            try:
+                returncode = process.poll()
+                if returncode is None:
+                    raise RuntimeError(
+                        "viewer process disappeared before its return code "
+                        f"became observable: {exc}"
+                    ) from exc
+                self._finalize_process_output(process, returncode)
+                self._forget_process(process)
+                return True
+            except Exception as recovery_exc:
+                log_error(
+                    "viewer 进程清理失败 "
+                    f"(PID {getattr(process, 'pid', '?')}): "
+                    f"{recovery_exc}",
+                    "CodeExecutor",
+                    show_popup=False,
+                )
+                return False
+        except Exception as exc:
+            log_error(
+                f"viewer 进程清理失败 (PID {getattr(process, 'pid', '?')}): "
+                f"{exc}",
+                "CodeExecutor",
+                show_popup=False,
+            )
+            return False
 
     def close(self) -> None:
         """Finalize managed viewers, then close the application journal once."""

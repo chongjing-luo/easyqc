@@ -236,6 +236,51 @@ def test_remove_registry_failure_restores_state_and_emits_nothing(
     assert received == []
 
 
+@pytest.mark.parametrize(
+    ("operation", "conflicting"),
+    [
+        pytest.param("create", "DELTA", id="create-same-name-as-hand-added"),
+        pytest.param("remove", "ALPHA", id="remove-retargeted-by-hand"),
+    ],
+)
+def test_registry_conflict_with_a_hand_edit_refuses_and_restores_everything(
+    tmp_path: Path, operation: str, conflicting: str,
+) -> None:
+    """projects.json 被手改，且改的是和这次操作同一个项目：不写，文件一个字节没变，
+    内存回到操作之前，不发事件，新建的目录也撤掉。"""
+
+    registry_path = tmp_path / "projects.json"
+    service = ProjectService(registry_path)
+    service.create("ALPHA", tmp_path)
+    current = service.create("BETA", tmp_path)
+    previous_settings = deepcopy(dict(service.settings))
+    previous_registry = deepcopy(service.registry.to_legacy_dict())
+    received = _collect_service_events(service)
+    hand_written = json.loads(registry_path.read_text(encoding="utf-8"))
+    if operation == "create":
+        hand_written["projects"]["DELTA"] = "/elsewhere/easyqc_DELTA"
+    else:
+        hand_written["projects"]["ALPHA"] = "/moved/easyqc_ALPHA"
+    registry_path.write_text(json.dumps(hand_written), encoding="utf-8")
+    refused_bytes = registry_path.read_bytes()
+    previous_tree = _tree_snapshot(tmp_path)
+
+    with pytest.raises(ValueError) as error:
+        if operation == "create":
+            service.create("DELTA", tmp_path)
+        else:
+            service.remove("ALPHA")
+
+    assert conflicting in str(error.value)
+    assert str(registry_path) in str(error.value)
+    assert service.current_project is current
+    assert dict(service.settings) == previous_settings
+    assert service.registry.to_legacy_dict() == previous_registry
+    assert registry_path.read_bytes() == refused_bytes
+    assert _tree_snapshot(tmp_path) == previous_tree
+    assert received == []
+
+
 def test_successful_create_and_remove_publish_complete_lifecycle_state(
     tmp_path: Path,
 ) -> None:

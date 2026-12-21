@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import stat
@@ -6,7 +7,7 @@ import threading
 import pytest
 
 from utils import file_utils as file_utils_module
-from utils.file_utils import FileUtils
+from utils.file_utils import FileUtils, UnparsableFileError, unparsable_reason
 
 
 def test_read_file_returns_content_and_none_for_missing_file(tmp_path) -> None:
@@ -64,6 +65,51 @@ def test_safe_json_load_reads_json(tmp_path) -> None:
     path.write_text('{"ok": true}', encoding="utf-8")
 
     assert FileUtils.safe_json_load(path) == {"ok": True}
+
+
+# R-9: callers show this text as it is. "Expecting value: line 1 column 1"
+# alone did not say which settings, rating, module or project list file is
+# broken; the path now comes before the parser's own reason.
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b'{"schema_version": 3, "qcmodu', id="truncated"),
+        pytest.param("不是 JSON".encode("utf-8"), id="not-json"),
+        pytest.param(b'\xef\xbb\xbf{"a": 1}', id="utf-8-bom"),
+    ],
+)
+def test_safe_json_load_names_the_file_when_the_json_is_broken(tmp_path, content) -> None:
+    path = tmp_path / "settings_A1.json"
+    path.write_bytes(content)
+
+    with pytest.raises(ValueError) as excinfo:
+        FileUtils.safe_json_load(path)
+
+    # What the callers catch (``except ValueError``, ``except
+    # json.JSONDecodeError``) still catches it.
+    assert isinstance(excinfo.value, json.JSONDecodeError)
+    # What the parser says about the content is kept, after the file's path.
+    with pytest.raises(json.JSONDecodeError) as reference:
+        json.loads(content.decode("utf-8"))
+    assert str(excinfo.value) == f"无法解析 {path}：{reference.value}"
+    assert str(excinfo.value).count(str(path)) == 1
+
+
+def test_safe_json_load_names_the_file_when_it_is_not_utf8(tmp_path) -> None:
+    path = tmp_path / "settings_A1.json"
+    content = '{"name": "张三"}'.encode("gbk")
+    path.write_bytes(content)
+
+    with pytest.raises(ValueError) as excinfo:
+        FileUtils.safe_json_load(path)
+
+    # What the codec says about the bytes is kept, after the file's path.
+    with pytest.raises(UnicodeDecodeError) as reference:
+        content.decode("utf-8")
+    assert str(excinfo.value) == f"无法解析 {path}：{reference.value}"
+    assert str(excinfo.value).count(str(path)) == 1
 
 
 # AC-6 regression: atomic persistence must never leave a truncated/half-written
@@ -204,3 +250,134 @@ def test_atomic_write_gives_new_files_the_umask_default(monkeypatch, tmp_path) -
 
     # Not the private 0o600 of the temporary file.
     assert stat.S_IMODE(os.stat(created).st_mode) == 0o664
+
+
+# L-4: os.replace only changes an entry in the parent directory, and that
+# change lives in memory until the directory itself is fsynced. The file was
+# always fsynced; without the second fsync a crash could lose the new file.
+
+
+def _record_fsync_targets(monkeypatch, directory_error=None):
+    """Stand-in for os.fsync: record what each descriptor is (kind, inode);
+    with directory_error, the directory call raises it instead."""
+    real_fsync = os.fsync
+    targets = []
+
+    def recording_fsync(descriptor):
+        info = os.fstat(descriptor)
+        kind = "directory" if stat.S_ISDIR(info.st_mode) else "file"
+        targets.append((kind, info.st_ino))
+        if kind == "directory" and directory_error is not None:
+            raise directory_error
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    return targets
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX only")
+def test_atomic_write_fsyncs_the_parent_directory_after_replace(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text('{"old": true}', encoding="utf-8")
+    targets = _record_fsync_targets(monkeypatch)
+    real_replace = os.replace
+
+    def recording_replace(source, target):
+        targets.append(("replace", None))
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", recording_replace)
+
+    FileUtils.safe_json_save(path, {"new": True})
+
+    assert targets == [
+        ("file", path.stat().st_ino),
+        ("replace", None),
+        ("directory", tmp_path.stat().st_ino),
+    ]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"new": True}
+
+
+def test_fsync_directory_is_skipped_on_windows(monkeypatch, tmp_path) -> None:
+    targets = _record_fsync_targets(monkeypatch)
+
+    # pathlib picks its Path class from os.name, so the stand-in is limited to
+    # the call under test and is gone again before anything is asserted.
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "name", "nt")
+        file_utils_module._fsync_directory(tmp_path)
+
+    assert targets == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX only")
+@pytest.mark.parametrize("unsupported_errno", ["EBADF", "EINVAL", "ENOTSUP", "EOPNOTSUPP"])
+def test_atomic_write_ignores_unsupported_directory_fsync(monkeypatch, tmp_path, unsupported_errno) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text('{"old": true}', encoding="utf-8")
+    # Both spellings share one value on Linux (95); they are listed separately
+    # so the case keeps its meaning on a platform that tells them apart.
+    targets = _record_fsync_targets(
+        monkeypatch,
+        directory_error=OSError(getattr(errno, unsupported_errno), "directory fsync unsupported"),
+    )
+
+    FileUtils.safe_json_save(path, {"new": True})
+
+    assert [kind for kind, _ in targets] == ["file", "directory"]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"new": True}
+    assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="directory fsync is POSIX only")
+def test_atomic_write_raises_after_replace_when_directory_fsync_fails(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text('{"old": true}', encoding="utf-8")
+    _record_fsync_targets(monkeypatch, directory_error=OSError(errno.EIO, "fsync failed"))
+    real_open = os.open
+    opened_directories = []
+
+    def recording_open(target, flags, *args, **kwargs):
+        descriptor = real_open(target, flags, *args, **kwargs)
+        if str(target) == str(tmp_path):
+            opened_directories.append(descriptor)
+        return descriptor
+
+    monkeypatch.setattr(os, "open", recording_open)
+
+    with pytest.raises(OSError) as excinfo:
+        FileUtils.safe_json_save(path, {"new": True})
+
+    assert excinfo.value.errno == errno.EIO
+    # The rename had already happened: the target holds the complete new
+    # content and no temporary file is left behind.
+    assert json.loads(path.read_text(encoding="utf-8")) == {"new": True}
+    assert [p.name for p in tmp_path.iterdir()] == ["settings.json"]
+    # The directory descriptor is closed on this failure path too.
+    assert len(opened_directories) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened_directories[0])
+
+
+def test_unparsable_file_errors_keep_the_path_and_the_reason_apart(tmp_path) -> None:
+    """R-9：调用方自己点名文件时用 reason，路径不会在一句话里出现两遍。"""
+    path = tmp_path / "settings_A1.json"
+    path.write_bytes(b'{"a": ')
+
+    with pytest.raises(ValueError) as excinfo:
+        FileUtils.safe_json_load(path)
+
+    error = excinfo.value
+    assert isinstance(error, UnparsableFileError)
+    assert isinstance(error, json.JSONDecodeError)
+    assert error.path == str(path)
+    assert error.reason.startswith("Expecting ")
+    assert unparsable_reason(error) == error.reason
+    assert str(error) == f"无法解析 {path}：{error.reason}"
+
+    path.write_bytes("张".encode("gbk"))
+    with pytest.raises(ValueError) as excinfo:
+        FileUtils.safe_json_load(path)
+    assert isinstance(excinfo.value, UnparsableFileError)
+    assert unparsable_reason(excinfo.value).startswith("'utf-8' codec can't decode")
+    assert unparsable_reason(ValueError("其它错误")) == "其它错误"

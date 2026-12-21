@@ -188,6 +188,8 @@ def test_import_draft_python_reshapes_draft_and_records_step(qtbot, tmp_path):
     assert python.changes_label.text() == "新增列：flag；删除列：batch；行：3 → 2"
     with qtbot.waitSignal(dialog.pythonApplied, timeout=5000):
         qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
+    # The result is installed on the worker.
+    qtbot.waitUntil(lambda: not page.task_controller.busy, timeout=3000)
     assert page.draft["easyqcid"].tolist() == ["N1", "N3"]
     assert list(page.draft.columns) == ["easyqcid", "flag"]
     assert page.status_label.text().startswith("已在临时表应用 Python：新增列：flag")

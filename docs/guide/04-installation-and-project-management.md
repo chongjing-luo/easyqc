@@ -5,7 +5,8 @@
 EasyQC 产品只有一套 PySide6/Qt Widgets 代码；Linux、Windows 和 macOS 复用
 同一业务实现，并让 Qt 与操作系统负责字体、DPI 和原生窗口外观。交付有两个
 互不分叉的入口：原生安装包内置私有 Python/Qt 运行时，源码检出则使用项目内
-虚拟环境。EasyQC 不是 PyPI 包，也不使用 Docker 作为日常桌面交付方式。
+虚拟环境。EasyQC 不是 PyPI 包；Docker 镜像只是可选的构建产物，不是日常
+桌面交付方式（见 1.2）。
 
 最低运行要求是 Python 3.10。基础 Python 依赖来自仓库根目录的 `requirements.txt`：NumPy、pandas、Lark、platformdirs、PySide6-Essentials 及其传递依赖。SciPy 不是 EasyQC 的运行依赖，也不应作为安装成功条件。
 
@@ -32,6 +33,54 @@ EasyQC 产品只有一套 PySide6/Qt Widgets 代码；Linux、Windows 和 macOS 
 原生包不会向只读程序目录写 `projects.json` 或模板；这些安装状态进入每用户、
 按 EasyQC 版本隔离的数据目录，真实项目仍保留在用户选择的位置。这样既允许
 `.deb` 安装到 `/opt` 和 macOS 应用签名，也避免不同版本的模板/登记表污染。
+
+### 1.2 可选：Docker 应用镜像（X11 转发）
+
+Docker 镜像是可选的构建产物，不是日常桌面交付方式：原生安装包与源码 `.venv`
+仍是主路径。它只面向 Linux x86_64 宿主机上的 X11 转发显示，不带外部查看器
+（EasyQC 启动的 freeview、wb_view 等程序在容器里不可用），也没有推送或 CI
+流程。
+
+在仓库根目录构建（需要 Python 3.10+ 和本机 Docker；不运行 PyInstaller）：
+
+```bash
+python build.py --docker-image      # 即 scripts/build_docker_image.py
+```
+
+脚本产出本地标签 `easyqc:<EASYQC_VERSION>`，从不推送。构建上下文由
+`.dockerignore` 白名单限制为 `easyqc.py`、`requirements.txt` 和 `core/`、
+`gui_qt/`、`models/`、`utils/`；仓库里的 `projects/`、`projects.json`、
+`app_settings.json`、`Claude outputs/` 等真实数据不会进入上下文。镜像以非
+root 用户运行，代码目录只读，安装状态写到可挂载的 `/data`。构建完成后，脚本
+在一次性容器里（不挂载任何目录、断网）确认上述数据路径都不存在，再用
+`QT_QPA_PLATFORM=offscreen` 导入 `gui_qt.main_window` 并核对 `--version`；
+任一步失败都以非零状态退出。
+
+启动（`<版本>` 以脚本输出为准；数据目录挂到 `/data` 才能保留项目与设置）：
+
+```bash
+xhost +si:localuser:"$(id -un)"     # 只授权本机当前用户
+mkdir -p "$HOME/EasyQC-docker-data"  # 必须先建：否则 Docker 以 root 建出该目录，容器内用户写不进
+docker run --rm --name easyqc \
+  -e DISPLAY="$DISPLAY" \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
+  --ipc=host \
+  --user="$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$HOME/EasyQC-docker-data:/data" \
+  easyqc:<版本>
+xhost -si:localuser:"$(id -un)"     # 退出后收回授权
+```
+
+> **未验证**：真实 X11 会话中的启动（上面的 `docker run`）没有验证过——构建
+> 机没有可用的显示会话。已在容器内验证的是：Xvfb 虚拟 X 服务器上经 xcb
+> 平台启动完整界面、offscreen 导入、非 GUI 测试道。Wayland、SSH X11 转发
+> （`DISPLAY` 是 `localhost:10.0` 一类 TCP 地址时需要 `--network=host`）、
+> 中文输入法、高 DPI 和不同 uid 的宿主机均未验证。
+
+已知限制：容器只看得到挂载进来的路径，已有项目目录需以相同路径挂载，否则
+请在 `/data` 下新建项目。镜像内的 Python 是基础镜像自带的 3.10.x（构建时为
+3.10.22），与原生发布合同锁定的 3.10.17 不是同一补丁版本；
+`requirements.txt` 中未锁死的包（NumPy、pandas）取构建当日最新的兼容版本。
 
 ## 2. Linux 与 macOS 安装
 
@@ -114,7 +163,9 @@ python easyqc.py <project> <module> <rater> <easyqcid>
 
 ## 6. 创建项目
 
-在“项目选择”点击“新建项目”，填写项目名并选择父目录。若所选目录名不是 `easyqc_<项目名>`，程序会在其中创建该名称的子目录。目标必须为空或由 EasyQC 新建，避免把项目文件写进已有资料目录。
+在“项目管理”点击“新建项目”，填写项目名并选择父目录。若所选目录名不是 `easyqc_<项目名>`，程序会在其中创建该名称的子目录。目标必须为空或由 EasyQC 新建，避免把项目文件写进已有资料目录。
+
+新项目不含模块（2026-12-17 起不再自动生成 `example` 模块）；项目可以没有模块，最后一个模块也可以删除。`ModuleRepository` 在没有记录时仍创建空的 `modules/` 目录。
 
 典型项目结构是：
 
@@ -168,7 +219,7 @@ EasyQC 有意不提供旧 `ezqc` / `ezqcid` 或 schema 0/1/2 的运行时兼容�
 
 ## 9. 模板与项目所有权
 
-“跨项目设置”中的常量和模块是安装级模板。它们只在用户执行“从模板添加”时复制到当前项目：
+“设置”中的常量模板和质控模块模板是安装级模板。它们只在用户执行“从模板添加”时复制到当前项目：
 
 1. 复制前可以调整候选内容；
 2. 项目级名称冲突会阻止写入；

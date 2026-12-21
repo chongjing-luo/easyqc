@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from core.command_output import (
     CommandOutputStatus,
     ViewerExecutionContext,
 )
-from gui_qt.command_output_panel import QtCommandOutputPanel
+from gui_qt.command_output_panel import CommandFailureWatcher, QtCommandOutputPanel
 from gui_qt.i18n import LanguageController
 
 
@@ -316,6 +317,128 @@ def test_open_log_uses_system_service_and_reports_recoverable_failure(
     assert panel.timer.isActive()
 
 
+def test_failed_open_log_note_outlives_polls_until_the_next_try(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """The poll used to wipe the note within one tick (200 ms)."""
+
+    log_path = tmp_path / "viewer.log"
+    provider = _FakeOutputProvider(_status(log_path))
+    panel = _stopped_panel(qtbot, provider)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: False)
+    panel.refresh_output()
+    assert panel.status_label.text() == "文件日志可用"
+
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+
+    assert panel.status_label.text() == "无法打开命令日志"
+    for _ in range(3):  # three polls of a healthy provider
+        panel.refresh_output()
+    assert panel.status_label.text() == "无法打开命令日志"
+
+    # The note being up does not freeze the log path and the button.
+    provider.status = _status(enabled=False)
+    panel.refresh_output()
+    assert not panel.open_log_button.isEnabled()
+    assert panel.status_label.text() == "无法打开命令日志"
+    provider.status = _status(log_path)
+    panel.refresh_output()
+    assert panel.open_log_button.isEnabled()
+
+    # A new try that fails again leaves its own note, detail included.
+    def refuse(_url):
+        raise OSError("no program is registered for .log")
+
+    monkeypatch.setattr(QDesktopServices, "openUrl", refuse)
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+    assert (
+        panel.status_label.text()
+        == "无法打开命令日志：no program is registered for .log"
+    )
+    panel.refresh_output()
+    assert (
+        panel.status_label.text()
+        == "无法打开命令日志：no program is registered for .log"
+    )
+
+    # While the note is up the provider's state is still followed: a try that
+    # works shows that state at once, not the one from before the note.
+    provider.status = _status(log_path, warning="disk almost full")
+    panel.refresh_output()
+    assert (
+        panel.status_label.text()
+        == "无法打开命令日志：no program is registered for .log"
+    )
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: True)
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+    assert panel.status_label.text() == "disk almost full"
+
+    # From there the polls update the status again.
+    provider.status = _status(log_path)
+    panel.refresh_output()
+    assert panel.status_label.text() == "文件日志可用"
+
+
+def test_clear_display_drops_the_failed_open_log_note(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    provider = _FakeOutputProvider(_status(tmp_path / "viewer.log"))
+    panel = _stopped_panel(qtbot, provider)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: False)
+    panel.refresh_output()
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+    assert panel.status_label.text() == "无法打开命令日志"
+
+    qtbot.mouseClick(panel.clear_button, Qt.LeftButton)
+
+    assert panel.status_label.text() == "文件日志可用"
+
+
+def test_failed_open_log_note_gives_way_to_a_refresh_failure(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """A provider that fails is newer news than the note, and is not hidden."""
+
+    provider = _FakeOutputProvider(_status(tmp_path / "viewer.log"))
+    panel = _stopped_panel(qtbot, provider)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: False)
+    panel.refresh_output()
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+
+    provider.failures.append(RuntimeError("query broke"))
+    panel.refresh_output()
+    assert "query broke" in panel.status_label.text()
+
+    panel.refresh_output()
+    assert panel.status_label.text() == "文件日志可用"
+
+
+def test_successful_open_log_leaves_a_refresh_failure_on_screen(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Opening the log is not a poll: it must not hide that the provider fails."""
+
+    provider = _FakeOutputProvider(_status(tmp_path / "viewer.log"))
+    panel = _stopped_panel(qtbot, provider)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: True)
+    panel.refresh_output()
+    provider.failures.append(RuntimeError("query broke"))
+    panel.refresh_output()
+    assert "query broke" in panel.status_label.text()
+
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+
+    assert "query broke" in panel.status_label.text()
+
+
 def test_degraded_and_query_failures_stay_visible_and_timer_recovers(qtbot) -> None:
     provider = _FakeOutputProvider(
         _status(
@@ -429,3 +552,157 @@ def test_language_switch_retranslates_fixed_ui_without_touching_output(
     assert "permission denied" in panel.status_label.text()
     assert "较早的内存输出已不可用" in panel.status_label.text()
     assert panel.output_edit.toPlainText() == rendered
+
+
+def test_failed_exit_is_signalled_once_per_failure(qtbot) -> None:
+    """A command exiting with an error asks the owner to reveal the output."""
+
+    provider = _FakeOutputProvider(_status())
+    panel = _stopped_panel(qtbot, provider)
+    failures: list[None] = []
+    panel.commandFailed.connect(lambda: failures.append(None))
+
+    provider.add(
+        _event(1, "start", "", execution_id="OK"),
+        _event(2, "exit", "", execution_id="OK", returncode=0),
+    )
+    panel.refresh_output()
+    assert failures == []
+
+    provider.add(
+        _event(3, "start", "", execution_id="STOP"),
+        replace(
+            _event(4, "exit", "", execution_id="STOP", returncode=-15),
+            stop_requested=True,
+        ),
+    )
+    panel.refresh_output()
+    assert failures == []  # EasyQC closing a viewer is not a failure
+
+    provider.add(
+        _event(5, "start", "", execution_id="BAD"),
+        _event(6, "stderr", "freeview: command not found", execution_id="BAD"),
+        _event(7, "exit", "", execution_id="BAD", returncode=127),
+    )
+    panel.refresh_output()
+    assert failures == [None]
+    panel.refresh_output()
+    assert failures == [None]
+
+
+def test_running_count_is_clickable_without_toggling_the_panel(qtbot) -> None:
+    provider = _FakeOutputProvider(_status())
+    panel = _stopped_panel(qtbot, provider)
+    panel.show()
+    panel.set_expanded(False)
+    requests: list[None] = []
+    panel.runningCommandsRequested.connect(lambda: requests.append(None))
+    provider.add(_event(1, "start", "", execution_id="C1"))
+    panel.refresh_output()
+    assert panel.running_label.isVisible()
+    assert panel.running_label.toolTip() == "点击查看或结束正在运行的命令"
+
+    qtbot.mouseClick(panel.running_label, Qt.LeftButton)
+
+    assert requests == [None]
+    assert not panel.expanded  # the strip itself did not toggle
+    panel.running_label.setFocus()
+    qtbot.keyClick(panel.running_label, Qt.Key_Return)
+    assert requests == [None, None]
+
+
+def test_easyqc_warnings_follow_english_but_program_output_does_not(
+    qtbot,
+    tmp_path,
+) -> None:
+    """Patterns R2-8: EasyQC's own notes in the output read as English."""
+
+    provider = _FakeOutputProvider(_status(tmp_path / "viewer.log"))
+    provider.add(
+        _event(1, "start", "module=解剖质控 rater=评分员甲"),
+        _event(2, "warning", "命令启动失败: fsleyes /d/a.nii: [Errno 2] No such file"),
+        _event(3, "stderr", "错误：文件不存在"),
+    )
+    language = LanguageController(
+        settings=QSettings(str(tmp_path / "en.ini"), QSettings.IniFormat),
+        language="en",
+    )
+    panel = _stopped_panel(qtbot, provider, language=language)
+    panel.refresh_output()
+    lines = panel.output_edit.toPlainText().splitlines()
+
+    assert lines[1].endswith(
+        "WARN  Could not start the command: fsleyes /d/a.nii: [Errno 2] No such file"
+    )
+    # The program's own output and the recorded context are data: unchanged.
+    assert lines[2].endswith("错误：文件不存在")
+    assert lines[0].endswith("module=解剖质控 rater=评分员甲")
+
+
+def test_failure_watcher_logs_polling_errors_at_the_first_and_every_50th(
+    qtbot,
+    monkeypatch,
+) -> None:
+    """A provider that keeps raising is heard of, without flooding the log."""
+
+    logged = []
+    monkeypatch.setattr(
+        "gui_qt.command_output_panel.log_error",
+        lambda message, *_args, **_kwargs: logged.append(message),
+    )
+    provider = _FakeOutputProvider(_status())
+    watcher = CommandFailureWatcher(provider, poll_interval_ms=60_000)
+    provider.failures.extend(RuntimeError("journal is closed") for _ in range(102))
+    failures = []
+    watcher.failed.connect(failures.append)
+
+    for _ in range(50):
+        watcher.poll()
+    assert len(logged) == 1
+    assert "journal is closed" in logged[0]
+    for _ in range(50):
+        watcher.poll()
+    assert len(logged) == 2
+    for _ in range(2):
+        watcher.poll()
+    assert len(logged) == 3
+    assert watcher.timer.isActive()  # polling goes on
+    assert failures == []
+
+    # The provider works again: nothing more is logged and a command that
+    # failed is reported as before.
+    watcher.poll()
+    assert len(logged) == 3
+    provider.add(_event(1, "exit", "code=3", returncode=3))
+    watcher.poll()
+    assert len(failures) == 1
+
+    # A new run of failures counts from the start: its first one is logged,
+    # its second is not.
+    provider.failures.extend([RuntimeError("blip"), RuntimeError("blip again")])
+    watcher.poll()
+    assert len(logged) == 4
+    assert "blip" in logged[3]
+    watcher.poll()
+    assert len(logged) == 4
+
+
+def test_failure_watcher_logs_a_first_read_that_failed(qtbot, monkeypatch) -> None:
+    logged = []
+    monkeypatch.setattr(
+        "gui_qt.command_output_panel.log_error",
+        lambda message, *_args, **_kwargs: logged.append(message),
+    )
+    provider = _FakeOutputProvider(_status())
+    provider.failures.append(RuntimeError("journal is closed"))
+
+    watcher = CommandFailureWatcher(provider, poll_interval_ms=60_000)
+
+    assert ["journal is closed" in message for message in logged] == [True]
+    assert watcher.timer.isActive()
+    # It still watches, from the start of the output.
+    failures = []
+    watcher.failed.connect(failures.append)
+    provider.add(_event(1, "exit", "code=3", returncode=3))
+    watcher.poll()
+    assert len(failures) == 1

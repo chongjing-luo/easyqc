@@ -745,3 +745,77 @@ def test_professional_long_results_rejects_non_scalar_identity() -> None:
 
     with pytest.raises(ValueError, match="身份值必须是标量"):
         service.professional_long_results(source)
+
+
+def test_merge_subjects_with_rating_wide_drops_only_the_rating_viewer_command_columns() -> None:
+    """The viewer command columns of the rating side (fields ``code`` and
+    ``code_exe``, judged by the last dot-separated segment) are dropped. Columns
+    of the master list are kept whatever their name: a substring test on
+    ``.code`` used to drop such subject fields."""
+    service = RatingService(_project(Path("/tmp/nonexistent")))
+    rating_wide = pd.DataFrame(
+        {
+            "easyqcid": ["SUB001"],
+            "Anat.r1.code": ["freeview $image"],
+            "Anat.r1.code_exe": ["freeview /tmp/a.nii.gz"],
+            "Anat.r1.score1": ["Good"],
+        }
+    )
+    subjects = pd.DataFrame(
+        {"easyqcid": ["SUB001"], "visit.code": ["V1"], "scan.code_exe": ["x"]}
+    )
+
+    result = service.merge_subjects_with_rating_wide(rating_wide, subjects)
+
+    assert result.columns.tolist() == [
+        "easyqcid",
+        "Anat.r1.score1",
+        "visit.code",
+        "scan.code_exe",
+    ]
+    assert result["Anat.r1.score1"].tolist() == ["Good"]
+    assert result["visit.code"].tolist() == ["V1"]
+    assert result["scan.code_exe"].tolist() == ["x"]
+
+
+def test_aggregate_to_wide_keeps_master_list_dot_code_columns(tmp_path) -> None:
+    """End to end: a master-list column such as ``visit.code`` survives the merge
+    with the rating wide table; the rating side's viewer command columns do not."""
+    service = RatingService(_project(tmp_path / "easyqc_SAMPLE"))
+    service.save_rating(_synthetic_rating("Anat", "r1", "SUB001", "5", "1", True))
+    subjects = pd.DataFrame(
+        {"easyqcid": ["SUB001", "SUB002"], "visit.code": ["V1", "V2"], "site": ["a", "b"]}
+    )
+
+    result = service.aggregate_to_wide(service.load_all_ratings(), subjects)
+
+    assert result["visit.code"].tolist() == ["V1", "V2"]
+    assert result.loc[0, "Anat.r1.score1"] == "5"
+    assert "Anat.r1.code" not in result.columns
+    assert "Anat.r1.code_exe" not in result.columns
+
+
+def test_all_empty_column_is_left_out_of_the_wide_and_merged_tables() -> None:
+    """Intentional (D39-B): a column no rating has filled (``notes`` here) is
+    absent from the wide table and from the merged result. Passing
+    ``dropna=False`` to ``pivot_table`` would keep it, but it also fans the
+    columns out to every module x rater pair, pairs without any rating included,
+    and keeps every other all-empty field column; the results page would fill
+    with empty columns for little gain."""
+    service = RatingService(_project(Path("/tmp/nonexistent")))
+    long_df = pd.DataFrame(
+        {
+            "easyqcid": ["SUB001", "SUB002"],
+            "module_name": ["Anat", "Anat"],
+            "rater": ["r1", "r1"],
+            "score1": ["Good", "Fair"],
+            "notes": [None, None],
+        }
+    )
+    subjects = pd.DataFrame({"easyqcid": ["SUB001", "SUB002"]})
+
+    wide = service.long_table_to_wide(long_df)
+    result = service.merge_subjects_with_rating_wide(wide, subjects)
+
+    assert wide.columns.tolist() == ["easyqcid", "Anat.r1.score1"]
+    assert result.columns.tolist() == ["easyqcid", "Anat.r1.score1"]

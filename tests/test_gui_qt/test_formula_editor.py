@@ -269,3 +269,234 @@ def test_formula_editor_controls_have_visible_labels_and_accessible_names(
                 control.text() if isinstance(control, QAbstractButton) else "",
             )
     assert widget.focusProxy() is widget.formula_edit
+
+
+def _render_conditional(
+    qtbot,
+    widget: FormulaEditorWidget,
+    column: str,
+    operator: str,
+    compare_text: str,
+) -> None:
+    """Fill in the 条件生成 template with ``y``/``n`` and press 生成公式."""
+    panel = widget.quick_panel
+    panel.set_template("conditional")
+    panel.condition_column_combo.setCurrentIndex(
+        panel.condition_column_combo.findData(column)
+    )
+    panel.condition_operator_combo.setCurrentIndex(
+        panel.condition_operator_combo.findData(operator)
+    )
+    panel.condition_compare_edit.setText(compare_text)
+    panel.condition_true_edit.setText("y")
+    panel.condition_false_edit.setText("n")
+    qtbot.mouseClick(panel.generate_button, Qt.LeftButton)
+
+
+@pytest.mark.parametrize(
+    ("operator", "compare_text", "literal"),
+    (("<", "3", "3"), ("=", "2", "2"), ("=", "2.5", "2.5"), ("=", "0", "0")),
+)
+def test_conditional_template_writes_a_number_for_a_numeric_column(
+    qtbot,
+    operator,
+    compare_text,
+    literal,
+) -> None:
+    widget = FormulaEditorWidget(
+        ("age", "site"),
+        numeric_columns=frozenset({"age"}),
+    )
+    qtbot.addWidget(widget)
+    widget.show()
+
+    _render_conditional(qtbot, widget, "age", operator, compare_text)
+
+    assert widget.formula() == f'IF([age] {operator} {literal}, "y", "n")'
+    assert widget.status_label.property("state") == "valid"
+
+
+@pytest.mark.parametrize(
+    ("values", "operator", "compare_text", "expected"),
+    (
+        ([2, 31, 3, 29], "<", "3", ["y", "n", "n", "n"]),
+        ([2, 31, 3, 29], "=", "2", ["y", "n", "n", "n"]),
+        ([2.5, 4.0, 3.0], "=", "2.5", ["y", "n", "n"]),
+        ([0, 1, 0.0], "=", "0", ["y", "n", "y"]),
+    ),
+)
+def test_conditional_formula_on_a_numeric_column_evaluates_like_a_hand_written_one(
+    qtbot,
+    values,
+    operator,
+    compare_text,
+    expected,
+) -> None:
+    """``IF([age] < "3", …)`` gave a row error on every row; ``= "2"`` matched nothing."""
+    frame = pd.DataFrame(
+        {"age": values, "site": ["A"] * len(values)},
+        index=range(10, 10 + len(values)),
+    )
+    widget = FormulaEditorWidget(
+        ("age", "site"),
+        numeric_columns=frozenset({"age"}),
+    )
+    qtbot.addWidget(widget)
+    widget.show()
+
+    _render_conditional(qtbot, widget, "age", operator, compare_text)
+
+    engine = FormulaEngine()
+    generated = engine.evaluate(frame, widget.formula())
+    hand_written = engine.evaluate(
+        frame,
+        f'IF([age] {operator} {compare_text}, "y", "n")',
+    )
+
+    assert widget.formula() == f'IF([age] {operator} {compare_text}, "y", "n")'
+    assert not generated.has_errors
+    assert generated.errors.notna().tolist() == [False] * len(values)
+    assert generated.values.tolist() == expected
+    assert hand_written.values.tolist() == expected
+
+
+def test_conditional_template_keeps_the_text_of_a_text_column(qtbot) -> None:
+    widget = FormulaEditorWidget(("id", "age"), numeric_columns=frozenset({"age"}))
+    qtbot.addWidget(widget)
+    widget.show()
+
+    _render_conditional(qtbot, widget, "id", "=", "0055")
+
+    assert widget.formula() == 'IF([id] = "0055", "y", "n")'
+    assert widget.status_label.property("state") == "valid"
+
+
+@pytest.mark.parametrize("compare_text", ("abc", "", " ", "1,5", "三"))
+def test_conditional_template_refuses_a_non_number_on_a_numeric_column(
+    qtbot,
+    compare_text,
+) -> None:
+    widget = FormulaEditorWidget(
+        ("age", "site"),
+        numeric_columns=frozenset({"age"}),
+    )
+    qtbot.addWidget(widget)
+    widget.show()
+    widget.set_formula("[site]")
+    validation_errors = []
+    widget.validationError.connect(validation_errors.append)
+
+    _render_conditional(qtbot, widget, "age", "<", compare_text)
+
+    assert widget.formula() == "[site]"
+    assert widget.status_label.property("state") == "invalid"
+    assert widget.status_label.text() == "数值列的比较值必须是数字"
+    assert validation_errors[-1] == "数值列的比较值必须是数字"
+
+
+@pytest.mark.parametrize(
+    ("column", "operator", "compare_text", "expected"),
+    (
+        ("age", "<", "3", 'IF([age] < "3", "y", "n")'),
+        ("age", "=", "2.5", 'IF([age] = "2.5", "y", "n")'),
+        ("age", "=", "", 'IF([age] = "", "y", "n")'),
+        ("age", "<", "abc", 'IF([age] < "abc", "y", "n")'),
+        ("site", "=", 'a"b', 'IF([site] = "a""b", "y", "n")'),
+    ),
+)
+def test_conditional_template_without_numeric_columns_still_writes_text(
+    qtbot,
+    column,
+    operator,
+    compare_text,
+    expected,
+) -> None:
+    widget = FormulaEditorWidget(("age", "site"))
+    qtbot.addWidget(widget)
+    widget.show()
+
+    _render_conditional(qtbot, widget, column, operator, compare_text)
+
+    assert widget.formula() == expected
+    assert widget.status_label.property("state") == "valid"
+
+
+@pytest.mark.parametrize(
+    ("compare_text", "literal"),
+    (
+        ("-3", "-3"),
+        (" 3 ", "3"),
+        ("+3", "3"),
+        ("3.0", "3.0"),
+        ("1e3", "1000.0"),
+    ),
+)
+def test_conditional_template_parses_the_compare_value_like_the_numeric_template(
+    qtbot,
+    compare_text,
+    literal,
+) -> None:
+    widget = FormulaEditorWidget(
+        ("age", "site"),
+        numeric_columns=frozenset({"age"}),
+    )
+    qtbot.addWidget(widget)
+    widget.show()
+
+    _render_conditional(qtbot, widget, "age", "<", compare_text)
+
+    assert widget.formula() == f'IF([age] < {literal}, "y", "n")'
+    assert widget.status_label.property("state") == "valid"
+
+
+def test_conditional_template_names_the_compare_value_a_value(qtbot) -> None:
+    """The field holds a number for a numeric column, not only text to match."""
+    widget = FormulaEditorWidget(("age", "site"))
+    qtbot.addWidget(widget)
+    widget.show()
+    panel = widget.quick_panel
+    panel.set_template("conditional")
+
+    label = panel.pages.currentWidget().layout().labelForField(
+        panel.condition_compare_edit
+    )
+
+    assert label.text() == "比较值"
+
+
+@pytest.mark.parametrize(
+    ("fixed_text", "formula", "message"),
+    (
+        ("3", "[age] + 3", ""),
+        (" 2.5 ", "[age] + 2.5", ""),
+        ("abc", "[site]", "固定数值格式无效"),
+        ("", "[site]", "请输入固定数值"),
+    ),
+)
+def test_numeric_quick_template_reads_its_fixed_value_as_before(
+    qtbot,
+    fixed_text,
+    formula,
+    message,
+) -> None:
+    """The conditional template reads its number the same way; that reading must not change."""
+    widget = FormulaEditorWidget(("age", "site"))
+    qtbot.addWidget(widget)
+    widget.show()
+    widget.set_formula("[site]")
+    panel = widget.quick_panel
+    panel.set_template("numeric")
+    panel.numeric_left_combo.setCurrentIndex(panel.numeric_left_combo.findData("age"))
+    panel.numeric_operator_combo.setCurrentIndex(
+        panel.numeric_operator_combo.findData("+")
+    )
+    panel.numeric_right_kind_combo.setCurrentIndex(
+        panel.numeric_right_kind_combo.findData("fixed")
+    )
+    panel.numeric_right_value_edit.setText(fixed_text)
+
+    qtbot.mouseClick(panel.generate_button, Qt.LeftButton)
+
+    assert widget.formula() == formula
+    assert widget.status_label.property("state") == ("invalid" if message else "valid")
+    assert widget.status_label.text() == (message or "公式有效 · 引用 1 列")

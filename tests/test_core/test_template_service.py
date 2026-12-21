@@ -13,7 +13,7 @@ from core.project_template_service import ProjectTemplateService
 from core.qc_workflow_service import QcWorkflowService
 from core.table_service import TableService
 from core.template_service import TemplateService, TemplateServiceError
-from models.qcmodule import QCModule
+from models.qcmodule import CommandGroup, QCModule
 
 
 def _module(name: str, label: str | None = None) -> QCModule:
@@ -332,3 +332,84 @@ def test_copy_module_template_uses_project_configuration_transaction(
         for module in configuration.modules()
         if module.name == "ProjectAnatQC"
     ).label == "Project label"
+
+
+_DIRECT_SHELL_WARNING = (
+    "直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，"
+    "或切换为 Shell 解释器（该字符放入引号内可作普通字符）"
+)
+_DIRECT_SHELL_TEMPLATE_GROUPS = [
+    ("viewer {image}", "direct"),
+    ('echo "${site}"; printf done', "direct"),
+]
+
+
+def _direct_shell_template(templates: TemplateService):
+    """模板库确认后收下的模板：第二组是带 ``;`` 的直接模式命令。"""
+
+    module = QCModule(
+        name="AnatQC",
+        label="Template label",
+        code=None,
+        commands={
+            str(index): CommandGroup(str(index), code, mode)
+            for index, (code, mode) in enumerate(
+                _DIRECT_SHELL_TEMPLATE_GROUPS, start=1
+            )
+        },
+    )
+    return templates.add_module(module, display_order=10)
+
+
+def test_copy_module_to_project_confirms_direct_shell_syntax_through_core(
+    tmp_path,
+) -> None:
+    installation = tmp_path / "install"
+    templates = TemplateService(installation)
+    source = _direct_shell_template(templates)
+    project_service = ProjectService(installation / "projects.json")
+    configuration = ConfigurationService(project_service, TableService())
+    configuration.create_project("SAMPLE", tmp_path)
+    copier = ProjectTemplateService(templates)
+    before = [module.to_legacy_dict() for module in configuration.modules()]
+
+    # 默认（程序调用）仍拒绝，消息与 Core 导入门相同
+    with pytest.raises(TemplateServiceError) as info:
+        copier.copy_module_to_project(source.module_id, configuration)
+    assert str(info.value) == "命令组 2: " + _DIRECT_SHELL_WARNING
+    assert [module.to_legacy_dict() for module in configuration.modules()] == before
+
+    # GUI 弹框确认后带标志复制；命令与模板逐字相同，模板库不被改动
+    candidate = deepcopy(source.module)
+    candidate.name = "ProjectAnatQC"
+    copied_name = copier.copy_module_to_project(
+        source.module_id,
+        configuration,
+        candidate=candidate,
+        allow_shell_separators=True,
+    )
+
+    assert copied_name == "ProjectAnatQC"
+    copied = next(
+        module for module in configuration.modules() if module.name == "ProjectAnatQC"
+    )
+    assert [
+        (group.code, group.interper) for group in copied.commands.values()
+    ] == _DIRECT_SHELL_TEMPLATE_GROUPS
+    assert [
+        (group.code, group.interper)
+        for group in templates.module(source.module_id).module.commands.values()
+    ] == _DIRECT_SHELL_TEMPLATE_GROUPS
+
+
+def test_template_import_names_a_file_that_cannot_be_parsed_once(tmp_path) -> None:
+    """T75：导入的模块文件不是合法 JSON 时，报错以“无法解析 <路径>：”开头，路径只出现一次。"""
+    source = tmp_path / "broken.json"
+    source.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(TemplateServiceError) as raised:
+        TemplateService(tmp_path / "install").import_module(source)
+
+    message = str(raised.value)
+    assert message.startswith(f"无法解析 {source}：")
+    assert message.count(str(source)) == 1

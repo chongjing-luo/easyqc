@@ -31,10 +31,13 @@ def _project(tmp_path):
 
 
 def _rule():
+    # Saved in the earlier format on purpose: it is converted on reading.
+    # One run as the source: a target takes only one source (many-to-one
+    # needs one rule per run).
     return dict(rule_id="rest_to_anat", name="Rest scores", source_module="RestQC",
                 source_rater="rater1", source_key="subses", target_key="subses",
                 fields=[["score1", "linked.rest"]],
-                source_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "func")),
+                source_filter=filter_expression_to_json_object(_filter_expression("easyqcid", "==", "S01_rest01")),
                 target_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "anat")))
 
 
@@ -52,15 +55,15 @@ def test_association_settings_reload_and_projection_preserve_original_rating_fil
     wide = _frame(snapshot.table_view_service)
     long = _frame(snapshot.long_results_table_view_service)
     assert len(wide) == 3 and len(long) == 3
-    assert "S01_rest01: Good" in wide.loc[0, "linked.rest"]
-    assert "S01_rest02: Poor" in wide.loc[0, "linked.rest"]
+    # The source's own value, without its easyqcid.
+    assert wide.loc[0, "linked.rest"] == "Good"
     assert long.loc[long.easyqcid.eq("S01_anat"), "linked.rest"].iloc[0] == wide.loc[0, "linked.rest"]
     assert "linked.rest" not in snapshot.subjects
     assert snapshot.association_rules[0].rule_id == "rest_to_anat"
     context = services.project_context_service.qc_row_context(snapshot, "S01_anat")
-    assert {entry.easyqcid for entry in context.linked_records} == {"S01_rest01", "S01_rest02"}
+    assert {entry.easyqcid for entry in context.linked_records} == {"S01_rest01"}
     assert {entry.easyqcid for entry in context.records} == {"S01_anat"}
-    assert {entry.easyqcid for entry in context.linked_modules} == {"S01_rest01", "S01_rest02"}
+    assert {entry.easyqcid for entry in context.linked_modules} == {"S01_rest01"}
     record = context.linked_records[0]
     workflow = services.project_context_service.create_qc_record_workflow(
         snapshot, easyqcid=record.easyqcid, module_name=record.module_name, rater=record.rater,
@@ -77,7 +80,8 @@ def test_association_settings_reload_and_projection_preserve_original_rating_fil
 
 @pytest.mark.parametrize("bad_change", [
     {"target_key": "missing"}, {"fields": [["score1", "subses"]]},
-    {"fields": [["score1", "RestQC.rater1.score1"]]}, {"source_module": "Unknown"},
+    {"fields": [["score1", "RestQC.rater1.score1"]]}, {"fields": [["time", "linked"]]},
+    {"source_key": "missing_list_column"},
 ])
 def test_invalid_association_never_changes_persisted_settings(tmp_path, bad_change):
     services = _project(tmp_path)
@@ -94,7 +98,7 @@ def test_stale_association_settings_do_not_overwrite_newer_changes(tmp_path):
     config = services.configuration_service
     token = config.capture_settings_state()
     config.add_constant("root", "/changed")
-    with pytest.raises(Exception, match="changed|失效"):
+    with pytest.raises(Exception, match="请再保存一次"):
         config.save_result_associations([_rule()], expected_state=token, notify=False)
     assert "result_associations" not in services.project_service.settings
 
@@ -109,16 +113,29 @@ def test_existing_association_prevents_deleting_its_key_before_list_write(tmp_pa
     pd.testing.assert_frame_equal(config.subjects(), before)
 
 
-def test_self_association_does_not_duplicate_local_record_actions(tmp_path):
+def test_rule_without_groups_is_many_to_one_and_never_links_a_row_to_itself(tmp_path):
     services = _project(tmp_path)
     config = services.configuration_service
     rule = _rule()
     rule["source_filter"] = rule["target_filter"] = None
+    # Three rows share the key: leaving each row itself out, every row
+    # still has two sources, which is many-to-one.
+    with pytest.raises(Exception, match="多个来源"):
+        config.save_result_associations([rule], notify=False)
+    assert services.project_service.settings.get("result_associations", []) == []
+    # With two rows each is the other's only source, never its own.
+    subjects = config.subjects()
+    subjects.loc[2, "subses"] = "02"
+    config.replace_subjects(subjects, notify=False)
     config.save_result_associations([rule], notify=False)
     snapshot = services.project_context_service.snapshot()
+    wide = _frame(snapshot.table_view_service)
+    assert wide["linked.rest"].tolist()[:2] == ["Good", "Fair"]
+    assert pd.isna(wide["linked.rest"].tolist()[2])
     context = services.project_context_service.qc_row_context(snapshot, "S01_anat")
     keys = [record.key for record in context.records + context.linked_records]
     assert len(keys) == len(set(keys))
+    assert {entry.easyqcid for entry in context.linked_records} == {"S01_rest01"}
 
 
 def test_projection_updates_from_original_rating_and_rules_can_be_removed(tmp_path):
@@ -136,8 +153,8 @@ def test_projection_updates_from_original_rating_and_rules_can_be_removed(tmp_pa
     workflow.set_score("1", "Poor")
     workflow.save()
     after = _frame(context.snapshot().table_view_service)
-    assert "S01_rest01: Poor" in after.loc[0, "linked.rest"]
-    assert after.loc[1, "linked.anat"] == "S01_anat: Fair"
+    assert after.loc[0, "linked.rest"] == "Poor"
+    assert after.loc[1, "linked.anat"] == "Fair"
     assert "linked.anat" not in config.subjects()
     config.save_result_associations([], notify=False)
     config.delete_subject_columns(("subses",), notify=False)
@@ -208,3 +225,252 @@ def test_direct_command_rejects_stale_project_and_module_filter(tmp_path):
     with pytest.raises(ProjectContextError):
         svc.launch_row_command(snapshot, "S01_rest02", "RestQC")
     assert not executor.commands
+
+
+def test_new_format_rule_joins_by_two_columns_and_shows_the_one_source(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    subjects = config.subjects()
+    subjects["session"] = [1, "1", 2]
+    config.replace_subjects(subjects, notify=False)
+    rule = {
+        "rule_id": "anat_to_rest", "name": "Anat", "trim": True, "ignore_case": True,
+        "keys": [["subses", "subses"], ["session", "session"]],
+        "fields": [["RestQC.rater1.score1", "anat_score"], ["easyqcid", "anat_id"]],
+        "source_filter": _rule()["target_filter"], "target_filter": _rule()["source_filter"],
+    }
+    config.save_result_associations([rule], notify=False)
+    saved = services.project_service.settings["result_associations"]
+    assert saved[0]["keys"] == [["subses", "subses"], ["session", "session"]]
+    wide = _frame(services.project_context_service.snapshot().table_view_service)
+    assert [None if pd.isna(v) else v for v in wide["anat_score"]] == [None, "Fair", None]
+    assert [None if pd.isna(v) else v for v in wide["anat_id"]] == [None, "S01_anat", None]
+    # A list column the rule reads cannot be deleted while the rule exists.
+    with pytest.raises(Exception, match="session"):
+        config.delete_subject_columns(("session",), notify=False)
+
+
+
+def test_association_output_named_like_a_constant_is_refused_before_saving(tmp_path):
+    """模块代码把关联列和常量当成同一组名字读；两边重名时，保存关联规则就要拦住，
+    项目文件不变。"""
+    from core.configuration_service import ConfigurationError
+
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.add_constant("linked_rest", "x")
+    before = config.current_project.settings_path.read_bytes()
+    rule = {**_rule(), "fields": [["score1", "linked_rest"]]}
+    with pytest.raises(ConfigurationError, match="关联列与常量重名"):
+        config.save_result_associations([rule], notify=False)
+    assert config.current_project.settings_path.read_bytes() == before
+
+
+# ---- many-to-one with a discriminator column --------------------------------
+
+
+def _runs_rule(**changes):
+    """Both functional runs as sources of the anatomical row, told apart by ``run``."""
+
+    return dict(
+        rule_id="rest_runs", name="Rest runs", keys=[["subses", "subses"]],
+        fields=[["RestQC.rater1.score1", "rest"]], discriminator="run", output_suffix="_{值}",
+        source_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "func")),
+        target_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "anat")),
+        **changes,
+    )
+
+
+def _with_run_column(config, runs):
+    subjects = config.subjects()
+    subjects["run"] = runs
+    config.replace_subjects(subjects, notify=False)
+
+
+def test_many_to_one_needs_one_rule_when_run_tells_the_sources_apart(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, 2])
+    config.save_result_associations([_runs_rule()], notify=False)
+    snapshot = services.project_context_service.snapshot()
+    wide = _frame(snapshot.table_view_service)
+    row = wide.loc[wide.easyqcid.eq("S01_anat")]
+    assert row["rest_1"].tolist() == ["Good"] and row["rest_2"].tolist() == ["Poor"]
+    # Like any association column, the new ones are part of what modules may
+    # use, and the row menu offers every source row matched.
+    assert snapshot.association_columns == ("rest_1", "rest_2")
+    context = services.project_context_service.qc_row_context(snapshot, "S01_anat")
+    assert {record.easyqcid for record in context.linked_records} == {"S01_rest01", "S01_rest02"}
+    assert {entry.easyqcid for entry in context.linked_modules} == {"S01_rest01", "S01_rest02"}
+    saved = services.project_service.settings["result_associations"][0]
+    assert (saved["discriminator"], saved["output_suffix"]) == (["run"], "_{值}")
+    reloaded = build_app_services(tmp_path / "projects.json").project_context_service.open_initial()
+    assert _frame(reloaded.table_view_service).equals(wide)
+
+
+def test_a_repeated_discriminator_value_is_refused_and_leaves_settings_untouched(tmp_path):
+    from core.configuration_service import ConfigurationError
+
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, "1"])          # both runs numbered 1
+    before = config.current_project.settings_path.read_bytes()
+    # The message names the target row, the repeated value and the source rows.
+    with pytest.raises(ConfigurationError, match="Rest runs.*S01_anat ← 1: S01_rest01, S01_rest02"):
+        config.save_result_associations([_runs_rule()], notify=False)
+    assert config.current_project.settings_path.read_bytes() == before
+    assert services.project_service.settings.get("result_associations", []) == []
+
+
+@pytest.mark.parametrize("clash, expected", [
+    ("column", "关联列与现有结果列重名.*rest_1"), ("constant", "关联列与常量重名.*rest_1"),
+    ("other_rule", "Rest runs.*新列名重复.*rest_1"),
+])
+def test_a_generated_name_clashing_with_a_column_constant_or_other_rule_is_refused(
+    tmp_path, clash, expected,
+):
+    from core.configuration_service import ConfigurationError
+
+    services = _project(tmp_path)
+    config = services.configuration_service
+    if clash == "constant":
+        config.add_constant("rest_1", "x")
+    _with_run_column(config, [None, 1, 2])
+    if clash == "column":
+        subjects = config.subjects()
+        subjects["rest_1"] = "ordinary metadata"
+        config.replace_subjects(subjects, notify=False)
+    rules = [_runs_rule()]
+    if clash == "other_rule":
+        rules.append({**_rule(), "fields": [["score1", "rest_1"]]})
+    before = config.current_project.settings_path.read_bytes()
+    with pytest.raises(ConfigurationError, match=expected):
+        config.save_result_associations(rules, notify=False)
+    assert config.current_project.settings_path.read_bytes() == before
+
+
+def test_source_rows_with_a_blank_discriminator_are_left_out(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, None])
+    config.save_result_associations([_runs_rule()], notify=False)
+    snapshot = services.project_context_service.snapshot()
+    assert snapshot.association_columns == ("rest_1",)
+    wide = _frame(snapshot.table_view_service)
+    assert wide.loc[wide.easyqcid.eq("S01_anat"), "rest_1"].tolist() == ["Good"]
+
+
+def test_loading_hides_a_generated_name_that_clashes_with_a_column(tmp_path):
+    """名单里后来多了一列，恰好和生成的列名同名：项目照常打开，名单的列照常显示，
+    这一个关联列不显示，并在提示里说明。以前项目会打不开，而改关联要先打开项目。"""
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, 2])
+    config.save_result_associations([_runs_rule()], notify=False)
+    assert services.project_context_service.snapshot().association_columns == ("rest_1", "rest_2")
+    # A list column with a generated name appears afterwards, e.g. from an import.
+    subjects = config.subjects()
+    subjects["rest_1"] = "ordinary metadata"
+    config.replace_subjects(subjects, notify=False)
+
+    snapshot = services.project_context_service.snapshot()
+
+    assert snapshot.has_project
+    assert any(
+        "Rest runs" in notice and "这次没有生成新列" in notice and "rest_1" in notice
+        for notice in snapshot.load_warnings
+    )
+    wide = _frame(snapshot.table_view_service)
+    assert wide.loc[wide.easyqcid.eq("S01_anat"), "rest_1"].tolist() == ["ordinary metadata"]
+
+
+def test_loading_hides_a_generated_name_that_clashes_with_a_constant(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, 2])
+    config.save_result_associations([_runs_rule()], notify=False)
+    # A constant with a generated name is saved afterwards, as an edit outside
+    # EasyQC would do.
+    expected = config.capture_settings_state()
+    candidate = deepcopy(expected.settings)
+    candidate["constants"] = {**(candidate.get("constants") or {}), "rest_1": "x"}
+    services.project_service.commit_settings(
+        candidate, expected_state=expected, change_event="settings_saved", notify=False,
+    )
+
+    snapshot = services.project_context_service.snapshot()
+
+    # The constant wins; module code would otherwise see two values for one name.
+    assert snapshot.association_columns == ("rest_2",)
+    assert any("rest_1" in notice and "重名" in notice for notice in snapshot.load_warnings)
+
+
+def test_loading_reports_a_target_that_now_matches_repeated_values(tmp_path):
+    """保存后数据变了（两个来源的 run 都成了 1）：项目照常打开，这些目标行留空，并提示。"""
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, 2])
+    config.save_result_associations([_runs_rule()], notify=False)
+    _with_run_column(config, [None, 1, 1])
+
+    snapshot = services.project_context_service.snapshot()
+
+    assert any(
+        "S01_anat ← 1: S01_rest01, S01_rest02" in notice and "暂时留空" in notice
+        for notice in snapshot.load_warnings
+    )
+
+
+def test_a_list_column_may_share_a_discriminated_rules_bare_output_name(tmp_path):
+    """带区分列的规则生成的是“新列名 + 后缀”，裸名不会出现在总表里。往名单里加一列
+    恰好和裸名同名，不应被拦；规则真正依赖的列（对接列、来源列、区分列）被删仍要拦。"""
+    services = _project(tmp_path)
+    config = services.configuration_service
+    _with_run_column(config, [None, 1, 2])
+    config.save_result_associations([_runs_rule()], notify=False)      # makes rest_1, rest_2
+    bare = _runs_rule()["fields"][0][1]
+
+    with_name = config.subjects()
+    with_name[bare] = "added by hand"
+    config.replace_subjects(with_name)                                  # not refused
+    assert bare in config.subjects().columns
+
+    with pytest.raises(ValueError, match="请先修改结果关联"):
+        config.replace_subjects(with_name.drop(columns=["run"]))
+
+
+def test_two_discriminator_columns_save_as_a_list_and_reload(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    subjects = config.subjects()
+    subjects["session"] = [None, "02", "02"]
+    subjects["run"] = [None, 1, 2]
+    config.replace_subjects(subjects, notify=False)
+    config.save_result_associations([{**_runs_rule(), "discriminator": ["session", "run"]}], notify=False)
+    snapshot = services.project_context_service.snapshot()
+    assert snapshot.association_columns == ("rest_02_1", "rest_02_2")
+    saved = services.project_service.settings["result_associations"][0]
+    assert saved["discriminator"] == ["session", "run"]
+    reloaded = build_app_services(tmp_path / "projects.json").project_context_service.open_initial()
+    assert _frame(reloaded.table_view_service).equals(_frame(snapshot.table_view_service))
+    # A rule reads every discriminator column: deleting either from the list is refused.
+    for column in ("session", "run"):
+        with pytest.raises(ValueError, match="请先修改结果关联"):
+            config.replace_subjects(config.subjects().drop(columns=[column]))
+
+
+def test_a_repeated_combination_of_discriminator_values_is_refused(tmp_path):
+    from core.configuration_service import ConfigurationError
+
+    services = _project(tmp_path)
+    config = services.configuration_service
+    subjects = config.subjects()
+    subjects["session"] = [None, "02", "02"]
+    subjects["run"] = [None, 1, 1]            # both runs numbered 1 in session 02
+    config.replace_subjects(subjects, notify=False)
+    before = config.current_project.settings_path.read_bytes()
+    # The message names the target row, the repeated values and the source rows.
+    with pytest.raises(ConfigurationError, match="Rest runs.*S01_anat ← 02_1: S01_rest01, S01_rest02"):
+        config.save_result_associations([{**_runs_rule(), "discriminator": ["session", "run"]}], notify=False)
+    assert config.current_project.settings_path.read_bytes() == before
+    assert services.project_service.settings.get("result_associations", []) == []

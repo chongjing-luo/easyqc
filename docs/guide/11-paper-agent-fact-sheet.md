@@ -230,10 +230,11 @@ Validated rating snapshots → rebuildable results/export
 | Formula | `core/formula_parser.py`, `core/formula_engine.py`, `core/table_transform.py` | `tests/test_core/test_formula_parser.py`, `tests/test_core/test_formula_engine.py`, `tests/test_core/test_formula_functions.py`, `tests/test_gui_qt/test_formula_editor.py` |
 | 模块/模板 | `core/module_repository.py`, `core/template_service.py`, `core/project_template_service.py` | `tests/test_core/test_module_identity_lifecycle.py`, `tests/test_gui_qt/test_cross_project_settings_page.py` |
 | 查看器 | `core/code_executor.py` | `tests/test_core/test_code_executor.py` |
+| 命令调试窗口（模块页、质控窗口、名单右键共用；保存到模块） | `gui_qt/command_debug_dialog.py`, `gui_qt/module_command_editor.py`, `gui_qt/qc_workspace.py`（状态行、`open_command_debug`）, `gui_qt/main_window.py`（`_open_shared_command_debug`, `_save_module_commands_from_debug`）, `core/qc_workflow_service.py`（`render_viewer_commands`, `debug_launch`, `replace_viewer_commands`）, `core/code_executor.py`（`preview_command`） | `tests/test_core/test_render_viewer_commands.py`, `tests/test_gui_qt/test_command_debug_dialog.py`, `tests/test_gui_qt/test_command_editor_polish.py`, `tests/test_gui_qt/test_qt_qc_workspace.py`, `tests/test_gui_qt/test_qt_product_shell.py` |
 | QC 会话 | `core/qc_workflow_service.py`, `gui_qt/qc_workspace.py` | `tests/test_core/test_qc_workflow_service.py`, `tests/test_gui_qt/test_qt_qc_workspace.py` |
 | 评分身份/聚合 | `core/rating_identity.py`, `core/rating_service.py` | `tests/test_core/test_rating_identity.py`, `tests/test_core/test_rating_service_v3_safety.py` |
 | 结果/导出 | `gui_qt/qc_results_page.py`, `core/table_export_service.py` | `tests/test_gui_qt/test_qt_qc_results_page.py`, `tests/test_core/test_table_export_service.py` |
-| 平台/i18n | `.github/workflows/qt-platform.yml`, `gui_qt/i18n.py` | `tests/test_scripts/test_ci_platform_workflow.py`, `tests/test_gui_qt/test_i18n.py` |
+| 平台/i18n | `.github/workflows/qt-platform.yml`, `gui_qt/i18n.py`, `gui_qt/i18n_sources.py`, `utils/ui_language.py` | `tests/test_scripts/test_ci_platform_workflow.py`, `tests/test_gui_qt/test_i18n.py`, `tests/test_gui_qt/test_english_text_coverage.py`, `tests/test_gui_qt/test_ui_language.py` |
 
 ## 14. 写作 Agent 的最终检查
 

@@ -2,6 +2,8 @@
 
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import codecs
 import json
 import threading
 from fractions import Fraction
@@ -14,6 +16,10 @@ from core.formula_engine import FormulaEngine
 from core.project_service import ProjectService
 from core.table_service import (
     TABLE_ALL, TableService, TableServiceError, TableStateConflictError,
+)
+from core.table_type_metadata import (
+    decode_table_text, leading_zero_text_columns, read_typed_csv,
+    table_text_encoding,
 )
 from core.table_transform import TableTransformEngine
 from models.derived_formula import DerivedColumnFormula
@@ -28,7 +34,10 @@ def _configuration(tmp_path):
 
 
 def _project(tmp_path):
-    return Project("TEXT", tmp_path / "easyqc_TEXT")
+    # The folder exists for every loaded project; save_table refuses a missing one.
+    project = Project("TEXT", tmp_path / "easyqc_TEXT")
+    project.path.mkdir(parents=True)
+    return project
 
 
 def _types_path(service, project):
@@ -142,6 +151,106 @@ def test_csv_import_uses_matching_type_sidecar(tmp_path):
     assert config.subjects()["score"].tolist() == [2, 1]
 
 
+@pytest.mark.parametrize("values, kept", [
+    (["0055"], True),
+    (["0055", "0066", "3"], True),  # one such cell is enough
+    (["12", "007", "30"], True),
+    (["00", "0", "7"], True),  # "00" has a redundant zero, "0" does not
+    (["-007", "12"], True),  # signed zero-padded integers count
+    (["+007", "12"], True),
+    ([" 0055", "0066 ", "\t0055"], True),  # pandas reads these as numbers too
+    (["0055", None, "007"], True),  # missing cells do not count either way
+    (["0055", float("nan")], True),
+    (["0055", pd.NA], True),
+    (["0", "7", "10"], False),
+    (["0.55", "00.5", "0"], False),
+    (["-0.5", "-1.5", "0"], False),
+    (["0e5", "0E5", "0.5e1"], False),
+    (["1", "7", "x"], False),
+    ([None, float("nan"), pd.NA], False),
+    ([55, 7, 3], False),  # number cells are not text
+])
+def test_leading_zero_text_columns_reports_each_column_with_one_such_cell(values, kept):
+    frame = pd.DataFrame({
+        "easyqcid": ["a"] * len(values), "code": pd.Series(values, dtype=object),
+    })
+
+    assert leading_zero_text_columns(frame) == (("code",) if kept else ())
+
+
+def test_leading_zero_text_columns_lists_names_in_order_and_leaves_the_frame_alone():
+    frame = pd.DataFrame({"a": ["0055"], "b": ["x"], "c": ["007"], "d": [7], "e": [None]})
+    before = frame.copy(deep=True)
+
+    assert leading_zero_text_columns(frame) == ("a", "c")
+    pd.testing.assert_frame_equal(frame, before)
+
+
+def _untyped_read(cells):
+    """``code`` of a CSV without a type record, read by ``read_typed_csv``."""
+
+    payload = pd.DataFrame({"easyqcid": [f"R{n}" for n in range(len(cells))], "code": cells})
+    payload = payload.to_csv(index=False).encode("utf-8")
+    return read_typed_csv(payload, None), payload
+
+
+# ``leading_zero_text_columns`` decides for an imported draft; a list without a
+# type record must decide the same for its written cells.
+@pytest.mark.parametrize("cells, kept", [
+    (["0055", "0066", "3"], True),  # one such cell is enough
+    (["12", "007", "30"], True),
+    (["00", "0", "7"], True),  # "00" has a redundant zero, "0" does not
+    (["-007", "12"], True),  # signed zero-padded integers count
+    (["+007", "12"], True),
+    ([" 0055", "0066 ", "\t0055"], True),  # pandas reads these as numbers too
+    (["0055", "", "007"], True),  # missing cells do not count either way
+    (["0", "7", "10"], False),
+    (["0.55", "00.5", "0"], False),
+    (["-0.5", "-1.5", "0"], False),
+    (["0e5", "0E5", "0.5e1"], False),
+    (["1", "7", "x"], False),
+    (["", "", ""], False),
+])
+def test_csv_without_type_record_keeps_leading_zero_columns_as_the_import_does(cells, kept):
+    result, payload = _untyped_read(cells)
+
+    if kept:
+        written = pd.read_csv(BytesIO(payload), dtype=str)["code"]
+        pd.testing.assert_series_equal(result["code"], written)
+    else:
+        expected = pd.read_csv(BytesIO(payload), converters={"easyqcid": lambda value: value})
+        pd.testing.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("cells, expected", [
+    # More digits than a float keeps: a blank cell makes pandas read floats.
+    (["9007199254740993", "5", ""], ["9007199254740993", "5", "nan"]),
+    (["-9007199254740993", "", ""], ["-9007199254740993", "nan", "nan"]),
+    # A plus sign is part of the written text.
+    (["+8613800138000", "+8613800138001", ""], ["+8613800138000", "+8613800138001", "nan"]),
+])
+def test_csv_without_type_record_keeps_digits_a_number_cannot_give_back(cells, expected):
+    result, _payload = _untyped_read(cells)
+
+    assert [str(value) for value in result["code"].tolist()] == expected
+
+
+@pytest.mark.parametrize("cells", [
+    ["5", "", "7"],  # blanks: floats, as pandas reads them
+    ["0", "7", "10"],
+    ["100", "-5", "15"],
+    ["9007199254740992", "5", ""],  # large, but exact as pandas reads it
+    ["12345678901234567890", "12345678901234567891", "5"],  # beyond int64, exact
+    ["1e5", "2E3", ""],
+    ["1.50", "2.5", "3"],  # decimals are pandas' business, not digits
+])
+def test_csv_without_type_record_reads_numbers_that_come_back_as_pandas_does(cells):
+    result, payload = _untyped_read(cells)
+
+    expected = pd.read_csv(BytesIO(payload), converters={"easyqcid": lambda value: value})
+    pd.testing.assert_frame_equal(result, expected)
+
+
 @pytest.mark.parametrize("failure_target", ["csv", "types"])
 def test_failed_commit_keeps_old_values_and_types(tmp_path, monkeypatch, failure_target):
     service, project = TableService(), _project(tmp_path)
@@ -190,16 +299,91 @@ def test_identical_csv_bytes_type_change_has_a_new_revision(tmp_path):
         service.save_table(project, TABLE_ALL, frame, expected_revision=before.revision)
 
 
-def test_existing_mismatched_or_corrupt_types_fail_loudly(tmp_path):
+def test_corrupt_types_fail_loudly(tmp_path):
+    service, project = TableService(), _project(tmp_path)
+    service.save_table(project, TABLE_ALL, pd.DataFrame({"easyqcid": ["A"], "code": ["02"]}))
+    _types_path(service, project).write_text("not json", encoding="utf-8")
+    with pytest.raises(TableServiceError, match="类型|type"):
+        service.load_table(project, TABLE_ALL)
+
+
+def test_cell_edited_outside_keeps_the_recorded_column_types(tmp_path):
+    """R-1: a changed cell is not a changed table; the recorded types still apply."""
     service, project = TableService(), _project(tmp_path)
     service.save_table(project, TABLE_ALL, pd.DataFrame({"easyqcid": ["A"], "code": ["02"]}))
     csv_path = service.table_path(project, TABLE_ALL)
     csv_path.write_text("easyqcid,code\nA,03\n", encoding="utf-8")
 
-    with pytest.raises(TableServiceError, match="类型|type"):
+    result = service.load_table(project, TABLE_ALL)
+
+    assert result["code"].tolist() == ["03"]
+
+
+def test_cell_edited_outside_keeps_the_cells_of_a_mixed_column_as_written(tmp_path):
+    """The file cannot say which numeric-looking cells were text: the written ones stay."""
+    service, project = TableService(), _project(tmp_path)
+    service.save_table(project, TABLE_ALL, pd.DataFrame({
+        "easyqcid": ["A", "B", "C", "D", "E"], "mixed": ["02", 2, True, "", 2.5],
+    }))
+    service.table_path(project, TABLE_ALL).write_text(
+        "easyqcid,mixed\nA,02\nB,3\nC,True\nD,\nE,x\n", encoding="utf-8",
+    )
+
+    result = service.load_table(project, TABLE_ALL)
+
+    cells = result["mixed"].tolist()
+    assert cells[:3] == ["02", 3, True]
+    assert (type(cells[0]), type(cells[1]), type(cells[2])) == (str, int, bool)
+    assert pd.isna(cells[3]) and cells[4] == "x"
+    changed = result.assign(more=range(5))
+    service.save_table(project, TABLE_ALL, changed)
+    pd.testing.assert_frame_equal(TableService().load_table(project, TABLE_ALL), changed)
+
+
+@pytest.mark.parametrize("damage", ["not_object", "format", "three_versions", "not_schema"])
+def test_corrupt_type_catalog_is_still_rejected(tmp_path, damage):
+    """R-1 changes what an edited CSV does, not what a damaged record does."""
+    service, project = TableService(), _project(tmp_path)
+    service.save_table(project, TABLE_ALL, pd.DataFrame({"easyqcid": ["A"], "code": ["02"]}))
+    path = _types_path(service, project)
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    if damage == "not_object":
+        catalog = [1, 2, 3]
+    elif damage == "format":
+        catalog["format"] = "something-else"
+    elif damage == "three_versions":
+        # Two saves leave at most two versions; a third cannot be told apart either.
+        catalog["versions"].update({character * 64: None for character in "01"})
+        assert len(catalog["versions"]) == 3
+    else:
+        catalog["versions"] = {digest: "not a schema" for digest in catalog["versions"]}
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    with pytest.raises(TableServiceError, match="类型"):
         service.load_table(project, TABLE_ALL)
-    _types_path(service, project).write_text("not json", encoding="utf-8")
-    with pytest.raises(TableServiceError, match="类型|type"):
+
+
+def test_edited_list_in_another_encoding_is_named_like_any_undecodable_table(tmp_path):
+    """Excel on a Chinese system saves a plain CSV as GBK: say how to fix it, not a codec detail."""
+    service, project = TableService(), _project(tmp_path)
+    service.save_table(project, TABLE_ALL, pd.DataFrame({
+        "easyqcid": ["S1"], "姓名": ["张三"], "code": ["02"],
+    }))
+    service.table_path(project, TABLE_ALL).write_bytes("easyqcid,姓名,code\nS1,李四,03\n".encode("gbk"))
+
+    with pytest.raises(TableServiceError, match="文件不是 UTF-8 编码.*另存为 CSV UTF-8"):
+        service.load_table(project, TABLE_ALL)
+
+
+def test_edited_csv_with_a_corrupt_matching_type_record_fails_loudly(tmp_path):
+    service, project = TableService(), _project(tmp_path)
+    service.save_table(project, TABLE_ALL, pd.DataFrame({"easyqcid": ["A"], "code": ["02"]}))
+    path = _types_path(service, project)
+    catalog = json.loads(path.read_text(encoding="utf-8"))
+    schema = next(iter(catalog["versions"].values()))
+    schema["preserved"]["code"]["kind"] = "unknown"
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    service.table_path(project, TABLE_ALL).write_text("easyqcid,code\nB,03\n", encoding="utf-8")
+    with pytest.raises(TableServiceError, match="类型"):
         service.load_table(project, TABLE_ALL)
 
 
@@ -333,11 +517,11 @@ def test_reader_holds_lock_until_csv_and_types_are_both_read(tmp_path, monkeypat
     local = threading.local()
     read_types = TableService._read_types
 
-    def paused_read_types(cls, path, digest):
+    def paused_read_types(cls, path, digest, payload):
         if getattr(local, "reader", False):
             reader_waiting.set()
             assert release_reader.wait(5), "test reader was not released"
-        return read_types(path, digest)
+        return read_types(path, digest, payload)
 
     def read():
         local.reader = True
@@ -387,3 +571,68 @@ def test_unsupported_mixed_number_fails_before_publishing(tmp_path):
         service.save_table(project, TABLE_ALL, incoming)
     assert (path.read_bytes(), types_path.read_bytes()) == before
     pd.testing.assert_frame_equal(service.load_table(project, TABLE_ALL), old)
+
+
+# M-27: (mark, encoding named by it) for each byte order mark an import file may carry.
+_MARKED_ENCODINGS = {
+    "utf-8": (codecs.BOM_UTF8, "utf-8-sig"),
+    "utf-16-le": (codecs.BOM_UTF16_LE, "utf-16"),
+    "utf-16-be": (codecs.BOM_UTF16_BE, "utf-16"),
+    "utf-32-le": (codecs.BOM_UTF32_LE, "utf-32"),
+    "utf-32-be": (codecs.BOM_UTF32_BE, "utf-32"),
+}
+
+
+@pytest.mark.parametrize("marked", sorted(_MARKED_ENCODINGS))
+def test_table_text_encoding_is_named_by_the_byte_order_mark_alone(marked):
+    mark, encoding = _MARKED_ENCODINGS[marked]
+    payload = mark + "姓名".encode(marked)
+
+    # The UTF-32 LE mark starts with the UTF-16 LE mark: four bytes decide.
+    assert table_text_encoding(payload[:4]) == encoding
+    assert decode_table_text(payload) == (encoding, "姓名")
+
+
+def test_table_text_encoding_is_utf8_without_a_byte_order_mark():
+    for payload in (b"", b"easyqcid,name\n", "姓名\n".encode("utf-8"), codecs.BOM_UTF8[:2]):
+        assert table_text_encoding(payload) == "utf-8"
+    assert decode_table_text("姓名\n".encode("utf-8")) == ("utf-8", "姓名\n")
+
+
+@pytest.mark.parametrize("source_encoding, text", [
+    ("gbk", "easyqcid,姓名\nS1,李四\n"), ("latin-1", "easyqcid,name\nS1,Zoé\n"),
+])
+def test_decode_table_text_fails_loudly_for_bytes_in_another_encoding(source_encoding, text):
+    """D16-A: nothing else is tried; the message names the first byte and the way out."""
+    payload = text.encode(source_encoding)
+    with pytest.raises(UnicodeDecodeError) as undecodable:
+        payload.decode("utf-8")
+
+    with pytest.raises(ValueError) as raised:
+        decode_table_text(payload)
+
+    message = str(raised.value)
+    assert "文件不是 UTF-8 编码" in message
+    assert f"第 {undecodable.value.start + 1} 字节起无法解码" in message
+    assert "另存为 CSV UTF-8" in message
+    assert "codec" not in message
+
+
+def test_decode_table_text_names_the_marked_encoding_when_marked_bytes_do_not_decode():
+    # UTF-16 units are two bytes: a file cut off inside one does not decode.
+    payload = codecs.BOM_UTF16_LE + "S1".encode("utf-16-le") + b"\x00"
+
+    with pytest.raises(ValueError, match="文件不是 UTF-16 编码"):
+        decode_table_text(payload)
+
+
+def test_decode_table_text_calls_a_marked_utf8_file_utf8_when_it_does_not_decode():
+    # A mark in front of GBK bytes: the user is told UTF-8, not the name of
+    # the codec that consumes the mark.
+    payload = codecs.BOM_UTF8 + "easyqcid,name\nS1,李四\n".encode("gbk")
+
+    with pytest.raises(ValueError) as raised:
+        decode_table_text(payload)
+
+    assert "文件不是 UTF-8 编码" in str(raised.value)
+    assert "SIG" not in str(raised.value)

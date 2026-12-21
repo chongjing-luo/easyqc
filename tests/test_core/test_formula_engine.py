@@ -8,7 +8,7 @@ import pytest
 
 import core.formula_engine as formula_engine_module
 from core.formula_engine import FormulaEngine
-from core.formula_parser import FormulaValidationError
+from core.formula_parser import FormulaSyntaxError, FormulaValidationError
 
 
 def _frame() -> pd.DataFrame:
@@ -99,6 +99,28 @@ def test_division_by_zero_is_a_row_error_not_a_python_exception() -> None:
     assert "除数不能为零" in result.errors.iloc[1]
     assert pd.isna(result.errors.iloc[2])
     assert pd.isna(result.errors.iloc[3])
+
+
+def test_number_literal_that_overflows_is_a_syntax_error_not_a_blank() -> None:
+    with pytest.raises(FormulaSyntaxError) as raised:
+        FormulaEngine().evaluate(_frame(), "MOD(1e999, 2)")
+
+    assert str(raised.value) == "数字太大：1e999"
+    assert FormulaEngine().evaluate(_frame(), "1E308 + 0").values.iloc[0] == 1e308
+
+
+def test_infinity_coming_from_column_values_keeps_its_row_rules() -> None:
+    frame = pd.DataFrame({"x": [float("inf"), 1e308, 4.0], "b": [1.0, 10.0, 0.0]})
+
+    added = FormulaEngine().evaluate(frame, "[x] + 1")
+    divided = FormulaEngine().evaluate(frame, "[x] / [b]")
+
+    assert added.values.tolist()[:2] == [float("inf"), 1e308]
+    assert not added.has_errors
+    assert divided.values.tolist()[:2] == [float("inf"), 1e307]
+    assert pd.isna(divided.values.iloc[2])
+    assert divided.errors.notna().tolist() == [False, False, True]
+    assert divided.errors.iloc[2] == "除数不能为零"
 
 
 def test_arithmetic_does_not_silently_coerce_text_values() -> None:

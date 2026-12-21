@@ -45,6 +45,7 @@ from gui_qt.i18n import (
 )
 from gui_qt.icons import glyph_icon
 from gui_qt.theme import PALETTE, set_label_tone
+from utils.logger import log_error
 
 
 _KIND_PREFIXES = {
@@ -76,6 +77,10 @@ _DOT_COLORS = {
     "failed": PALETTE["danger"],
     "attention": PALETTE["warning"],
 }
+# Polling failures of the failure watcher that come one after another are
+# logged at the first one and then at every multiple of this many: a
+# provider that is down must be heard of without flooding the log.
+_WATCHER_LOG_EVERY_FAILURES = 50
 
 
 def command_display_name(command: str) -> str:
@@ -119,6 +124,36 @@ def status_dot_pixmap(color: str, size: int, dpr: float) -> QPixmap:
     return pixmap
 
 
+class _ClickableCount(QLabel):
+    """Pill label that reacts to a click or Enter/Space without toggling.
+
+    Accepting the press keeps the header strip underneath from treating it
+    as an expand/collapse click.
+    """
+
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self.clicked.emit()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            event.accept()
+            self.clicked.emit()
+            return
+        super().keyPressEvent(event)
+
+
 class _HeaderClickFilter(QObject):
     """Toggle the panel when the status strip itself is clicked."""
 
@@ -131,7 +166,10 @@ class _HeaderClickFilter(QObject):
             event.type() == QEvent.Type.MouseButtonRelease
             and event.button() == Qt.MouseButton.LeftButton
         ):
-            self._panel.set_expanded(not self._panel.expanded)
+            if self._panel.status_only:
+                self._panel.statusActivated.emit()
+            else:
+                self._panel.set_expanded(not self._panel.expanded)
             return True
         return False
 
@@ -147,6 +185,15 @@ class QtCommandOutputPanel(QWidget):
     """
 
     expandedChanged = Signal(bool)
+    # A command exited with an error that EasyQC did not request; owners use
+    # it to reveal the output instead of leaving it in a collapsed strip.
+    commandFailed = Signal()
+    # The "Running N" count was clicked: the owner lists the running
+    # commands so stray ones can be stopped by hand.
+    runningCommandsRequested = Signal()
+    # Status-only mode: the strip was clicked (the QC window opens the
+    # command debugger, which shows the full output).
+    statusActivated = Signal()
 
     def __init__(
         self,
@@ -178,6 +225,7 @@ class QtCommandOutputPanel(QWidget):
 
         self._query_provider = query_provider
         self.language = language or get_or_create_language_controller()
+        self._status_only = False
         self._last_sequence = 0
         self._clear_baseline = 0
         self._expanded = True
@@ -190,6 +238,11 @@ class QtCommandOutputPanel(QWidget):
         self._status_detail = ""
         self._status_log_available = False
         self._status_truncated = False
+        # A failed "Open log" leaves a note that the polls do not wipe: it
+        # stays until the next try or a clear. ``_health`` is the log's state
+        # as of the last poll, shown again once the note goes.
+        self._log_open_failed = False
+        self._health: tuple[str, bool, bool] = ("", False, False)
 
         self.setObjectName("commandOutputPanel")
         self._build_ui(maximum_blocks)
@@ -225,11 +278,14 @@ class QtCommandOutputPanel(QWidget):
         self.title_label.setObjectName("commandOutputTitle")
         self.title_label.setProperty("role", "sectionTitle")
 
-        self.running_label = QLabel("运行中 0", self.header_widget)
+        self.running_label = _ClickableCount("运行中 0", self.header_widget)
         self.running_label.setObjectName("commandOutputRunningCount")
         self.running_label.setProperty("role", "pill")
         self.running_label.setProperty("tone", "accent")
         self.running_label.setVisible(False)
+        self.running_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.running_label.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.running_label.clicked.connect(self.runningCommandsRequested)
 
         self.summary_label = QLabel("", self.header_widget)
         self.summary_label.setObjectName("commandOutputSummary")
@@ -338,6 +394,30 @@ class QtCommandOutputPanel(QWidget):
     def expanded(self) -> bool:
         return self._expanded
 
+    @property
+    def status_only(self) -> bool:
+        return self._status_only
+
+    def set_status_only(self, enabled: bool) -> None:
+        """Show only the status strip; clicking it emits ``statusActivated``.
+
+        The QC window uses this: the full output lives in the command
+        debugger, so the strip never expands.
+        """
+
+        self._status_only = bool(enabled)
+        if self._status_only:
+            self.set_expanded(False)
+        self.toggle_button.setVisible(not self._status_only)
+        self._render_summary()
+
+    def add_header_widget(self, widget: QWidget) -> None:
+        """Append one control (such as a Debug button) to the status strip."""
+
+        widget.setParent(self.header_widget)
+        widget.setCursor(Qt.CursorShape.ArrowCursor)
+        self.header_widget.layout().addWidget(widget)
+
     def minimumSizeHint(self):  # noqa: N802
         hint = super().minimumSizeHint()
         if hasattr(self, "header_widget"):
@@ -346,7 +426,7 @@ class QtCommandOutputPanel(QWidget):
 
     @Slot(bool)
     def set_expanded(self, expanded: bool) -> None:
-        normalized = bool(expanded)
+        normalized = bool(expanded) and not self._status_only
         changed = normalized != self._expanded
         self._expanded = normalized
         if self.toggle_button.isChecked() != normalized:
@@ -411,6 +491,7 @@ class QtCommandOutputPanel(QWidget):
         was_at_bottom = scrollbar.value() >= scrollbar.maximum()
         previous_position = scrollbar.value()
         rendered_events = []
+        failed = False
         for event in events:
             if not isinstance(event, CommandOutputEvent):
                 raise TypeError("command output events must be CommandOutputEvent")
@@ -432,13 +513,17 @@ class QtCommandOutputPanel(QWidget):
                     event.timestamp,
                     self._command_names.get(event.execution_id, ""),
                 )
+                if self._last_exit[0] != 0 and not self._last_exit[1]:
+                    failed = True
 
         self._insert_formatted_lines(rendered_events)
-        if was_at_bottom:
+        if was_at_bottom or failed:
             scrollbar.setValue(scrollbar.maximum())
         else:
             scrollbar.setValue(min(previous_position, scrollbar.maximum()))
         self._render_running_count()
+        if failed:
+            self.commandFailed.emit()
 
     def _insert_formatted_lines(
         self,
@@ -471,13 +556,17 @@ class QtCommandOutputPanel(QWidget):
         finally:
             cursor.endEditBlock()
 
-    @staticmethod
-    def _format_event(event: CommandOutputEvent) -> str:
+    def _format_event(self, event: CommandOutputEvent) -> str:
         timestamp = event.timestamp.strftime("%H:%M:%S.%f")[:-3]
         prefix = _KIND_PREFIXES.get(event.kind, event.kind.upper())
+        text = event.text
+        if event.kind == "warning":
+            # EasyQC's own notes (not program output) follow the interface
+            # language; the log file keeps the text as recorded.
+            text = self.language.translate_source(text)
         return (
             f"[{timestamp}] [{event.execution_id}] "
-            f"{prefix:<5} {event.text}"
+            f"{prefix:<5} {text}"
         )
 
     def _apply_status(self, batch: CommandOutputBatch) -> None:
@@ -489,6 +578,13 @@ class QtCommandOutputPanel(QWidget):
         )
         log_available = self._log_path is not None
         self.open_log_button.setEnabled(log_available)
+
+        self._health = (status.warning_message or "", log_available, batch.truncated)
+        if self._log_open_failed and self._status_kind == "open_error":
+            # The note about a failed open is still up (a failed refresh
+            # replaces it): the log path and the button follow the provider,
+            # the note does not change.
+            return
 
         self._set_status(
             "health",
@@ -660,11 +756,14 @@ class QtCommandOutputPanel(QWidget):
         self.status_dot.setAccessibleName(
             self.language.tr(f"command_output.state.{state}")
         )
-        self.header_widget.setToolTip(
-            self.language.tr("command_output.accessible.expand")
-            if not self._expanded
-            else ""
-        )
+        if self._status_only:
+            self.header_widget.setToolTip(self.language.tr("command_output.open_debug"))
+        else:
+            self.header_widget.setToolTip(
+                self.language.tr("command_output.accessible.expand")
+                if not self._expanded
+                else ""
+            )
 
     def _render_running_count(self) -> None:
         count = len(self._running_execution_ids)
@@ -675,6 +774,9 @@ class QtCommandOutputPanel(QWidget):
             )
         )
         self.running_label.setVisible(count > 0)
+        self.running_label.setToolTip(
+            self.language.tr("command_output.running.tooltip")
+        )
         self._render_summary()
 
     @Slot()
@@ -728,6 +830,7 @@ class QtCommandOutputPanel(QWidget):
 
     @Slot()
     def clear_display(self) -> None:
+        self._log_open_failed = False  # a clear drops the note of a failed open
         if not self._query_and_render():
             return
         self._clear_baseline = self._last_sequence
@@ -735,6 +838,7 @@ class QtCommandOutputPanel(QWidget):
 
     @Slot()
     def open_log(self) -> None:
+        self._log_open_failed = False  # a new try drops the note of the last one
         if self._log_path is None:
             self._set_status("open_unavailable")
             self.open_log_button.setEnabled(False)
@@ -744,10 +848,94 @@ class QtCommandOutputPanel(QWidget):
                 QUrl.fromLocalFile(str(self._log_path))
             )
         except Exception as exc:
+            self._log_open_failed = True
             self._set_status("open_error", detail=str(exc))
             return
         if not opened:
+            self._log_open_failed = True
             self._set_status("open_error")
+            return
+        if self._status_kind == "open_error":
+            # It opened: the note goes now, with the log's state as of the
+            # last poll (the next one may be a while away while polling is
+            # paused). Any other status is left to the polls.
+            warning, log_available, truncated = self._health
+            self._set_status(
+                "health",
+                detail=warning,
+                log_available=log_available,
+                truncated=truncated,
+            )
 
 
-__all__ = ["QtCommandOutputPanel"]
+class CommandFailureWatcher(QObject):
+    """Report commands of one provider that exit with an error.
+
+    Used where no output panel is shown (commands started from the list's
+    context menu): ``failed`` carries the EXIT event, whose context names the
+    module and entry. Exits EasyQC requested itself are not failures. Events
+    from before the watcher was created are skipped.
+    """
+
+    failed = Signal(object)
+
+    def __init__(
+        self,
+        provider: Any,
+        *,
+        poll_interval_ms: int = 300,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        if not callable(getattr(provider, "command_output_since", None)):
+            raise TypeError("command output provider must expose command_output_since(int)")
+        self._provider = provider
+        self._last_sequence = 0
+        self._poll_failures = 0
+        try:
+            self._last_sequence = provider.command_output_since(0).next_sequence
+        except Exception as exc:
+            # Nothing is skipped then: once the provider answers, the polls
+            # report every failure in the output, earlier ones included.
+            log_error(
+                f"命令失败监视器读不到已有的命令输出，恢复后会从头提示命令失败: "
+                f"{type(exc).__name__}: {exc}",
+                "CommandFailureWatcher",
+                show_popup=False,
+            )
+            self._last_sequence = 0
+        self.timer = QTimer(self)
+        self.timer.setInterval(poll_interval_ms)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
+
+    @Slot()
+    def poll(self) -> None:
+        try:
+            batch = self._provider.command_output_since(self._last_sequence)
+        except Exception as exc:
+            # Polling goes on: the provider may come back, and its failures
+            # are written to the log at the first one and then every
+            # ``_WATCHER_LOG_EVERY_FAILURES``-th.
+            self._poll_failures += 1
+            if self._poll_failures % _WATCHER_LOG_EVERY_FAILURES == 1:
+                log_error(
+                    f"命令失败监视器读取命令输出失败"
+                    f"（连续第 {self._poll_failures} 次），仍会继续轮询: "
+                    f"{type(exc).__name__}: {exc}",
+                    "CommandFailureWatcher",
+                    show_popup=False,
+                )
+            return
+        self._poll_failures = 0
+        self._last_sequence = batch.next_sequence
+        for event in batch.events:
+            if (
+                event.kind == "exit"
+                and (event.returncode or 0) != 0
+                and not getattr(event, "stop_requested", False)
+            ):
+                self.failed.emit(event)
+
+
+__all__ = ["CommandFailureWatcher", "QtCommandOutputPanel"]

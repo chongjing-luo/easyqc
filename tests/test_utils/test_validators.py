@@ -31,6 +31,16 @@ def test_validate_safe_names_reject_path_traversal() -> None:
     assert not validate_filename("bad name with spaces")
 
 
+def test_validate_safe_names_reject_trailing_newline() -> None:
+    # "$" also matches just before a final newline, so the allowed characters
+    # have to cover the whole string and not only its first line.
+    for validate in (validate_project_name, validate_module_name, validate_filename):
+        assert validate("x")
+        assert validate("a_b.c-d")
+        assert not validate("x\n")
+        assert not validate("x\r\n")
+
+
 def test_validate_transform_operation_checks_required_fields() -> None:
     assert validate_transform_operation({"operation": "select_columns", "columns": ["easyqcid"]})
     assert validate_transform_operation(

@@ -13,7 +13,7 @@ from gui_qt.theme import apply_easyqc_theme
 from models.result_association import ResultAssociationRule
 from tests.test_gui_qt.test_association_actions import _Output
 from tests.test_gui_qt.test_qt_product_shell import _window
-from tests.test_gui_qt.test_result_association_dialog import _subjects, _modules, _ratings, _rule
+from tests.test_gui_qt.test_result_association_dialog import _rule, _table
 
 
 def _open_populated_dialog(window):
@@ -21,12 +21,9 @@ def _open_populated_dialog(window):
     dialog = window.association_dialog
     dialog.add_button.click()
     dialog.name_edit.setText("Synthetic association")
-    dialog.source_rater_combo.setEditText("rater1")
-    for row in range(dialog.fields_table.rowCount()):
-        if dialog.fields_table.item(row, 0).data(Qt.UserRole) == "score1":
-            dialog.fields_table.item(row, 0).setCheckState(Qt.Checked)
-            dialog.fields_table.item(row, 1).setText("linked.score")
-            break
+    pair = dialog.key_rows[0]
+    pair.source_combo.setCurrentIndex(pair.source_combo.findData("site"))
+    dialog.set_field("easyqcid", "linked.score")
     return dialog
 
 
@@ -80,8 +77,13 @@ def test_committed_rules_can_retry_after_transient_prepare_failure(qtbot, tmp_pa
 @pytest.mark.parametrize("combined", (False, True))
 def test_linked_module_opens_exact_source_rater_read_only_by_default(qtbot, tmp_path, monkeypatch, combined):
     window, services = _window(qtbot, tmp_path)
+    # SUB001 and SUB002 share a site: each is the other's only source (a row
+    # never links to itself).
+    subjects = services.configuration_service.subjects()
+    subjects.loc[subjects.easyqcid.eq("SUB002"), "site"] = "A"
+    services.configuration_service.replace_subjects(subjects, notify=False)
     rule = ResultAssociationRule(
-        "source", "Source", "AnatQC", "source_rater", "site", "site", (("notes", "linked.notes"),),
+        "source", "Source", (("site", "site"),), (("AnatQC.source_rater.notes", "linked.notes"),),
     )
     services.configuration_service.save_result_associations((rule,), notify=False)
     window.refresh_context()
@@ -93,6 +95,7 @@ def test_linked_module_opens_exact_source_rater_read_only_by_default(qtbot, tmp_
     method = window._open_execute_qc_row_module if combined else window._open_qc_row_module
     method("SUB001", entry, snapshot.context_revision)
     qtbot.waitUntil(lambda: window.qc_workspace is not None and not window.qc_filter_task_controller.busy)
+    assert entry.easyqcid == "SUB002"
     assert window.active_workflow.current_easyqcid == entry.easyqcid
     assert window.active_workflow.current_module.rater == "source_rater"
     assert window.qc_workspace.read_only_box.isChecked(), "Following an association enables editing another rater's records"
@@ -241,23 +244,18 @@ def test_command_only_disables_manual_output_query_during_startup(qtbot, tmp_pat
     window._execute_qc_row_module("SUB001", entry, snapshot.context_revision)
     try:
         qtbot.waitUntil(entered.is_set)
-        panel = window.row_command_output_panel
-        assert not panel.timer.isActive()
-        assert not panel.clear_button.isEnabled()
-        assert panel.copy_button.isEnabled()
-        window.command_output_window.close()
+        watcher = window.row_command_watcher
+        assert not watcher.timer.isActive()
     finally:
         release.set()
         qtbot.waitUntil(lambda: not window.row_command_controller.busy)
-    assert panel.timer.isActive()
-    assert panel.clear_button.isEnabled()
+    assert watcher.timer.isActive()
 
 
 @pytest.mark.parametrize(("language", "suffix"), (("zh_CN", "zh"), ("en", "en")))
 def test_capture_synthetic_dialog_at_800_by_650(qtbot, qapp, tmp_path, language, suffix):
     apply_easyqc_theme(qapp)
-    dialog = ResultAssociationDialog(_subjects(), _modules(), _ratings(), (_rule(),),
-                                     language=LanguageController(language=language))
+    dialog = ResultAssociationDialog(_table(), (_rule(),), language=LanguageController(language=language))
     qtbot.addWidget(dialog)
     dialog.resize(800, 650)
     dialog.show()

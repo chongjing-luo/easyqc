@@ -29,15 +29,11 @@ class _QtQcResultsTableWorkspace(QtTableWorkspace):
         super()._update_status()
         matched = self.result.matched_total
         total = self.result.source_total
-        visible = len(self.applied_state.columns.visible_columns)
-        column_total = len(self.applied_state.columns.order)
         self.count_label.setText(
             self._ui_text(f"{matched:,} / {total:,} 行")
         )
         self.range_label.setText("")
-        self.columns_status_label.setText(
-            self._ui_text(f"列 {visible}/{column_total}")
-        )
+        self.columns_status_label.setText(self._columns_status_text())
         if self.selection_outside_view:
             self.selection_status_label.setText(
                 self._ui_text("所选记录不在当前视图中")
@@ -332,7 +328,7 @@ class QtQcResultsPage(QWidget):
         self.set_refresh_busy(False)
         self.show_error("")
         if cleared and self.language is not None:
-            sep = ", " if self.language.language == "en" else "、"
+            sep = self.language.list_separator()
             self.table_workspace.derive_status_label.setText(
                 self.language.tr("python.results_cleared", columns=sep.join(cleared))
             )

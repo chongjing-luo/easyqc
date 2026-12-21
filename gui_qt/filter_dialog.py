@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
+from gui_qt.independent_windows import make_independent
 from gui_qt.filter_panel import FilterPanel
 from models.table_view_state import ColumnProfile, FilterExpression
 
@@ -26,7 +27,7 @@ class FilterDialog(QDialog):
         self.setObjectName("filterDialog")
         self.setWindowTitle("筛选行")
         self.setAccessibleName("筛选表格行")
-        self.setModal(True)
+        make_independent(self)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._apply_pending = False
 

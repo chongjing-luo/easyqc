@@ -882,3 +882,275 @@ def test_sort_rule_columns() -> None:
     assert sort_rule_columns(SortRule("age")) == ("age",)
     assert sort_rule_columns(SortRule("", True, "[age] + LEN([site])")) == ("age", "site")
     assert sort_rule_columns(SortRule("", True, "[age] +")) is None
+
+
+# --- Lazy column profiles ---------------------------------------------------
+# The constructor no longer profiles the columns. ``.profiles`` is computed by
+# its first reader (under a lock); ``validate_state`` only needs the kind of
+# the columns a condition names.
+
+
+import threading
+import time
+
+from core.module_filter import normalize_module_filter, resolve_module_filter_identities
+from models.table_view_state import ColumnProfile
+
+
+def _profile_frame() -> pd.DataFrame:
+    """One column per kind the profiler tells apart; 150 rows (above the limit)."""
+
+    csv = "easyqcid,flag\n" + "".join(
+        f"SUB{i:03d},{('True', 'False', '')[i % 3]}\n" for i in range(150)
+    )
+    return pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{i:03d}" for i in range(150)],
+            "number": pd.Series([1.5, 2.5, None] * 50),
+            "flag": pd.array([True, False, None] * 50, dtype="boolean"),
+            "text": ["b", "A", None] * 50,
+            "csv_flag": pd.read_csv(StringIO(csv))["flag"],
+            "date": pd.to_datetime(["2024-01-02", "2024-01-01", None] * 50),
+            "category": pd.Categorical(["red", "Blue", None] * 50),
+            "many": list(range(150)),
+        }
+    )
+
+
+def _one_group(*conditions: FilterCondition) -> FilterExpression:
+    return FilterExpression(
+        group_join="all",
+        groups=(FilterGroup(group_id="g", join="all", conditions=conditions),),
+    )
+
+
+def _count_nunique(monkeypatch) -> list[str]:
+    """Record the column of every ``Series.nunique`` call (the costly half of profiling)."""
+
+    calls: list[str] = []
+    real = pd.Series.nunique
+
+    def counted(self, *args, **kwargs):
+        calls.append(str(self.name))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "nunique", counted)
+    return calls
+
+
+def _park_nunique(monkeypatch) -> tuple[list[str], threading.Event, threading.Event]:
+    """Make every ``Series.nunique`` call wait on an event; return calls, entered, release.
+
+    The first profiling call parks while it holds the profile lock, so a
+    second reader can be started while the first computation is still running.
+    """
+
+    calls: list[str] = []
+    entered = threading.Event()
+    release = threading.Event()
+    real = pd.Series.nunique
+
+    def parked(self, *args, **kwargs):
+        calls.append(str(self.name))
+        entered.set()
+        assert release.wait(5), "the parked profiling call was never released"
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pd.Series, "nunique", parked)
+    return calls, entered, release
+
+
+def test_construction_does_not_profile_columns(monkeypatch) -> None:
+    source = _source()
+    original = source.copy(deep=True)
+    calls = _count_nunique(monkeypatch)
+    other_profiling_calls: list[str] = []
+    for name in ("isna", "dropna", "drop_duplicates"):
+        real = getattr(pd.Series, name)
+
+        def counted(self, _real=real, _name=name, *args, **kwargs):
+            other_profiling_calls.append(f"{_name}:{self.name}")
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(pd.Series, name, counted)
+
+    service = TableViewService(source)
+
+    assert calls == []
+    assert other_profiling_calls == []
+    # Everything else the constructor owns is still built from a detached copy.
+    assert service.source_total == 4
+    source.loc[0, "age"] = 999
+    pd.testing.assert_frame_equal(service.source_frame(), original)
+    result = service.apply_state(service.default_state())
+    assert service.validate_qc_identity(result, 1) == "SUB002"
+    # The first reader pays for the profiles, once; later readers reuse them.
+    assert service.profiles[1].kind == ColumnKind.NUMBER
+    assert calls == list(original.columns)
+    assert service.profiles is service.profiles
+    assert calls == list(original.columns)
+
+
+def test_profiles_keep_kind_nullability_counts_and_value_order() -> None:
+    # Pinned from the eager implementation before profiling became lazy.
+    profiles = TableViewService(_profile_frame()).profiles
+
+    assert profiles == (
+        ColumnProfile("easyqcid", ColumnKind.TEXT, False, 150, ()),
+        ColumnProfile("number", ColumnKind.NUMBER, True, 2, (1.5, 2.5)),
+        ColumnProfile("flag", ColumnKind.BOOLEAN, True, 2, (False, True)),
+        ColumnProfile("text", ColumnKind.TEXT, True, 2, ("A", "b")),
+        ColumnProfile("csv_flag", ColumnKind.BOOLEAN, True, 2, (False, True)),
+        ColumnProfile(
+            "date",
+            ColumnKind.DATETIME,
+            True,
+            2,
+            (pd.Timestamp("2024-01-01"), pd.Timestamp("2024-01-02")),
+        ),
+        ColumnProfile("category", ColumnKind.TEXT, True, 2, ("Blue", "red")),
+        ColumnProfile("many", ColumnKind.NUMBER, False, 150, ()),
+    )
+
+
+def test_column_conditions_validate_without_profiling_the_table(monkeypatch) -> None:
+    source = _profile_frame()
+    service = TableViewService(source)
+    calls = _count_nunique(monkeypatch)
+    state = service.default_state().with_conditions(
+        (
+            FilterCondition("number", ">=", "1.5"),
+            FilterCondition("flag", "==", "false"),
+            FilterCondition("category", "in", "Blue,red"),
+        )
+    )
+
+    normalized = service.validate_state(state)
+    assert [(c.operator, c.value) for c in normalized.conditions] == [
+        (">=", 1.5),
+        ("==", False),
+        ("in", ("Blue", "red")),
+    ]
+    # Only every third row (1, 4, 7, ...) passes all three conditions.
+    result = service.apply_state(normalized)
+    assert _result_frame(service, result)["easyqcid"].tolist() == [
+        f"SUB{i:03d}" for i in range(150) if i % 3 == 1
+    ]
+    with pytest.raises(TableViewError, match="不支持筛选操作符"):
+        service.validate_state(
+            service.default_state().with_conditions(
+                (FilterCondition("number", "contains", "5"),)
+            )
+        )
+    # No reader asked for the profiles, so nobody computed them: the next
+    # ``.profiles`` read still profiles every column exactly once.
+    assert calls == []
+    assert service.profiles[6].values == ("Blue", "red")
+    assert calls == list(source.columns)
+
+
+def test_simultaneous_first_profile_reads_compute_the_profiles_once(monkeypatch) -> None:
+    source = _profile_frame()
+    service = TableViewService(source)
+    calls, computing, release = _park_nunique(monkeypatch)
+    start = threading.Barrier(2)
+    results: dict[str, object] = {}
+    failures: list[Exception] = []
+
+    def read(reader: str) -> None:
+        try:
+            start.wait(5)
+            results[reader] = service.profiles
+        except Exception as exc:
+            failures.append(exc)
+
+    # One reader stands for a background ``prepare_*`` warming the profiles,
+    # the other for the GUI thread reading them at the same moment.
+    background = threading.Thread(target=read, args=("background",))
+    gui = threading.Thread(target=read, args=("gui",))
+    background.start()
+    gui.start()
+    assert computing.wait(5)
+    # A check-then-compute implementation starts a second computation here.
+    deadline = time.monotonic() + 0.2
+    while len(calls) < 2 and time.monotonic() < deadline:
+        time.sleep(0.001)
+    release.set()
+    background.join(5)
+    gui.join(5)
+
+    assert not background.is_alive() and not gui.is_alive()
+    assert failures == []
+    assert calls == list(source.columns)
+    assert results["gui"] is results["background"]
+    assert [profile.name for profile in results["gui"]] == list(source.columns)
+
+
+def test_module_filter_resolution_keeps_its_results_and_errors(monkeypatch) -> None:
+    subjects = pd.DataFrame(
+        {
+            "easyqcid": ["S1", "S2", "S3", "S4"],
+            "site": ["A", "B", "A", None],
+            "score": pd.Series([4, 2, 3, None], dtype="Float64"),
+            "flag": pd.array([True, False, None, True], dtype="boolean"),
+        }
+    )
+    calls = _count_nunique(monkeypatch)
+    legacy = normalize_module_filter(
+        {"select_filter": "SELECT * FROM df WHERE site = 'A' and score >= 3"}
+    )
+    grouped = FilterExpression(
+        group_join="any",
+        groups=(
+            FilterGroup(
+                group_id="flag-or-score",
+                join="any",
+                conditions=(
+                    FilterCondition("flag", "==", "false", "c1", True),
+                    FilterCondition("score", "<", "3", "c2", True),
+                ),
+            ),
+        ),
+    )
+
+    assert resolve_module_filter_identities(subjects, legacy) == ("S1", "S3")
+    assert resolve_module_filter_identities(subjects, grouped) == ("S2",)
+    assert resolve_module_filter_identities(subjects, FilterExpression()) == (
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+    )
+    with pytest.raises(TableViewError, match="列不存在: nope"):
+        resolve_module_filter_identities(
+            subjects, _one_group(FilterCondition("nope", "==", "x", "c1", True))
+        )
+    with pytest.raises(TableViewError, match="不支持筛选操作符"):
+        resolve_module_filter_identities(
+            subjects, _one_group(FilterCondition("site", ">", "1", "c1", True))
+        )
+    with pytest.raises(QcIdentityError, match="不唯一"):
+        resolve_module_filter_identities(
+            subjects.assign(easyqcid=["S1", "S1", "S3", "S4"]), FilterExpression()
+        )
+    # Resolving a module queue never profiles the projected list.
+    assert calls == []
+
+
+def test_unhashable_column_is_reported_by_every_profile_read() -> None:
+    # Profiling left the constructor, so a column that cannot be profiled no
+    # longer fails construction. Every ``.profiles`` read still raises and
+    # nothing is cached; the rest of the service keeps working.
+    source = pd.DataFrame(
+        {"easyqcid": ["A", "B", "C"], "site": ["x", "y", "z"], "payload": [[1], [2], [3]]}
+    )
+
+    service = TableViewService(source)
+
+    for _ in range(2):
+        with pytest.raises(TypeError, match="unhashable"):
+            service.profiles
+    result = service.apply_state(
+        service.default_state().with_conditions((FilterCondition("site", "==", "y"),))
+    )
+    assert _result_frame(service, result)["easyqcid"].tolist() == ["B"]

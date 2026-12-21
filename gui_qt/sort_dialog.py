@@ -7,8 +7,26 @@ from collections import Counter
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
+from gui_qt.independent_windows import make_independent
 from gui_qt.sort_panel import SortPanel
 from models.table_view_state import SortRule
+
+
+def duplicate_sort_columns(rules: tuple[SortRule, ...]) -> list[str]:
+    """Columns named by more than one sort rule, in sorted order.
+
+    A formula rule has no column of its own (``column == ""``), and neither
+    has a formula row still waiting for its text, so neither repeats a column.
+    The view service judges those rules.
+    """
+
+    return sorted(
+        column
+        for column, count in Counter(
+            rule.column for rule in rules if not rule.formula and rule.column
+        ).items()
+        if count > 1
+    )
 
 
 class SortDialog(QDialog):
@@ -28,7 +46,7 @@ class SortDialog(QDialog):
         self.setObjectName("sortDialog")
         self.setWindowTitle("排序行")
         self.setAccessibleName("排序表格行")
-        self.setModal(True)
+        make_independent(self)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._apply_pending = False
 
@@ -70,13 +88,7 @@ class SortDialog(QDialog):
         if self._apply_pending:
             return
         rules = self.editor.rules()
-        duplicates = sorted(
-            column
-            for column, count in Counter(
-                rule.column for rule in rules if not rule.formula and rule.column
-            ).items()
-            if count > 1
-        )
+        duplicates = duplicate_sort_columns(rules)
         if duplicates:
             self.set_error(
                 "每一列只能用于一条排序规则：" + ", ".join(duplicates)
@@ -101,4 +113,4 @@ class SortDialog(QDialog):
         super().reject()
 
 
-__all__ = ["SortDialog"]
+__all__ = ["SortDialog", "duplicate_sort_columns"]

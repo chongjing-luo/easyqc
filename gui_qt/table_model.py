@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
+import numpy as np
 import pandas as pd
 from pandas.api import types as ptypes
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
@@ -19,6 +20,22 @@ from models.table_view_state import RowWindow, SortRule, TableViewResult
 # bounded number of blocks stay in memory, so any table size scrolls smoothly.
 RESULT_BLOCK_ROWS = 256
 RESULT_BLOCK_LIMIT = 48
+
+# PySide6 resolves every ``Qt.<member>`` attribute through Python (about 4 us each
+# on 6.11), and Qt asks data() for seven roles of every visible cell, so the
+# members data(), flags() and headerData() need are resolved here, once. They are
+# the same enum objects, so what goes back to Qt is unchanged.
+_DISPLAY_ROLE = Qt.DisplayRole
+_ALIGNMENT_ROLE = Qt.TextAlignmentRole
+_USER_ROLE = Qt.UserRole
+_TOOL_TIP_ROLE = Qt.ToolTipRole
+_CELL_ROLES = (_DISPLAY_ROLE, _ALIGNMENT_ROLE, _USER_ROLE)
+_CELL_FLAGS = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+_NO_FLAGS = Qt.NoItemFlags
+_LEFT_ALIGNED = Qt.AlignLeft | Qt.AlignVCenter
+_RIGHT_ALIGNED = Qt.AlignRight | Qt.AlignVCenter
+_HORIZONTAL = Qt.Horizontal
+_VERTICAL = Qt.Vertical
 
 
 @dataclass(frozen=True)
@@ -41,6 +58,37 @@ def display_value(value: Any) -> str:
     if isinstance(value, pd.Timestamp):
         return value.isoformat(sep=" ")
     return str(value)
+
+
+class _ResultBlock:
+    """One block of result rows, kept until the block limit scrolls it out.
+
+    A column's values are taken from the frame the first time the column is read
+    in this block, and its display text the first time the column is shown;
+    after that both are lookups.
+    """
+
+    __slots__ = ("frame", "values", "texts")
+
+    def __init__(self, frame: pd.DataFrame) -> None:
+        self.frame = frame
+        self.values: list[Sequence[Any] | None] = [None] * len(frame.columns)
+        self.texts: list[list[str] | None] = [None] * len(frame.columns)
+
+
+def _column_values(series: pd.Series) -> Sequence[Any]:
+    """One block column as a sequence, boxing each value exactly as ``.iat`` does.
+
+    ``DataFrame.iat`` hands out the numpy scalar of a plain ndarray column and the
+    boxed object (``Timestamp``, ``Timedelta``, an extension array's own scalar)
+    of every other column; ``to_numpy()`` alone does not keep those.
+    """
+
+    dtype = series.dtype
+    if isinstance(dtype, np.dtype) and dtype.kind not in "mM":
+        return series.to_numpy()  # a view, nothing is copied
+    values = series.array
+    return [values[position] for position in range(len(values))]
 
 
 class QtTableModel(QAbstractTableModel):
@@ -70,7 +118,7 @@ class QtTableModel(QAbstractTableModel):
         self._service: TableViewService | None = None
         self._result: TableViewResult | None = None
         self._columns: tuple[str, ...] = ()
-        self._blocks: OrderedDict[int, pd.DataFrame] = OrderedDict()
+        self._blocks: OrderedDict[int, _ResultBlock] = OrderedDict()
         self._numeric: dict[int, bool] = {}
         self.set_window(window)
 
@@ -147,29 +195,26 @@ class QtTableModel(QAbstractTableModel):
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Any:
         if not index.isValid():
             return None
-        if role not in (Qt.DisplayRole, Qt.TextAlignmentRole, Qt.UserRole):
+        if role not in _CELL_ROLES:
             return None
-        if role == Qt.TextAlignmentRole:
-            horizontal = Qt.AlignRight if self._is_numeric(index.column()) else Qt.AlignLeft
-            return horizontal | Qt.AlignVCenter
+        if role == _ALIGNMENT_ROLE:
+            return _RIGHT_ALIGNED if self._is_numeric(index.column()) else _LEFT_ALIGNED
         try:
-            value = self._value(index.row(), index.column())
+            if role == _DISPLAY_ROLE:
+                return self._text(index.row(), index.column())
+            return self._value(index.row(), index.column())
         except (IndexError, TableViewError):
             return None
-        if role == Qt.DisplayRole:
-            return self._display_value(value)
-        return value
 
     def headerData(self, section: int, orientation, role: int = Qt.DisplayRole):  # noqa: N802
-        if orientation == Qt.Horizontal and 0 <= section < self.columnCount():
-            if role == Qt.TextAlignmentRole:
+        if orientation == _HORIZONTAL and 0 <= section < self.columnCount():
+            if role == _ALIGNMENT_ROLE:
                 # Numbers sit on the right like a ledger; the header follows.
-                horizontal = Qt.AlignRight if self._is_numeric(section) else Qt.AlignLeft
-                return horizontal | Qt.AlignVCenter
+                return _RIGHT_ALIGNED if self._is_numeric(section) else _LEFT_ALIGNED
             column = self._column_name(section)
-            if role == Qt.DisplayRole:
+            if role == _DISPLAY_ROLE:
                 return column
-            if role == Qt.ToolTipRole:
+            if role == _TOOL_TIP_ROLE:
                 for priority, rule in enumerate(self._sort_rules, start=1):
                     if rule.column == column:
                         if self._language is None:
@@ -185,14 +230,14 @@ class QtTableModel(QAbstractTableModel):
                             priority=priority,
                             direction=direction,
                         )
-        if orientation == Qt.Vertical and 0 <= section < self.rowCount() and role == Qt.DisplayRole:
+        if orientation == _VERTICAL and 0 <= section < self.rowCount() and role == _DISPLAY_ROLE:
             return str(self._offset + section + 1)
         return None
 
     def flags(self, index: QModelIndex):
         if not index.isValid():
-            return Qt.NoItemFlags
-        return Qt.ItemIsEnabled | Qt.ItemIsSelectable
+            return _NO_FLAGS
+        return _CELL_FLAGS
 
     # ---- EasyQC helpers -----------------------------------------------------
 
@@ -220,6 +265,26 @@ class QtTableModel(QAbstractTableModel):
             source_position=source_position,
             easyqcid=easyqcid,
         )
+
+    def display_texts(self, column: int, rows: int) -> list[str]:
+        """Display text of the first ``rows`` rows of ``column``, in one call.
+
+        A new list of ``min(rows, rowCount())`` strings, each the text :meth:`data`
+        returns for that cell; ``rows`` of zero or less gives an empty list. A
+        column the model does not have raises :class:`IndexError`.
+        """
+
+        if not 0 <= column < self.columnCount():
+            raise IndexError(column)
+        count = min(int(rows), self.rowCount())
+        if count <= 0:
+            return []
+        if self._result is None:
+            return [self._display_value(self._frame.iat[row, column]) for row in range(count)]
+        texts: list[str] = []
+        for start in range(0, count, RESULT_BLOCK_ROWS):
+            texts.extend(self._block_texts(self._block(start // RESULT_BLOCK_ROWS), column))
+        return texts[:count]
 
     def snapshot(self) -> pd.DataFrame:
         """A detached copy of every shown row (materializes a whole result)."""
@@ -251,30 +316,61 @@ class QtTableModel(QAbstractTableModel):
     def _value(self, row: int, column: int) -> Any:
         if self._result is None:
             return self._frame.iat[row, column]
+        block, local_row = self._locate(row)
+        return self._block_values(block, column)[local_row]
+
+    def _text(self, row: int, column: int) -> str:
+        """The text one cell shows; a result column is formatted once per block."""
+
+        if self._result is None:
+            return self._display_value(self._value(row, column))
+        block, local_row = self._locate(row)
+        return self._block_texts(block, column)[local_row]
+
+    def _locate(self, row: int) -> tuple[_ResultBlock, int]:
+        """The block holding result ``row`` and the row's place inside it."""
+
         if row < 0 or row >= self._matched_total:
             raise IndexError(row)
         block_index = row // RESULT_BLOCK_ROWS
-        block = self._block(block_index)
-        return block.iat[row - block_index * RESULT_BLOCK_ROWS, column]
+        return self._block(block_index), row - block_index * RESULT_BLOCK_ROWS
 
-    def _block(self, block_index: int) -> pd.DataFrame:
+    def _block_values(self, block: _ResultBlock, column: int) -> Sequence[Any]:
+        values = block.values[column]
+        if values is None:
+            values = block.values[column] = _column_values(block.frame.iloc[:, column])
+        return values
+
+    def _block_texts(self, block: _ResultBlock, column: int) -> list[str]:
+        texts = block.texts[column]
+        if texts is None:
+            texts = block.texts[column] = [
+                self._display_value(value) for value in self._block_values(block, column)
+            ]
+        return texts
+
+    def _block(self, block_index: int) -> _ResultBlock:
         block = self._blocks.get(block_index)
         if block is not None:
             self._blocks.move_to_end(block_index)
             return block
         assert self._service is not None and self._result is not None
-        block = self._service.get_window(
+        frame = self._service.get_window(
             self._result,
             block_index * RESULT_BLOCK_ROWS,
             RESULT_BLOCK_ROWS,
             columns=self._columns,
         ).dataframe
         if not self._numeric:
+            # ``frame.dtypes`` is built again over every column on each read:
+            # take it once, not once or twice for every column of a wide table.
+            dtypes = frame.dtypes.tolist()
             self._numeric = {
-                position: bool(ptypes.is_numeric_dtype(block.dtypes.iloc[position]))
-                and not ptypes.is_bool_dtype(block.dtypes.iloc[position])
+                position: bool(ptypes.is_numeric_dtype(dtypes[position]))
+                and not ptypes.is_bool_dtype(dtypes[position])
                 for position in range(len(self._columns))
             }
+        block = _ResultBlock(frame)
         self._blocks[block_index] = block
         while len(self._blocks) > RESULT_BLOCK_LIMIT:
             self._blocks.popitem(last=False)
@@ -472,8 +568,14 @@ def content_column_width(
     # Header text is semibold and may carry a sort arrow.
     widest = int(header_metrics.horizontalAdvance(header_text) * 1.08) + 18
     metrics = view.fontMetrics()
-    for row in range(min(int(sample_rows), model.rowCount())):
-        text = model.data(model.index(row, section), Qt.DisplayRole)
+    rows = min(int(sample_rows), model.rowCount())
+    if isinstance(model, QtTableModel):
+        # One call hands back the whole sample (a result column is formatted
+        # once per block) instead of a Python call back for every cell.
+        texts = model.display_texts(section, rows)
+    else:
+        texts = (model.data(model.index(row, section), Qt.DisplayRole) for row in range(rows))
+    for text in texts:
         if text:
             widest = max(widest, metrics.horizontalAdvance(str(text)))
             if widest >= maximum:

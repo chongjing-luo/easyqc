@@ -129,6 +129,8 @@ def test_import_blank_row_button_preserves_old_menu_route(qtbot, tmp_path):
     page._replace_draft(current.copy(), reset_state=True)
     page.preview_table.setCurrentIndex(page.preview_model.index(0, 1))
     qtbot.mouseClick(page.add_row_button, Qt.LeftButton)
+    # The row is added on the worker (M-5): wait until the new draft is in.
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
     assert len(page.draft) == 3
     assert page.draft.iloc[2]["easyqcid"] == "SUB002"
     assert len(page.preview_table.selectionModel().selectedIndexes()) == 1

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from core.command_output import (
     CommandOutputStatus,
     ViewerExecutionContext,
 )
-from core.code_executor import CodeExecutor
+from core.code_executor import CodeExecutor, CodeExecutorError
 from core.qc_workflow_service import (
     QcEmptyValueError,
     QcIdentityError,
@@ -25,7 +26,7 @@ from core.qc_workflow_service import (
     QcSessionError,
     QcWorkflowService,
 )
-from core.rating_service import RatingService
+from core.rating_service import RatingIdentityConflictError, RatingService
 
 
 def _module(
@@ -138,6 +139,47 @@ def _workflow(
         queue_summaries=queue_summaries,
         initial_read_only=initial_read_only,
     )
+
+
+def test_queue_tag_flags_give_one_state_per_tag_in_tag_order(tmp_path) -> None:
+    module = _module()
+    module["tags"] = {
+        "1": {"label": "checkdone", "value": False},
+        "2": {"label": "anatfailed", "value": False},
+        "3": {"label": "motion", "value": False},
+    }
+    workflow = _workflow(
+        tmp_path,
+        module=module,
+        queue_summaries={
+            # Explicit states (as the project context passes them) ...
+            "SUB002": ("", "checkdone、motion", (True, False, True)),
+        },
+    )
+
+    assert workflow.queue_tag_flags("SUB002") == (True, False, True)
+    assert workflow.queue_tag_flags("SUB001") == (False, False, False)
+    for key in ("1", "2", "3"):
+        workflow.set_tag(key, True)
+    # ... the current item follows the live draft.
+    assert workflow.queue_tag_flags("SUB001") == (True, True, True)
+    workflow.save()
+    workflow.navigate_to("SUB002")
+    assert workflow.queue_tag_flags("SUB001") == (True, True, True)
+
+    # Without states they are read back from the checked labels.
+    reread = _workflow(
+        tmp_path / "text",
+        module=module,
+        queue_summaries={"SUB002": ("", "anatfailed、motion")},
+    )
+    assert reread.queue_tag_flags("SUB002") == (False, True, True)
+    with pytest.raises(TypeError, match="one bool per module tag"):
+        _workflow(
+            tmp_path / "bad",
+            module=module,
+            queue_summaries={"SUB002": ("", "", (True,))},
+        )
 
 
 def test_queue_summary_combines_seeded_rows_with_live_draft_and_committed_save(
@@ -603,6 +645,55 @@ def test_failed_save_does_not_advance_or_delete_previous_rating(monkeypatch, tmp
     assert old.exists()
 
 
+def test_save_refuses_to_overwrite_a_rating_edited_outside_while_open(tmp_path) -> None:
+    workflow = _workflow(tmp_path)
+    workflow.set_score("1", "Good")
+    path = workflow.save()
+    # Leave the case and come back: the rating is loaded from disk again.
+    assert workflow.move(1)
+    assert workflow.move(-1)
+    edited = json.loads(path.read_text(encoding="utf-8"))
+    edited["notes"] = "edited outside EasyQC"
+    path.write_text(json.dumps(edited), encoding="utf-8")
+    edited_bytes = path.read_bytes()
+
+    workflow.set_score("1", "Poor")
+    with pytest.raises(RatingIdentityConflictError) as exc_info:
+        workflow.save()
+
+    assert str(exc_info.value) == (
+        "这个评分文件在打开之后被改过（可能是在外部编辑，或另一个窗口保存的），这次没有保存："
+        f"{path}。请关闭并重新打开质控窗口，或先刷新项目。"
+    )
+    assert path.read_bytes() == edited_bytes
+
+
+def test_save_does_not_rebuild_a_project_folder_that_moved_away(tmp_path) -> None:
+    project_folder = tmp_path / "easyqc_SYNTHETIC"
+    workflow = QcWorkflowService(
+        _module(),
+        _subjects(),
+        rating_dir=project_folder / "RatingFiles" / "AnatQC" / "rater1",
+        constants={"project": "synthetic"},
+        code_executor=_FakeExecutor(),
+    )
+    workflow.set_score("1", "Good")
+    workflow.save()
+    assert (project_folder / "RatingFiles").is_dir()
+    project_folder.rename(tmp_path / "easyqc_moved_away")
+    entries_before = sorted(tmp_path.rglob("*"))
+    workflow.set_score("1", "Poor")
+
+    with pytest.raises(RatingIdentityConflictError) as exc_info:
+        workflow.save()
+
+    assert str(exc_info.value) == (
+        f"项目文件夹不在原来的位置：{project_folder}。请在“项目管理”里重新导入，或把文件夹改回去"
+    )
+    assert not project_folder.exists()
+    assert sorted(tmp_path.rglob("*")) == entries_before
+
+
 def test_schema_drift_forces_read_only_but_keeps_saved_rating_visible(tmp_path) -> None:
     target = tmp_path / "RatingFiles" / "AnatQC" / "rater1"
     target.mkdir(parents=True)
@@ -818,3 +909,265 @@ def test_closed_workflow_rejects_late_mutation_and_save(tmp_path) -> None:
         workflow.set_score("1", "Good")
     with pytest.raises(QcSessionError, match="closed"):
         workflow.save()
+
+
+def test_has_viewer_command_reflects_the_module_template(tmp_path) -> None:
+    """Patterns R2-10(a): QC start opens the viewer only when one exists."""
+
+    assert _workflow(tmp_path / "with").has_viewer_command is True
+    module = _module()
+    module["code"] = "   "
+    assert _workflow(tmp_path / "without", module=module).has_viewer_command is False
+
+
+@pytest.mark.parametrize(("control", "closes"), [(True, 1), (False, 0)])
+def test_relaunch_viewer_reruns_current_item_like_navigation(
+    tmp_path,
+    control,
+    closes,
+) -> None:
+    """Reopening the current item follows the module's close-before-launch policy."""
+
+    executor = _FakeExecutor()
+    module = _module()
+    module["control"] = control
+    workflow = _workflow(tmp_path, module=module, executor=executor)
+    workflow.launch_viewer()
+
+    workflow.relaunch_viewer()
+
+    assert executor.close_calls == closes
+    assert len(executor.started) == 2
+    assert executor.started[1][0] == executor.started[0][0]
+    assert workflow.current_easyqcid == "SUB001"
+
+
+def _failing_viewer_module() -> dict:
+    """A direct-mode command that exits with an error right after starting."""
+
+    script = "import sys; print('debug viewer broke', file=sys.stderr); sys.exit(5)"
+    module = _module()
+    module["code"] = subprocess.list2cmdline([sys.executable, "-c", script])
+    module["interper"] = "direct"
+    return module
+
+
+def test_debug_launch_checks_the_startup_window_by_default(tmp_path) -> None:
+    """A debugger run keeps the checked start unless the caller defers it."""
+
+    executor = CodeExecutor()
+    workflow = _workflow(tmp_path, module=_failing_viewer_module(), executor=executor)
+    try:
+        with pytest.raises(CodeExecutorError, match="debug viewer broke"):
+            workflow.debug_launch("SUB002", workflow.current_module)
+        assert executor.current_processes == []
+        assert not workflow.viewer_startup_pending
+    finally:
+        workflow.close()
+
+
+def test_debug_launch_without_waiting_reports_a_failed_start_later(
+    tmp_path, monkeypatch
+) -> None:
+    """Like moving to an item: the start returns once the commands are
+    started and the startup window is checked afterwards; the session stays."""
+
+    monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 1.0)
+    executor = CodeExecutor()
+    workflow = _workflow(tmp_path, module=_failing_viewer_module(), executor=executor)
+    try:
+        started = time.monotonic()
+        processes = workflow.debug_launch(
+            "SUB002", workflow.current_module, wait_for_startup=False
+        )
+        assert time.monotonic() - started < 0.6
+        assert len(processes) == 1
+        assert workflow.viewer_startup_pending
+        assert workflow.current_easyqcid == "SUB001"
+        # Not due yet: nothing is reported, nothing waits.
+        assert workflow.check_viewer_startup() == ()
+        assert workflow.viewer_startup_pending
+
+        time.sleep(1.1)
+        messages = workflow.check_viewer_startup()
+        assert len(messages) == 1 and "debug viewer broke" in messages[0]
+        assert not workflow.viewer_startup_pending
+        assert executor.current_processes == []
+        events = workflow.command_output_since(0).events
+        assert any(event.kind == "exit" and event.returncode == 5 for event in events)
+        assert {event.context.easyqcid for event in events} == {"SUB002"}
+    finally:
+        workflow.close()
+
+
+def test_debug_launch_leaves_executors_without_the_deferred_check_alone(tmp_path) -> None:
+    """A duck-typed executor is not asked for the keyword it does not know."""
+
+    executor = _FakeExecutor()
+    workflow = _workflow(tmp_path, executor=executor)
+
+    workflow.debug_launch("SUB003", workflow.current_module, wait_for_startup=False)
+
+    assert len(executor.started) == 1
+    assert not workflow.viewer_startup_pending
+    assert workflow.check_viewer_startup() == ()
+    workflow.close()
+
+
+def test_running_commands_and_stop_are_delegated_to_the_executor(tmp_path) -> None:
+    class Tracking(_FakeExecutor):
+        def __init__(self):
+            super().__init__()
+            self.stopped = []
+
+        def running_commands(self):
+            return ("one", "two")
+
+        def stop_commands(self, execution_ids):
+            self.stopped.append(tuple(execution_ids))
+            return len(self.stopped[-1])
+
+    executor = Tracking()
+    workflow = _workflow(tmp_path, executor=executor)
+
+    assert workflow.running_commands() == ("one", "two")
+    assert workflow.stop_commands(["C001"]) == 1
+    assert executor.stopped == [("C001",)]
+    workflow.close()
+    with pytest.raises(QcSessionError):
+        workflow.running_commands()
+
+
+def _linked_subjects() -> pd.DataFrame:
+    subjects = _subjects()
+    subjects["restscore"] = pd.array(["Good", None, "Poor"], dtype="string")
+    return subjects
+
+
+def _plain(series: pd.Series) -> list:
+    """Column values with missing cells as None, whatever their dtype."""
+    return [None if pd.isna(value) else value for value in series]
+
+
+def _linked_workflow(
+    tmp_path: Path,
+    *,
+    subjects=None,
+    constants=None,
+    initial_easyqcid=None,
+    association_columns=("restscore",),
+    executor=None,
+) -> QcWorkflowService:
+    module = _module()
+    module["code"] = "MULTICMD echo {restscore};|itksnap ${restscore} $image"
+    return QcWorkflowService(
+        module,
+        subjects if subjects is not None else _linked_subjects(),
+        rating_dir=tmp_path / "ratings",
+        constants=constants,
+        code_executor=executor or _FakeExecutor(),
+        initial_easyqcid=initial_easyqcid,
+        association_columns=association_columns,
+    )
+
+
+def test_associated_columns_are_variables_in_every_placeholder_form(tmp_path) -> None:
+    workflow = _linked_workflow(tmp_path)
+
+    assert workflow.viewer_plan().commands == {
+        0: "echo Good",
+        1: "itksnap Good /data/1.nii.gz",
+    }
+    rows, _constants = workflow.debug_variables()
+    assert _plain(rows["restscore"]) == ["Good", None, "Poor"]
+    workflow.navigate_to("SUB003")
+    assert workflow.viewer_plan().commands == {
+        0: "echo Poor",
+        1: "itksnap Poor /data/3.nii.gz",
+    }
+
+
+def test_associated_column_that_is_empty_or_shares_a_constant_name_stops_the_launch(
+    tmp_path,
+) -> None:
+    executor = _FakeExecutor()
+    workflow = _linked_workflow(
+        tmp_path, initial_easyqcid="SUB002", executor=executor
+    )
+
+    with pytest.raises(QcEmptyValueError) as caught:
+        workflow.launch_viewer()
+    assert caught.value.columns == ("restscore",)
+    assert str(caught.value) == "这一条的列 restscore 为空，命令要用到它，没有启动查看器"
+    assert executor.started == []
+
+    # The rule for list columns: a name that is also a project constant is an error.
+    clashing = _linked_workflow(tmp_path, constants={"restscore": "constant-value"})
+    with pytest.raises(QcSessionError, match="restscore"):
+        clashing.viewer_plan()
+
+
+def test_refresh_association_values_matches_rows_by_easyqcid_and_keeps_the_queue(
+    tmp_path,
+) -> None:
+    workflow = _linked_workflow(tmp_path, initial_easyqcid="SUB002")
+    before, _ = workflow.debug_variables()
+
+    # Keys in another order than the queue: a value follows its entry.
+    workflow.refresh_association_values(
+        pd.DataFrame(
+            {"restscore": pd.array(["Poor", None, "Fair"], dtype="string")},
+            index=pd.Index(["SUB003", "SUB002", "SUB001"], name="easyqcid"),
+        )
+    )
+    rows, _ = workflow.debug_variables()
+    assert rows["easyqcid"].tolist() == before["easyqcid"].tolist()
+    assert _plain(rows["restscore"]) == ["Fair", None, "Poor"]
+    assert workflow.current_easyqcid == "SUB002"
+
+
+def test_refresh_blanks_a_removed_associated_column_and_adds_a_new_one(
+    tmp_path,
+) -> None:
+    from models.qcmodule import QCModule
+
+    workflow = _linked_workflow(tmp_path)
+    workflow.refresh_association_values(
+        pd.DataFrame(
+            {"mask": ["/m/1.nii.gz", "/m/2.nii.gz", "/m/3.nii.gz"]},
+            index=pd.Index(["SUB001", "SUB002", "SUB003"], name="easyqcid"),
+        )
+    )
+    rows, _ = workflow.debug_variables()
+    assert rows.columns.tolist() == ["easyqcid", "image", "restscore", "mask"]
+    assert rows["restscore"].isna().all()
+    assert rows["mask"].tolist() == ["/m/1.nii.gz", "/m/2.nii.gz", "/m/3.nii.gz"]
+
+    workflow.replace_viewer_commands(
+        QCModule.from_legacy_dict({**_module(), "code": "freeview {mask}"})
+    )
+    assert workflow.viewer_plan().commands == {0: "freeview /m/1.nii.gz"}
+    # A command that still uses the removed column names it and does not run.
+    workflow.replace_viewer_commands(
+        QCModule.from_legacy_dict({**_module(), "code": "freeview {restscore}"})
+    )
+    with pytest.raises(QcEmptyValueError) as caught:
+        workflow.viewer_plan()
+    assert caught.value.columns == ("restscore",)
+
+
+def test_session_rejects_unknown_association_columns_and_unkeyed_values(
+    tmp_path,
+) -> None:
+    with pytest.raises(QcSessionError, match="restscore"):
+        _linked_workflow(tmp_path, subjects=_subjects())
+
+    workflow = _linked_workflow(tmp_path)
+    with pytest.raises(TypeError, match="easyqcid"):
+        workflow.refresh_association_values(
+            pd.DataFrame({"easyqcid": ["SUB001"], "restscore": ["Good"]})
+        )
+    with pytest.raises(TypeError):
+        workflow.refresh_association_values("restscore")
+    rows, _ = workflow.debug_variables()
+    assert _plain(rows["restscore"]) == ["Good", None, "Poor"]

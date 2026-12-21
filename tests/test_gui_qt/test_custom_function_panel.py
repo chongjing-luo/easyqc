@@ -319,6 +319,8 @@ def test_formula_editor_and_new_column_dialog_use_custom_functions(qtbot, tmp_pa
     dialog.name_edit.setText("site")
     dialog.editor.set_formula('IFERROR(SITE([easyqcid]), "未知")')
     assert dialog.preview()
+    # The preview is computed in the background: wait for its rows.
+    qtbot.waitUntil(lambda: not dialog.preview_controller.busy, timeout=5000)
     column = [
         header(dialog.preview_table, i)
         for i in range(cols(dialog.preview_table))
