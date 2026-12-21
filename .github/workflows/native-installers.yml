@@ -76,9 +76,14 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
+          # build.py 在冻结前对 libqxcb.so 跑 ldd，缺任何一个系统库就退出。下面第一组
+          # 连同依赖覆盖 Ubuntu 22.04 上 42 个所需包里的 34 个；第二组是其余部分，
+          # 以前靠运行器镜像自带，每次都在冻结的第一秒失败。
           sudo apt-get install --yes --no-install-recommends \
             libegl1 libgl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 \
-            libxcb-render-util0 libxcb-xinerama0 xvfb
+            libxcb-render-util0 libxcb-xinerama0 xvfb \
+            libdbus-1-3 libfontconfig1 libglib2.0-0 libpcre3 \
+            libxcb-image0 libxcb-shape0 libxcb-util1 zlib1g
           curl --fail --location \
             'https://archive.ubuntu.com/ubuntu/pool/universe/x/xcb-util-cursor/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb' \
             --output "$RUNNER_TEMP/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb"
@@ -110,27 +115,62 @@ jobs:
 
       - name: Run packaging contract tests
         shell: bash
-        run: >-
-          python -m pytest
-          tests/test_scripts/test_native_installer_build.py
-          tests/test_scripts/test_native_installer_workflow.py
-          tests/test_packaging_tools
-          -q
+        run: |
+          # 输出留一份；失败时把失败的用例写进注解（公开仓库的注解不登录也能读），
+          # 再以命令自己的退出码退出。
+          set +e
+          python -m pytest \
+            tests/test_scripts/test_native_installer_build.py \
+            tests/test_scripts/test_native_installer_workflow.py \
+            tests/test_packaging_tools \
+            -q -ra 2>&1 | tee "$RUNNER_TEMP/contract-tests.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            if grep -qE '^(FAILED|ERROR) ' "$RUNNER_TEMP/contract-tests.log"; then
+              grep -E '^(FAILED|ERROR) ' "$RUNNER_TEMP/contract-tests.log" | head -n 15 \
+                | perl -pe 's/\r//g; s/%/%25/g; s/^/::error title=Contract test failed::/'
+            else
+              tail -n 12 "$RUNNER_TEMP/contract-tests.log" \
+                | perl -pe 's/\r//g; s/%/%25/g; s/^/::error title=Contract tests did not run::/'
+            fi
+            exit "$status"
+          fi
 
       - name: Freeze Linux application
         if: runner.os == 'Linux'
         shell: bash
-        run: >-
-          python build.py --clean
-          --version "${{ steps.release.outputs.version }}"
-          --linux-cursor-deb "$RUNNER_TEMP/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb"
+        run: |
+          # 同上：输出留底，失败时把最后几行写进注解。
+          set +e
+          python build.py --clean \
+            --version "${{ steps.release.outputs.version }}" \
+            --linux-cursor-deb "$RUNNER_TEMP/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb" \
+            2>&1 | tee "$RUNNER_TEMP/freeze.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Freeze failed::/' \
+              "$RUNNER_TEMP/freeze.log" | grep -v '^::error title=Freeze failed::$' | tail -n 15 || true
+            exit "$status"
+          fi
 
       - name: Freeze Windows or macOS application
         if: runner.os != 'Linux'
         shell: bash
-        run: >-
-          python build.py --clean
-          --version "${{ steps.release.outputs.version }}"
+        run: |
+          # 同上：输出留底，失败时把最后几行写进注解。
+          set +e
+          python build.py --clean \
+            --version "${{ steps.release.outputs.version }}" \
+            2>&1 | tee "$RUNNER_TEMP/freeze.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            perl -pe 's/\e\[[0-9;]*m//g; s/\r//g; s/%/%25/g; s/^/::error title=Freeze failed::/' \
+              "$RUNNER_TEMP/freeze.log" | grep -v '^::error title=Freeze failed::$' | tail -n 15 || true
+            exit "$status"
+          fi
 
       - name: Build native installer and integrity metadata
         shell: bash

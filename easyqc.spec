@@ -22,7 +22,7 @@ import os
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
 _PROJECT_ROOT = Path(SPECPATH)
 _is_linux = sys.platform.startswith("linux")
@@ -69,6 +69,21 @@ hiddenimports = [
     # --- pandas ---
     "pandas._libs.tslibs",
 ]
+# --- Excel readers ---
+# pandas imports xlrd and openpyxl by name only when a workbook is opened, so
+# PyInstaller's analysis never sees them: collected here, or the installed app
+# cannot open .xls / .xlsx.  collect_submodules answers an empty list, without a
+# warning, for a package that is not installed, so that is checked first: a
+# build environment without them (an outdated build lock) stops here instead of
+# turning out such an installer.
+import importlib.util
+for _reader in ("xlrd", "openpyxl"):
+    if importlib.util.find_spec(_reader) is None:
+        raise RuntimeError(
+            "the Excel readers xlrd and openpyxl are not installed in the build "
+            f"environment ({_reader} is missing); install them from packaging/locks"
+        )
+    hiddenimports += collect_submodules(_reader)
 
 # ============== data files ==============
 datas = copy_metadata("platformdirs")

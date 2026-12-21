@@ -33,25 +33,28 @@ TARGET_TRIPLES: Mapping[str, str] = MappingProxyType(
 
 APPROVED_TARGET_LOCK_SHA256: Mapping[str, Mapping[str, str]] = MappingProxyType(
     {
+        # 2026-12-21: every lock gained et-xmlfile, openpyxl and xlrd, which
+        # requirements.txt has listed since 2026-10-22 and a frozen build needs
+        # to open Excel files.
         "linux-x86_64": MappingProxyType(
             {
-                "runtime": "430b04a9a9311de9241fb914765e9ff1480c8d6c1377b2137ecb9e27973561b0",
-                "build": "cce2a707233ba5eb4b97af405fa4c6e3a7c6ba9e39a2317bdafc5c15494122c6",
-                "test": "72ed47ed6b911f3f9951c491f68bb452feb8d3926e8dba3137b9186300fce05b",
+                "runtime": "e2ee9987350a3dc166826ddf6eae138da9a976c6be10bf1430722016727558fc",
+                "build": "1348b0176fc80e9a201b9c7f020bba0136739dcaf0044b3c4807196c571f6aa0",
+                "test": "5c74146a1e74bae298f287e2fb684f9e9859b99d63ccfe57219aadf2e8a981f7",
             }
         ),
         "windows-x86_64": MappingProxyType(
             {
-                "runtime": "430b04a9a9311de9241fb914765e9ff1480c8d6c1377b2137ecb9e27973561b0",
-                "build": "4f7c11404475759d0ba83144203ba7bc62027627b31d7bb29530408920baac96",
-                "test": "25a8a04d4c34c935391d53d5b648f0d3e8c932b1a6054ef2835e487d32fa760b",
+                "runtime": "e2ee9987350a3dc166826ddf6eae138da9a976c6be10bf1430722016727558fc",
+                "build": "419fb11bb0ae688934bd8958c0774f915952962313b1ee9453b12b523f84e9a0",
+                "test": "ae065fa6736bed03f3f5ac086d41ae27dafb15514de6a8998c29603783777427",
             }
         ),
         "macos-arm64": MappingProxyType(
             {
-                "runtime": "430b04a9a9311de9241fb914765e9ff1480c8d6c1377b2137ecb9e27973561b0",
-                "build": "f67ddf95fa08831a7d704de569794be9e21eb56d6be9948ee31102b974068d6f",
-                "test": "72ed47ed6b911f3f9951c491f68bb452feb8d3926e8dba3137b9186300fce05b",
+                "runtime": "e2ee9987350a3dc166826ddf6eae138da9a976c6be10bf1430722016727558fc",
+                "build": "4b4760bef73988df7c10c5622fa15d4ccdb79e7a273f1521c8c333d859631550",
+                "test": "5c74146a1e74bae298f287e2fb684f9e9859b99d63ccfe57219aadf2e8a981f7",
             }
         ),
     }
