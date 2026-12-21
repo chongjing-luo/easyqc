@@ -71,3 +71,13 @@ projects/*/RatingFiles/*.lock
 /Tmp/
 /Claude outputs/
 /gl
+# 做功能时留下的合成数据验证记录：pytest 不运行它们，自动测试已覆盖同样的行为；只留在本机
+/tests/notebooks/
+# 旧版手册的 7 章：已被现在的 17 章手册（另加附录）取代，不在手册目录里，没有文档链接到它们；只留在本机
+/docs/manual/01-quickstart.md
+/docs/manual/02-project-and-data.md
+/docs/manual/03-configure-module.md
+/docs/manual/04-run-qc.md
+/docs/manual/05-results-export.md
+/docs/manual/06-faq.md
+/docs/manual/07-appendix-files.md
