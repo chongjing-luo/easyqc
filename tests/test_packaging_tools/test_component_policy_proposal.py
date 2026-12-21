@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from packaging_tools.artifact_manifest import create_artifact_manifest
+from packaging_tools import component_evidence_io
 from packaging_tools.component_policy_proposal import (
     PROPOSAL_REPORT_SCHEMA,
     ComponentDecision,
@@ -17,6 +18,14 @@ from packaging_tools.component_policy_proposal import (
     propose_component_policy_notice_batch,
 )
 from packaging_tools.contracts import canonical_json_bytes, sha256_file
+
+
+# The proposal captures evidence through directory descriptors with O_NOFOLLOW,
+# which Windows does not provide (the capture refuses to run there).
+requires_openat = pytest.mark.skipif(
+    not component_evidence_io._SUPPORTS_OPENAT,
+    reason="component evidence capture needs descriptor-relative no-follow I/O",
+)
 
 
 COMPONENT_ID = "library:alpha@1.0.0"
@@ -301,6 +310,7 @@ def _reload_receipt(authority: SyntheticAuthority) -> str:
     return sha256_file(authority.receipt_path)
 
 
+@requires_openat
 def test_complete_named_batch_is_deterministic_and_exact(tmp_path: Path) -> None:
     authority = _authority(tmp_path / "authority")
     first_root = tmp_path / "first"
@@ -353,6 +363,7 @@ def test_complete_named_batch_is_deterministic_and_exact(tmp_path: Path) -> None
     assert report_bytes == canonical_json_bytes(report)
 
 
+@requires_openat
 def test_missing_or_ambiguous_decision_is_blocked_without_inference(
     tmp_path: Path,
 ) -> None:
