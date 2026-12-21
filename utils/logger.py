@@ -5,7 +5,6 @@ EasyQC 日志和错误处理系统
 提供统一的日志记录和错误报告功能
 """
 
-import io
 import logging
 import os
 import sys
@@ -134,17 +133,27 @@ def _logging_warning(decision: LogDirectoryDecision, problem: str) -> str:
     )
 
 
-def _tolerate_unencodable_console_text(stream: object) -> None:
-    """Let a console stream write characters its encoding cannot represent.
+class _ConsoleHandler(logging.StreamHandler):
+    """Write to the console, showing characters its encoding cannot hold as escapes.
 
     A Windows console or pipe that is not UTF-8 (cp1252 on an English system)
     would otherwise turn every log line holding such a character into a
-    ``logging`` error, printed to stderr with the line itself.  The file log
-    is UTF-8 and unaffected.
+    ``logging`` error, printed to stderr with the line itself.  The file log is
+    UTF-8 and unaffected.
     """
 
-    if isinstance(stream, io.TextIOWrapper) and stream.errors == "strict":
-        stream.reconfigure(errors="backslashreplace")
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            stream = self.stream
+            message = self.format(record)
+            encoding = getattr(stream, "encoding", None) or "utf-8"
+            message = message.encode(encoding, "backslashreplace").decode(encoding)
+            stream.write(message + self.terminator)
+            self.flush()
+        except RecursionError:
+            raise
+        except Exception:
+            self.handleError(record)
 
 
 class EasyQCLogger:
@@ -185,12 +194,10 @@ class EasyQCLogger:
         self.date_format = "%Y-%m-%d %H:%M:%S"
         self.logger.setLevel(logging.DEBUG)
 
-        _tolerate_unencodable_console_text(sys.stdout)
-        _tolerate_unencodable_console_text(sys.stderr)
         stream = sys.stdout if sys.stdout is not None else sys.stderr
         stream_logging_enabled = stream is not None
         if stream is not None:
-            console_handler = logging.StreamHandler(stream)
+            console_handler = _ConsoleHandler(stream)
             console_handler.setLevel(logging.INFO)
             console_formatter = logging.Formatter("%(levelname)s - %(message)s")
             console_handler.setFormatter(console_formatter)
