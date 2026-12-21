@@ -28,6 +28,11 @@ from models.qcmodule import QCModule, ordered_command_groups
 from models.rating import Rating
 
 
+# Joins the checked tag labels of a queue item (as stored labels, not
+# translated) in ``queue_summary``.
+QUEUE_TAG_SEPARATOR = "、"
+
+
 class QcSessionError(RuntimeError):
     """Raised when an interactive QC session cannot complete an action."""
 
@@ -50,7 +55,7 @@ class QcEmptyValueError(QcSessionError):
         )
 
 
-def _is_empty_cell(value: Any) -> bool:
+def is_empty_cell(value: Any) -> bool:
     """A list cell that would be written into a command as nan/None/<NA> or nothing."""
 
     if value is None:
@@ -63,6 +68,9 @@ def _is_empty_cell(value: Any) -> bool:
         return False
 
 
+_is_empty_cell = is_empty_cell
+
+
 @dataclass(frozen=True)
 class ViewerPlan:
     rendered_template: str
@@ -71,6 +79,109 @@ class ViewerPlan:
     shell: bool = False
     # 多命令组模块逐命令的 Shell 标志；None = 全部使用 shell（旧单模板格式）。
     shells: dict[int, bool] | None = None
+
+
+@dataclass(frozen=True)
+class RenderedViewerCommands:
+    """The commands one entry's viewer would run, before anything starts."""
+
+    rendered_template: str
+    commands: dict[int, str]
+    # Per-command Shell flags for command-group modules; None for the legacy
+    # single-template format, whose mode is the module's ``interper``.
+    shells: dict[int, bool] | None
+
+
+def require_viewer_template(module: QCModule) -> None:
+    """Raise when the module has no command to run."""
+
+    if module.commands:
+        if not any(
+            (group.code or "").strip()
+            for group in ordered_command_groups(module.commands)
+        ):
+            raise QcSessionError("The QC module has no viewer command template")
+    elif not (module.code or "").strip():
+        raise QcSessionError("The QC module has no viewer command template")
+
+
+def render_viewer_commands(
+    module: QCModule,
+    row_values: Mapping[str, Any],
+    constants: Mapping[str, Any],
+    *,
+    code_executor: CodeExecutor | Any,
+) -> RenderedViewerCommands:
+    """Expand one module's commands for one list entry.
+
+    The single rendering path for both a QC session and the command
+    debugger, so what the debugger shows is what QC runs: list columns and
+    project constants are the variables, a name present in both is an
+    error, and a used column that is empty for this entry stops the launch.
+    Nothing is started and nothing is written.
+    """
+
+    require_viewer_template(module)
+    uses_groups = bool(module.commands)
+    groups = ordered_command_groups(module.commands) if uses_groups else []
+    template = "" if uses_groups else (module.code or "").strip()
+    collisions = sorted(set(map(str, row_values)) & set(map(str, constants)))
+    if collisions:
+        raise QcSessionError(
+            "Viewer variables conflict between project constants and "
+            f"list columns: {collisions}"
+        )
+    used_templates = (
+        [group.code or "" for group in groups] if uses_groups else [template]
+    )
+    used_names = set().union(
+        *(template_variable_names(text) for text in used_templates)
+    )
+    empty = tuple(
+        str(name)
+        for name, value in row_values.items()
+        if str(name) in used_names and _is_empty_cell(value)
+    )
+    if empty:
+        raise QcEmptyValueError(empty)
+    variables = {**row_values, **constants}
+    shells: dict[int, bool] | None = None
+    if uses_groups:
+        rendered_parts: list[str] = []
+        commands: dict[int, str] = {}
+        shells = {}
+        for group in groups:
+            code = (group.code or "").strip()
+            if not code:
+                continue
+            part_text, part_commands = code_executor.render_command_plan(
+                code, variables
+            )
+            for command in part_commands.values():
+                index = len(commands)
+                commands[index] = command
+                shells[index] = group.interper == "shell"
+            rendered_parts.append(part_text)
+        rendered = ";|".join(rendered_parts)
+    else:
+        rendered, commands = code_executor.render_command_plan(template, variables)
+    if not commands:
+        raise QcSessionError("Viewer template produced no commands")
+    invalid_command_indices = [
+        key
+        for key in commands
+        if (
+            not isinstance(key, int)
+            or isinstance(key, bool)
+            or key < 0
+        )
+    ]
+    if invalid_command_indices:
+        raise QcSessionError(
+            "Viewer template produced invalid command indices: "
+            f"{invalid_command_indices!r}"
+        )
+    return RenderedViewerCommands(rendered, dict(commands), shells)
 
 
 class QcWorkflowService:
@@ -88,9 +199,10 @@ class QcWorkflowService:
         initial_easyqcid: str | None = None,
         event_bus: EventBus | None = None,
         event_context: Mapping[str, Any] | None = None,
-        queue_summaries: Mapping[str, tuple[str, str]] | None = None,
+        queue_summaries: Mapping[str, tuple[Any, ...]] | None = None,
         initial_read_only: bool = False,
         historical_rating_payload: Mapping[str, Any] | None = None,
+        association_columns: tuple[str, ...] = (),
     ) -> None:
         if not isinstance(subjects, pd.DataFrame):
             raise TypeError("QC subjects must be a pandas DataFrame")
@@ -106,6 +218,13 @@ class QcWorkflowService:
         )
         self._source = subjects.copy(deep=True)
         self._subject_ids = self._validated_subject_ids(self._source)
+        # Columns "结果关联" brought along (``ProjectContextSnapshot.module_table``)
+        # are read like list columns; they are the only ones
+        # ``refresh_association_values`` updates.
+        self._association_columns = self._validated_association_columns(
+            self._source,
+            association_columns,
+        )
         self._subject_index = {
             identity: index for index, identity in enumerate(self._subject_ids)
         }
@@ -115,7 +234,9 @@ class QcWorkflowService:
         self._code_executor = code_executor or CodeExecutor()
         self._event_bus = event_bus
         self._event_context = dict(event_context or {})
-        self._queue_summaries = self._validated_queue_summaries(queue_summaries)
+        self._queue_summaries, self._queue_tag_flags = (
+            self._validated_queue_summaries(queue_summaries)
+        )
         self._initial_read_only = initial_read_only
         self._historical_rating_payload = (
             deepcopy(dict(historical_rating_payload))
@@ -215,28 +336,84 @@ class QcWorkflowService:
             )
         return identities
 
+    @staticmethod
+    def _validated_association_columns(
+        source: pd.DataFrame,
+        columns: tuple[str, ...],
+    ) -> tuple[str, ...]:
+        if any(not isinstance(name, str) for name in columns):
+            raise TypeError("association columns must be strings")
+        missing = sorted(set(columns) - set(map(str, source.columns)))
+        if missing:
+            raise QcSessionError(
+                f"QC subject table is missing association columns: {missing}"
+            )
+        return tuple(columns)
+
     def _validated_queue_summaries(
         self,
-        summaries: Mapping[str, tuple[str, str]] | None,
-    ) -> dict[str, tuple[str, str]]:
+        summaries: Mapping[str, tuple[Any, ...]] | None,
+    ) -> tuple[dict[str, tuple[str, str]], dict[str, tuple[bool, ...]]]:
+        """Return (score/tag text, per-tag states) per queue identity.
+
+        Each summary is ``(score text, tag text)`` or ``(score text, tag
+        text, tag states)``; the states are one bool per module tag, in the
+        module's tag order. Without states they are read back from the tag
+        text.
+        """
+
         if summaries is None:
-            return {}
+            return {}, {}
         if not isinstance(summaries, Mapping):
             raise TypeError("QC queue summaries must be a mapping")
+        tag_count = len(self._module_template.get("tags") or {})
         normalized: dict[str, tuple[str, str]] = {}
+        flags: dict[str, tuple[bool, ...]] = {}
         for raw_identity, raw_summary in summaries.items():
             identity = self._validated_easyqcid(raw_identity)
             if identity not in self._subject_index:
                 raise QcIdentityError(
                     f"QC queue summary contains an unknown easyqcid: {identity}"
                 )
-            if not isinstance(raw_summary, (tuple, list)) or len(raw_summary) != 2:
+            if not isinstance(raw_summary, (tuple, list)) or len(raw_summary) not in (2, 3):
                 raise TypeError("Each QC queue summary must contain score and tag text")
             normalized[identity] = (
                 self._summary_text(raw_summary[0]),
                 self._summary_text(raw_summary[1]),
             )
-        return normalized
+            if len(raw_summary) == 3:
+                states = raw_summary[2]
+                if (
+                    not isinstance(states, (tuple, list))
+                    or len(states) != tag_count
+                    or any(type(state) is not bool for state in states)
+                ):
+                    raise TypeError(
+                        "QC queue tag states must be one bool per module tag"
+                    )
+                flags[identity] = tuple(states)
+            else:
+                flags[identity] = self._tag_flags_from_text(normalized[identity][1])
+        return normalized, flags
+
+    def _tag_flags_from_text(self, text: str) -> tuple[bool, ...]:
+        """Read per-tag states back from checked labels joined in tag order."""
+
+        labels = [
+            str((tag or {}).get("label") or "").strip()
+            for tag in (self._module_template.get("tags") or {}).values()
+        ]
+        remaining = str(text)
+        states = []
+        for label in labels:
+            matched = bool(label) and (
+                remaining == label
+                or remaining.startswith(label + QUEUE_TAG_SEPARATOR)
+            )
+            states.append(matched)
+            if matched:
+                remaining = remaining[len(label) + len(QUEUE_TAG_SEPARATOR):]
+        return tuple(states)
 
     @staticmethod
     def _summary_text(value: Any) -> str:
@@ -269,11 +446,33 @@ class QcWorkflowService:
         return bool(self._session_read_only_reasons or self._case_read_only_reasons)
 
     @property
-    def read_only_reason(self) -> str:
-        reasons = dict.fromkeys(
-            (*self._session_read_only_reasons, *self._case_read_only_reasons)
+    def has_viewer_command(self) -> bool:
+        """Whether the module defines a viewer command to run for each item.
+
+        Modules without one (rating-only, e.g. a new project's ``example``)
+        are valid; QC start and navigation then open no viewer.
+        """
+
+        if self._working_module.commands:
+            return any(
+                (group.code or "").strip()
+                for group in ordered_command_groups(self._working_module.commands)
+            )
+        return bool((self._working_module.code or "").strip())
+
+    @property
+    def read_only_reasons(self) -> tuple[str, ...]:
+        """Distinct reasons this session/item is read-only, session first."""
+
+        return tuple(
+            dict.fromkeys(
+                (*self._session_read_only_reasons, *self._case_read_only_reasons)
+            )
         )
-        return "; ".join(reasons)
+
+    @property
+    def read_only_reason(self) -> str:
+        return "; ".join(self.read_only_reasons)
 
     @property
     def dirty(self) -> bool:
@@ -286,12 +485,29 @@ class QcWorkflowService:
             for score in module.scores.values()
             if score.value is not None and str(score.value).strip()
         )
-        tags = "、".join(
+        tags = QUEUE_TAG_SEPARATOR.join(
             str(tag.label).strip()
             for tag in module.tags.values()
             if tag.value and str(tag.label).strip()
         )
         return scores, tags
+
+    def queue_tag_flags(self, easyqcid: str) -> tuple[bool, ...]:
+        """Whether each module tag is checked for one queue identity.
+
+        One bool per tag, in the module's tag order; the current item uses
+        the live draft, like :meth:`queue_summary`.
+        """
+
+        identity = self._validated_easyqcid(easyqcid)
+        if identity not in self._subject_index:
+            raise QcIdentityError(f"Unknown QC easyqcid: {identity}")
+        if identity == self.current_easyqcid:
+            return tuple(bool(tag.value) for tag in self._working_module.tags.values())
+        flags = self._queue_tag_flags.get(identity)
+        if flags is None:
+            return (False,) * len(self._module_template.get("tags") or {})
+        return flags
 
     def queue_summary(self, easyqcid: str) -> tuple[str, str]:
         """Return detached score/tag display text for one exact queue identity."""
@@ -433,91 +649,36 @@ class QcWorkflowService:
             self._dirty = True
 
     def viewer_plan(self) -> ViewerPlan:
-        uses_groups = bool(self._working_module.commands)
-        groups = (
-            ordered_command_groups(self._working_module.commands)
-            if uses_groups
-            else []
-        )
-        if uses_groups:
-            if not any((group.code or "").strip() for group in groups):
-                raise QcSessionError("The QC module has no viewer command template")
-        else:
-            template = (self._working_module.code or "").strip()
-            if not template:
-                raise QcSessionError("The QC module has no viewer command template")
+        require_viewer_template(self._working_module)
         row = self._source.iloc[self._current_index]
         if row["easyqcid"] != self.current_easyqcid:
             raise QcIdentityError("Current easyqcid no longer resolves to its stable source row")
-        collisions = sorted(
-            set(map(str, row.index)) & set(map(str, self._constants))
+        rendered = render_viewer_commands(
+            self._working_module,
+            row.to_dict(),
+            self._constants,
+            code_executor=self._code_executor,
         )
-        if collisions:
-            raise QcSessionError(
-                "Viewer variables conflict between project constants and "
-                f"list columns: {collisions}"
-            )
-        row_values = row.to_dict()
-        used_templates = (
-            [group.code or "" for group in groups] if uses_groups else [template]
-        )
-        used_names = set().union(
-            *(template_variable_names(text) for text in used_templates)
-        )
-        empty = tuple(
-            str(name)
-            for name in row.index
-            if str(name) in used_names and _is_empty_cell(row_values[name])
-        )
-        if empty:
-            raise QcEmptyValueError(empty)
-        variables = {**row_values, **self._constants}
-        shells: dict[int, bool] | None = None
-        if uses_groups:
-            rendered_parts: list[str] = []
-            commands: dict[int, str] = {}
-            shells = {}
-            for group in groups:
-                code = (group.code or "").strip()
-                if not code:
-                    continue
-                part_text, part_commands = self._code_executor.render_command_plan(
-                    code, variables
-                )
-                for key, command in part_commands.items():
-                    index = len(commands)
-                    commands[index] = command
-                    shells[index] = group.interper == "shell"
-                rendered_parts.append(part_text)
-            rendered = ";|".join(rendered_parts)
-        else:
-            rendered, commands = self._code_executor.render_command_plan(template, variables)
-        if not commands:
-            raise QcSessionError("Viewer template produced no commands")
-        invalid_command_indices = [
-            key
-            for key in commands
-            if (
-                not isinstance(key, int)
-                or isinstance(key, bool)
-                or key < 0
-            )
-        ]
-        if invalid_command_indices:
-            raise QcSessionError(
-                "Viewer template produced invalid command indices: "
-                f"{invalid_command_indices!r}"
-            )
-        self._working_module.code_exe = {str(key): command for key, command in commands.items()}
+        self._working_module.code_exe = {
+            str(key): command for key, command in rendered.commands.items()
+        }
         return ViewerPlan(
-            rendered_template=rendered,
-            commands=dict(commands),
+            rendered_template=rendered.rendered_template,
+            commands=dict(rendered.commands),
             control=bool(self._module_template.get("control")),
             shell=self._working_module.interper == "shell",
-            shells=shells,
+            shells=rendered.shells,
         )
 
-    def launch_viewer(self) -> list[Any]:
+    def launch_viewer(self, *, wait_for_startup: bool = True) -> list[Any]:
+        """Start the current item's viewer commands.
+
+        ``wait_for_startup=False`` returns once the commands are started; a
+        command that then fails at once is reported by
+        :meth:`check_viewer_startup` (the QC window calls it after the
+        startup window), so moving to the next item is not held up.
+        """
+
         self._require_active()
         previous_code_exe = deepcopy(self._working_module.code_exe)
         plan = self.viewer_plan()
@@ -533,6 +694,9 @@ class QcWorkflowService:
             )
             for command_key in plan.commands
         }
+        deferred = {}
+        if not wait_for_startup and isinstance(self._code_executor, CodeExecutor):
+            deferred["defer_startup_check"] = True
         try:
             return list(
                 self._code_executor.start_commands(
@@ -541,6 +705,7 @@ class QcWorkflowService:
                     output_contexts=output_contexts,
                     shell=plan.shell,
                     shells=plan.shells,
+                    **deferred,
                 )
             )
         except Exception:
@@ -548,11 +713,171 @@ class QcWorkflowService:
             self._code_executor.close_current_processes()
             raise
 
+    def check_viewer_startup(self) -> tuple[str, ...]:
+        """Report commands started without waiting that failed at once.
+
+        Returns one error message per failed command (none when all
+        started); their output is in this session's command output.
+        """
+
+        confirm = getattr(self._code_executor, "confirm_pending_startup", None)
+        if confirm is None or self._closed:
+            return ()
+        return tuple(confirm())
+
+    @property
+    def viewer_startup_pending(self) -> bool:
+        return bool(getattr(self._code_executor, "startup_check_pending", False))
+
+    def relaunch_viewer(self, *, wait_for_startup: bool = True) -> list[Any]:
+        """Run the current item's viewer again (double-click on the current item).
+
+        Follows the same policy as moving to another item: with the module's
+        ``control`` switch on, viewers this session started are closed first;
+        with it off they stay open.
+        """
+
+        self._require_active()
+        if bool(self._module_template.get("control")):
+            self._code_executor.close_current_processes()
+        return self.launch_viewer(wait_for_startup=wait_for_startup)
+
+    def debug_variables(self) -> tuple[pd.DataFrame, dict[str, Any]]:
+        """This session's queue rows (in queue order) and project constants.
+
+        What the command debugger lists and fills in when it is opened from
+        this QC window. Copies: the session's own data cannot be changed.
+        """
+
+        self._require_active()
+        return self._source.copy(deep=True), dict(self._constants)
+
+    def debug_launch(
+        self, easyqcid: str, module: QCModule, *, wait_for_startup: bool = True
+    ) -> list[Any]:
+        """Run ``module``'s viewer commands for one queue entry (debugger).
+
+        The entry need not be the current one and the session does not move.
+        Like moving to an entry, the module's ``control`` switch decides
+        whether the viewers this session started are closed first; the
+        commands come from ``module`` (the debugger's possibly unsaved
+        edit), the variables from this session's row and constants.
+        ``wait_for_startup=False`` is as in :meth:`launch_viewer`: the call
+        returns once the commands are started and a command that fails at
+        once is reported by :meth:`check_viewer_startup`.
+        """
+
+        self._require_active()
+        if not isinstance(module, QCModule):
+            raise TypeError("debug_launch requires QCModule")
+        position = self._subject_index.get(str(easyqcid))
+        if position is None:
+            raise QcIdentityError(f"{easyqcid} is not in this QC queue")
+        row = self._source.iloc[position]
+        rendered = render_viewer_commands(
+            module,
+            row.to_dict(),
+            self._constants,
+            code_executor=self._code_executor,
+        )
+        # With control on, start_commands closes this session's viewers first.
+        control = bool(self._module_template.get("control"))
+        rater = "" if self._working_module.rater is None else self._working_module.rater
+        deferred = (
+            {"defer_startup_check": True}
+            if not wait_for_startup and isinstance(self._code_executor, CodeExecutor)
+            else {}
+        )
+        return list(
+            self._code_executor.start_commands(
+                rendered.commands,
+                control=control,
+                output_contexts={
+                    key: ViewerExecutionContext(
+                        module_name=self._working_module.name,
+                        rater=rater,
+                        easyqcid=str(easyqcid),
+                        command_index=key,
+                    )
+                    for key in rendered.commands
+                },
+                shell=module.interper == "shell",
+                shells=rendered.shells,
+                **deferred,
+            )
+        )
+
+    def close_viewers(self) -> None:
+        """Close the viewers this session started (debugger "Stop")."""
+
+        self._require_active()
+        self._code_executor.close_current_processes()
+
+    def replace_viewer_commands(self, module: QCModule) -> None:
+        """Use ``module``'s saved commands from the next viewer launch on.
+
+        Called after the commands were saved to the module configuration
+        while this window was open. Only the commands and their execution
+        mode change; scores, tags, the draft and open viewers stay.
+        """
+
+        self._require_active()
+        if not isinstance(module, QCModule):
+            raise TypeError("replace_viewer_commands requires QCModule")
+        payload = module.to_legacy_dict()
+        for key in ("commands", "code", "interper"):
+            if key in payload:
+                self._module_template[key] = deepcopy(payload[key])
+            else:
+                self._module_template.pop(key, None)
+        self._working_module.commands = deepcopy(module.commands)
+        self._working_module.code = module.code
+        self._working_module.interper = module.interper
+
+    def refresh_association_values(self, values: pd.DataFrame) -> None:
+        """Update this session's associated columns from a newer snapshot.
+
+        ``values`` is the new snapshot's ``association_values``: its associated
+        columns keyed by ``easyqcid``. Each queue row takes its entry's new
+        value. The queue, the current entry, the draft and open viewers do not
+        change. A column the project no longer has stays, emptied, so a command
+        that still uses it stops with the usual empty-column message; a column
+        the project gained is filled in.
+        """
+
+        self._require_active()
+        if (
+            not isinstance(values, pd.DataFrame)
+            or values.index.name != "easyqcid"
+            or values.columns.has_duplicates
+        ):
+            raise TypeError("associated values must be a DataFrame keyed by easyqcid")
+        for column in dict.fromkeys(
+            (*self._association_columns, *map(str, values.columns))
+        ):
+            if column in values.columns:
+                self._source[column] = self._source["easyqcid"].map(values[column])
+            else:
+                self._source[column] = pd.NA
+        self._association_columns = tuple(map(str, values.columns))
+
     def command_output_since(self, after_sequence: int) -> CommandOutputBatch:
         """Return one immutable executor-owned output snapshot."""
 
         self._require_active()
         return self._code_executor.command_output_since(after_sequence)
+
+    def running_commands(self) -> tuple[Any, ...]:
+        """Viewer commands of this session that EasyQC still tracks."""
+
+        self._require_active()
+        return tuple(self._code_executor.running_commands())
+
+    def stop_commands(self, execution_ids) -> int:
+        """Stop selected viewer commands of this session (manual cleanup)."""
+
+        self._require_active()
+        return int(self._code_executor.stop_commands(execution_ids))
 
     def save(self) -> Path:
         self._require_writable()
@@ -580,6 +905,9 @@ class QcWorkflowService:
             raise
         self._queue_summaries[self.current_easyqcid] = self._module_summary(
             self._working_module
+        )
+        self._queue_tag_flags[self.current_easyqcid] = tuple(
+            bool(tag.value) for tag in self._working_module.tags.values()
         )
         self._dirty = False
         if self._event_bus is not None:
@@ -666,6 +994,7 @@ class QcWorkflowService:
 
 
 __all__ = [
+    "QUEUE_TAG_SEPARATOR",
     "QcEmptyValueError",
     "QcIdentityError",
     "QcReadOnlyError",

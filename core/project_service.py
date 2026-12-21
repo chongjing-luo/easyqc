@@ -18,7 +18,7 @@ from core.module_repository import (
 from models.project import Project, ProjectRegistry
 from core.rating_identity import validate_module_name, validate_rater
 from models.qcmodule import QCModule, Score, Tag
-from utils.file_utils import FileUtils
+from utils.file_utils import FileUtils, unparsable_reason
 from utils.validators import validate_project_name
 
 
@@ -50,9 +50,20 @@ class ProjectDiskStateConflictError(ProjectStateConflictError):
     """Disk settings diverged from memory; additive flows may reload+retry."""
 
 
+def _without_module_mirror(settings: object) -> object:
+    """``settings`` without ``qcmodule``, the section that only mirrors ``modules/``."""
+
+    if not isinstance(settings, dict):
+        return settings
+    return {key: value for key, value in settings.items() if key != "qcmodule"}
+
+
 class ProjectService:
     def __init__(self, registry_path: Path, event_bus: EventBus | None = None) -> None:
         self.registry_path = Path(registry_path)
+        # ``projects.json`` as this process last read or wrote it, ``None`` when
+        # there was none. Every registry write is reconciled against it.
+        self._registry_on_disk: dict[str, Any] | None = None
         self.registry = self._load_registry()
         self.current: Project | None = None
         self._settings: dict[str, Any] = {}
@@ -155,14 +166,27 @@ class ProjectService:
         """Read one project candidate without mutating active service state."""
 
         if name not in self.registry.projects:
-            raise KeyError(name)
+            raise ValueError(
+                f"项目列表里没有项目“{name}”。projects.json 可能被手动改过，"
+                "请到“项目管理”里重新导入。"
+            )
         return self._prepare_project(self.registry.projects[name])
 
     def _prepare_project(self, project: Project) -> PreparedProjectLoad:
         """Validate one project directory without registry or active-state writes."""
 
+        if not project.path.is_dir():
+            # The whole folder is gone (moved or renamed): say so with the
+            # sentence a missing modules folder gets.
+            raise FileNotFoundError(
+                f"项目文件夹不在原来的位置：{project.path}。"
+                "请在“项目管理”里重新导入，或把文件夹改回去"
+            )
         if not project.settings_path.exists():
-            raise FileNotFoundError(project.settings_path)
+            raise FileNotFoundError(
+                f"找不到项目的设置文件：{project.settings_path}。"
+                "请到“项目管理”里重新导入这个项目。"
+            )
 
         # Read and validate the candidate before changing the active pair.  A
         # damaged settings file must never leave ``current`` pointing at the
@@ -176,7 +200,7 @@ class ProjectService:
             )
         repository = self._module_repository(project)
         if not repository.root.is_dir():
-            raise ValueError(f"schema-v3 项目缺少模块目录: {repository.root}")
+            raise ValueError(self._missing_module_dir_message(repository))
         records = self._strict_project_module_records(repository)
         candidate_settings["qcmodule"] = repository.settings_mapping(records)
         return PreparedProjectLoad(project=project, settings=deepcopy(candidate_settings))
@@ -296,7 +320,11 @@ class ProjectService:
 
         module = self.default_module(name, label)
         modules = self._settings.setdefault("qcmodule", {})
-        insert_index = index or (max([int(key) for key in modules.keys()] or [0]) + 1)
+        insert_index = (
+            index
+            if index is not None
+            else (max([int(key) for key in modules.keys()] or [0]) + 1)
+        )
         self._settings["qcmodule"] = self.add_key(modules, insert_index, module.to_legacy_dict())
         self._notify("modules_changed")
         return module
@@ -304,8 +332,6 @@ class ProjectService:
     def remove_module(self, name: str) -> None:
         self._require_current_project()
         modules = self._settings.get("qcmodule", {})
-        if len(modules) <= 1:
-            raise ValueError("至少保留一个 QC 模块")
         index = next((key for key, module in modules.items() if module.get("name") == name), None)
         if index is None:
             raise KeyError(name)
@@ -523,14 +549,12 @@ class ProjectService:
         ]
 
     def can_delete_module(self) -> bool:
-        return len(self._settings.get("qcmodule", {})) > 1
+        return bool(self._settings.get("qcmodule", {}))
 
     def delete_module(self, index: int) -> None:
         """Delete by numeric index (dialogs passes index). Reindexes remaining."""
         self._require_current_project()
         modules = self._settings.get("qcmodule", {})
-        if len(modules) <= 1:
-            raise ValueError("至少保留一个 QC 模块")
         key = str(index)
         if key not in modules:
             raise KeyError(index)
@@ -575,8 +599,8 @@ class ProjectService:
         modules = prepared.get("qcmodule")
         if not isinstance(constants, dict):
             raise ValueError("constants 必须是对象")
-        if not isinstance(modules, dict) or not modules:
-            raise ValueError("至少保留一个 QC 模块")
+        if not isinstance(modules, dict):
+            raise ValueError("qcmodule 必须是对象")
         names: list[str] = []
         for key, payload in sorted(modules.items(), key=lambda item: int(item[0])):
             if str(int(key)) != str(key):
@@ -613,24 +637,37 @@ class ProjectService:
                 )
             if self._settings != expected.settings:
                 raise ProjectStateConflictError(
-                    "Project settings changed in memory before commit"
+                    "项目设置在这次保存开始之后被另一个操作改过，这次没有保存。请再保存一次。"
                 )
 
             repository = self._module_repository(current)
+            # Saving republishes the whole catalog. One that is gone must be
+            # reported as missing, not rebuilt from memory or blamed on rating
+            # ownership.
+            if not repository.root.is_dir():
+                raise ValueError(self._missing_module_dir_message(repository))
             with repository.project_write_lock():
                 disk_settings = FileUtils.safe_json_load(current.settings_path)
-                if disk_settings != expected.settings:
+                # ``qcmodule`` is left out: it only mirrors the modules folder,
+                # which the next comparison checks against the catalog itself.
+                # A mirror that a module file added or deleted by hand leaves
+                # behind would otherwise refuse every save, for good.
+                if _without_module_mirror(disk_settings) != _without_module_mirror(
+                    expected.settings
+                ):
                     raise ProjectDiskStateConflictError(
-                        "Project settings changed on disk before commit"
+                        "项目设置在这次保存开始之前被改过（可能是在 EasyQC 之外编辑的，"
+                        "或另一个窗口保存的），这次没有保存。请先点“刷新项目”，再保存。"
                     )
-                if repository.root.exists():
-                    disk_modules = repository.settings_mapping(
-                        self._strict_project_module_records(repository)
+                disk_modules = repository.settings_mapping(
+                    self._strict_project_module_records(repository)
+                )
+                if disk_modules != expected.settings.get("qcmodule"):
+                    raise ProjectDiskStateConflictError(
+                        "项目的模块目录在这次保存开始之前被改过"
+                        "（可能是在 EasyQC 之外添加、删除或改动了模块文件），"
+                        "这次没有保存。请先点“刷新项目”，再保存。"
                     )
-                    if disk_modules != expected.settings.get("qcmodule"):
-                        raise ProjectDiskStateConflictError(
-                            "Project module catalog changed before settings commit"
-                        )
 
                 previous = self._settings
                 self._settings = prepared
@@ -656,7 +693,7 @@ class ProjectService:
         authoritative ``modules/`` catalog. When an external half-write (or a
         git checkout that rewrites one side only) leaves the mirror
         disagreeing with the catalog, every commit would keep failing with
-        "Project settings changed on disk before commit"; the mirror is
+        "项目设置在这次保存开始之前被改过…"; the mirror is
         rewritten from the catalog so the guarded retry can converge.
         """
 
@@ -665,6 +702,10 @@ class ProjectService:
             current = self.current
             assert current is not None
             repository = self._module_repository(current)
+            # Taking the writer lease would recreate the rating root under a
+            # project folder that is gone: refuse before that.
+            if not repository.root.is_dir():
+                raise ValueError(self._missing_module_dir_message(repository))
             with repository.project_write_lock():
                 raw_settings = FileUtils.safe_json_load(current.settings_path)
                 prepared = self._prepare_project(current)
@@ -778,9 +819,9 @@ class ProjectService:
             "variables": {},
             "var_select_filter": None,
             "select_filter": None,
-            "qcmodule": {
-                "1": self.default_module("example", "Example").to_legacy_dict(),
-            },
+            # A new project starts without modules; "新建模块" or "从模板添加"
+            # creates the first one.
+            "qcmodule": {},
         }
 
     def default_module(self, name: str, label: str) -> QCModule:
@@ -789,6 +830,9 @@ class ProjectService:
             label=label,
             scores={"1": Score(key="1", label=None, num=None, num_=None, value=None)},
             tags={"1": Tag(key="1", label=None, value=False)},
+            # New modules close their earlier viewers before opening the next
+            # item's (Patterns R2-10e); saved modules keep their own value.
+            control=True,
         )
 
     def add_key(self, values: dict[str, Any], index: int, value: Any | None = None) -> dict[str, Any]:
@@ -817,30 +861,172 @@ class ProjectService:
 
     def _load_registry(self) -> ProjectRegistry:
         if not self.registry_path.exists():
+            self._registry_on_disk = None
             return ProjectRegistry()
-        return ProjectRegistry.from_legacy_dict(FileUtils.safe_json_load(self.registry_path))
+        data = FileUtils.safe_json_load(self.registry_path)
+        # Remember the file as read: the next registry write compares with it.
+        self._registry_on_disk = data
+        return ProjectRegistry.from_legacy_dict(data)
 
     @staticmethod
     def _module_repository(project: Project) -> ModuleRepository:
         return ModuleRepository(Path(project.path) / "modules", scope="project")
 
     @staticmethod
+    def _missing_module_dir_message(repository: ModuleRepository) -> str:
+        """Name the backups beside a missing catalog and say how to recover."""
+
+        message = f"schema-v3 项目缺少模块目录: {repository.root}"
+        if not repository.root.parent.is_dir():
+            # The whole project folder is gone (moved or renamed): nothing can
+            # be parked beside a folder that does not exist, and the modules
+            # folder is not what went missing.
+            return (
+                f"项目文件夹不在原来的位置：{repository.root.parent}。"
+                "请在“项目管理”里重新导入，或把文件夹改回去"
+            )
+        # Something else occupies the path. The recovery step would rename a
+        # backup onto it, so do not look for one.
+        if repository.root.exists():
+            return message
+        backups = repository.backup_directories()
+        if not backups:
+            return message
+        if len(backups) == 1:
+            recover = f"请先关闭所有 EasyQC 窗口，再把 {backups[0]} 改名为 {repository.root.name}"
+        else:
+            recover = f"请先关闭所有 EasyQC 窗口，再把其中一个备份目录改名为 {repository.root.name}"
+        return "\n".join(
+            [
+                message,
+                "上次保存模块目录没有做完，原来的模块目录留在了备份里:",
+                *(f"  {path}" for path in backups),
+                recover,
+            ]
+        )
+
+    @staticmethod
     def _strict_project_module_records(
         repository: ModuleRepository,
     ) -> tuple[ModuleRecord, ...]:
-        snapshot = repository.snapshot()
+        # Every caller has just seen this catalog. If it is gone by now, an
+        # empty reading must not pass for a project without modules.
+        try:
+            snapshot = repository.snapshot(missing="error")
+        except ModuleRepositoryError as exc:
+            raise ValueError(
+                ProjectService._missing_module_dir_message(repository)
+            ) from exc
         if snapshot.errors:
             raise ValueError(
                 "项目模块目录包含错误: "
-                + "; ".join(error.message for error in snapshot.errors)
+                # One error per line: English mode translates each line of a
+                # multi-line message as one whole message.
+                + "\n".join(error.message for error in snapshot.errors)
             )
-        if not snapshot.records:
-            raise ValueError("项目至少需要一个 QC 模块")
         return snapshot.records
 
     def _save_registry(self) -> None:
+        """Write the registry after reconciling it with the file on disk.
+
+        The file may have been edited by hand since this process last read or
+        wrote it. Unchanged, it is written whole as before. Changed, each
+        project is merged against the version this process remembers: entries
+        added or retargeted on disk are kept, and so are this session's own
+        changes; ``last_project`` is this session's. The same project changed
+        differently on both sides, or a file that cannot be read, refuses the
+        write and leaves the file as it is. A file deleted by hand while
+        EasyQC ran is written again from memory: nothing is left on disk to
+        keep, and the in-memory list is the only record of the user's projects.
+        """
+        on_disk = self._read_registry_file()
+        if on_disk is None and self._registry_on_disk is not None:
+            on_disk = self._registry_on_disk
+        merged = (
+            None
+            if on_disk == self._registry_on_disk
+            else self._merged_registry(on_disk)
+        )
+        payload = self.registry.to_legacy_dict() if merged is None else merged
         self.registry_path.parent.mkdir(parents=True, exist_ok=True)
-        FileUtils.safe_json_save(self.registry_path, self.registry.to_legacy_dict())
+        FileUtils.safe_json_save(self.registry_path, payload)
+        self._registry_on_disk = payload
+        if merged is not None:
+            # The in-memory registry now says what the file says. Projects it
+            # already holds keep their objects.
+            kept = merged["projects"]
+            for name in [name for name in self.registry.projects if name not in kept]:
+                del self.registry.projects[name]
+            for name, path in kept.items():
+                registered = self.registry.projects.get(name)
+                if registered is None or str(registered.path) != path:
+                    self.registry.projects[name] = Project.from_legacy_dict(name, path)
+
+    def _read_registry_file(self) -> dict[str, Any] | None:
+        """Return ``projects.json`` as it is now; ``None`` when there is none.
+
+        A file that cannot be read as a registry raises ``ValueError`` and is
+        left for the user to repair: the in-memory copy must not replace it.
+        """
+        if not self.registry_path.exists():
+            return None
+        try:
+            data = FileUtils.safe_json_load(self.registry_path)
+        except ValueError as exc:
+            raise ValueError(
+                self._damaged_registry_message(f"不是合法的 JSON：{unparsable_reason(exc)}")
+            ) from exc
+        projects = data.get("projects", {}) if isinstance(data, dict) else None
+        if not isinstance(projects, dict) or not all(
+            isinstance(path, str) for path in projects.values()
+        ):
+            raise ValueError(
+                self._damaged_registry_message(
+                    "结构不对：顶层必须是对象，projects 必须是“项目名: 路径”的对象"
+                )
+            )
+        return data
+
+    def _damaged_registry_message(self, reason: str) -> str:
+        return (
+            f"项目列表文件 {self.registry_path} 被改坏了，读不出来（{reason}），"
+            "这次没有保存，该文件没有被改。请手工修复它；"
+            "EasyQC 不会用内存里的项目列表覆盖它。"
+        )
+
+    def _merged_registry(self, on_disk: dict[str, Any] | None) -> dict[str, Any]:
+        """Three-way merge of the registry file with this session's registry.
+
+        ``_registry_on_disk`` is the common ancestor: what this process last
+        read or wrote. An entry changed on one side only follows that side. An
+        entry changed on both sides, differently, is a conflict.
+        """
+        ancestor = (self._registry_on_disk or {}).get("projects", {})
+        theirs = (on_disk or {}).get("projects", {})
+        ours = self.registry.to_legacy_dict()
+        merged: dict[str, str] = {}
+        conflicts: list[str] = []
+        names = [*ours["projects"], *(n for n in theirs if n not in ours["projects"])]
+        for name in names:
+            before = ancestor.get(name)
+            on_disk_path = theirs.get(name)
+            session_path = ours["projects"].get(name)
+            if on_disk_path == session_path or on_disk_path == before:
+                chosen = session_path
+            elif session_path == before:
+                chosen = on_disk_path
+            else:
+                conflicts.append(name)
+                continue
+            if chosen is not None:
+                merged[name] = chosen
+        if conflicts:
+            raise ValueError(
+                f"项目列表文件 {self.registry_path} 在 EasyQC 运行期间被外部改过："
+                f"项目 {'、'.join(conflicts)} 在文件里的登记和 EasyQC 里的不一样，无法合并。"
+                "这次操作已撤销，该文件没有被改；请重新打开 EasyQC 后再试。"
+            )
+        return {"projects": merged, "last_project": ours["last_project"]}
 
     def _restore_registry_bytes(self, previous: bytes | None) -> None:
         """Undo a failed lifecycle write even if it already replaced the file."""

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+import threading
 from typing import Callable
+
+QWIDGETSIZE_MAX = 16_777_215
 
 import pandas as pd
 from pandas.api import types as ptypes
-from PySide6.QtCore import QEvent, QSettings, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QDialog,
@@ -19,6 +22,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -37,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.configuration_service import ConfigurationService
+from core.list_generator import DEFAULT_SINGLE_COLUMN, ListGeneratorError, ListGeneratorResult
 from core.python_table_session import PythonTableRules
 from core.subject_import import (
     IDENTITY_COLUMN,
@@ -44,10 +49,13 @@ from core.subject_import import (
     ImportMatch,
     ImportMatchOptions,
     SubjectImportError,
+    duplicate_key_message,
     match_import,
 )
 from core.table_transform import TableTransformEngine
 from core.table_view_service import TableViewError, TableViewService
+from core.template_service import TemplateService
+from gui_qt.independent_windows import make_independent, show_window
 from gui_qt.columns_dialog import ColumnsDialog
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
 from gui_qt.delete_rows_dialog import DeleteRowsDialog
@@ -55,10 +63,17 @@ from gui_qt.derived_column_dialog import DerivedColumnDialog
 from gui_qt.filter_condition_row import journal_filter_description
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.import_match_dialogs import ImportChangesDialog, ImportColumnsDialog
-from gui_qt.i18n import get_or_create_language_controller, protect_user_text, translate_ui_text
+from gui_qt.list_generator_panel import ListGeneratorEditor, ListGeneratorTemplates
+from gui_qt.i18n import (
+    get_or_create_language_controller,
+    list_separator,
+    protect_user_text,
+    translate_ui_text,
+)
 from gui_qt.python_column_page import PythonTabConfig, python_change_summary
 from gui_qt.rename_column_dialog import RenameColumnDialog
 from gui_qt.sort_dialog import SortDialog
+from gui_qt.field_help import install_field_help
 from gui_qt.table_model import QtTableModel, content_column_width
 from gui_qt.table_clipboard import (
     create_copy_menu, install_table_copy_shortcut, prepare_cell_context_selection,
@@ -111,6 +126,30 @@ class _PreparedImportPreview:
     draft_positions: tuple[int, ...]
 
 
+@dataclass(frozen=True)
+class _CodePreview:
+    """One code run: what it printed, and the draft when it made one."""
+
+    run: ListGeneratorResult
+    prepared: _PreparedImportPreview | None
+
+
+# Changes of the draft prepared on the worker (see _submit_edit).
+_EDIT_OPERATIONS = frozenset(
+    {"insert_row", "delete_rows", "delete_columns", "derive", "python"}
+)
+_STALE_TIDY_UP = "导入草稿已变化，请重新整理"
+
+
+@dataclass(frozen=True)
+class _EditRequest:
+    """One change of the draft while the worker prepares it."""
+
+    draft_revision: int
+    stale_message: str  # shown if the draft was replaced meanwhile
+    complete: Callable[[], None]  # GUI thread, once the new draft is in
+
+
 def _display_value(value: object) -> str:
     if value is None:
         return translate_ui_text("（空）")
@@ -123,22 +162,44 @@ def _display_value(value: object) -> str:
     return text if len(text) <= 60 else text[:59] + "…"
 
 
+@dataclass
+class KeyPairRow:
+    """One extra "list column = imported column" pair of the match settings."""
+
+    list_combo: QComboBox
+    equals_label: QLabel
+    draft_combo: QComboBox
+    remove_button: QPushButton
+
+
 class QtQcListImportPage(QWidget):
     """Own one non-authoritative import draft and one explicit apply action."""
 
     deriveBusyChanged = Signal(bool)
+    # Emitted once a write of the list has shown its outcome, either way.
+    listWriteFinished = Signal()
     PAGE_SIZE = 500
     PREVIEW_MIN_HEIGHT = 240
+    # Setting changes this close together share one background match.
+    MATCH_DEBOUNCE_MS = 120
 
     def __init__(
         self,
         configuration: ConfigurationService,
         parent: QWidget | None = None,
+        *,
+        templates: TemplateService | None = None,
     ) -> None:
         super().__init__(parent)
         if not isinstance(configuration, ConfigurationService):
             raise TypeError("QtQcListImportPage requires ConfigurationService")
+        if templates is not None and not isinstance(templates, TemplateService):
+            raise TypeError("templates must be a TemplateService or None")
         self.configuration = configuration
+        # Saved list-making code: this project's and the installation's.
+        self.list_generator_templates = ListGeneratorTemplates(configuration, templates)
+        # Set while a code run is in progress; stopping sets the event.
+        self._code_cancel: threading.Event | None = None
         self._draft = pd.DataFrame()
         self._current = pd.DataFrame(columns=["easyqcid"])
         self._source_mode = "file"
@@ -166,6 +227,18 @@ class QtQcListImportPage(QWidget):
         self.delete_columns_dialog: DeleteColumnsDialog | None = None
         self.rename_column_dialog: RenameColumnDialog | None = None
         self._pending_rename: tuple[int, str, str, RenameColumnDialog] | None = None
+        # The view service of the whole draft, kept whatever subset the
+        # preview shows (a search or a match tag installs its own): filters
+        # on the draft are evaluated on it instead of a service built here.
+        self._draft_service: TableViewService | None = None
+        # The change of the draft being prepared on the worker, and one
+        # waiting for a running read, search or write to end.
+        self._pending_edit: _EditRequest | None = None
+        self._deferred_edit: (
+            tuple[str, Callable[[], _PreparedImportPreview], _EditRequest] | None
+        ) = None
+        # Delete dialogs whose button the page disabled while a task ran.
+        self._paused_delete_dialogs: set[QWidget] = set()
         self.write_columns_dialog: ImportColumnsDialog | None = None
         self.changes_dialog: ImportChangesDialog | None = None
         # Matching: the last computed match, the draft columns not written,
@@ -173,17 +246,50 @@ class QtQcListImportPage(QWidget):
         self._match: ImportMatch | None = None
         self._excluded_columns: set[str] = set()
         self._match_category: str | None = None
+        # The match is recomputed on the worker. Meanwhile the last one stays
+        # on show but is "stale": it was computed for other settings, another
+        # draft or list, and nothing may act on it.
+        self._match_stale = False
+        self._match_error = ""  # why the last recalculation failed ("" = it did not)
+        # Bumped by every change that needs a new match; a result belongs to
+        # the draft revision and serial it was started for, or it is dropped.
+        self._match_serial = 0
+        self._match_request: tuple[int, int] | None = None
+        self._match_task_running = False
+        self._match_wait_error = False  # the error shown is "wait for the match"
+        # Pairs after the first one when merging by several columns.
+        self.key_pair_rows: list[KeyPairRow] = []
 
         self.task_controller = RevisionedTaskController(self)
         self.task_controller.resultReady.connect(self._handle_result)
         self.task_controller.errorRaised.connect(self._handle_error)
         self.task_controller.busyChanged.connect(self._set_busy)
+        self._match_timer = QTimer(self)
+        self._match_timer.setSingleShot(True)
+        self._match_timer.setInterval(self.MATCH_DEBOUNCE_MS)
+        self._match_timer.timeout.connect(self._start_match_task)
+        # A match tag narrows the preview on a worker of its own, so that
+        # reading and writing are not refused while the tag's rows are built.
+        self.tag_controller = RevisionedTaskController(self)
+        self.tag_controller.resultReady.connect(self._handle_tag_result)
+        self.tag_controller.errorRaised.connect(self._handle_tag_error)
+        self.tag_controller.busyChanged.connect(self._set_tag_busy)
+        self._tag_busy = False
+        # Bumped by every request that narrows the preview (a search, a
+        # match tag): a result belongs to the latest one or it is dropped.
+        self._view_serial = 0
+        self._search_serial = 0
+        self._tag_request: tuple[int, int, str | None] | None = None
         self.setObjectName("qtQcListImportPage")
         self.setAccessibleName("质控名单导入")
         self._preview_column_widths: dict[str, int] = {}
         self._sizing_preview = False
+        # A column just generated in the draft; shown once the preview has it.
+        self._pending_preview_reveal: str | None = None
         self._action_icons_shown = True
         self._build_ui()
+        self._refresh_list_key_columns()
+        self._install_field_help()
         self._render_empty_preview()
         self.preview_empty_state = EmptyStateOverlay(
             self.preview_table,
@@ -207,7 +313,10 @@ class QtQcListImportPage(QWidget):
     def _language_changed(self, _language: str) -> None:
         self._action_icons_shown = None
         self._sync_action_icons()
-        self._update_stats()
+        # The conflict choices are written in the language of the moment.
+        self._sync_import_policy_controls()
+        # The match does not depend on the language: only its texts change.
+        self._redraw_stats()
         self._update_draft_summary()
         self._update_preview_count()
 
@@ -226,6 +335,14 @@ class QtQcListImportPage(QWidget):
     @property
     def derive_busy(self) -> bool:
         return self._derive_busy
+
+    @property
+    def write_in_progress(self) -> bool:
+        """True while the Master QC list is being written on the worker and
+        its outcome has not been delivered. Closing the page cancels the
+        task and drops that outcome, so such a close is refused."""
+
+        return self._pending is not None and self._pending[1] == "apply"
 
     @property
     def journal_steps(self) -> tuple[str, ...]:
@@ -248,6 +365,8 @@ class QtQcListImportPage(QWidget):
         self._update_draft_summary()
 
     def _describe_source(self, mode: str) -> tuple[str, str]:
+        if mode == "code":
+            return self.code_editor.source_description()
         if mode == "text":
             try:
                 label = get_or_create_language_controller().tr("journal.source.text")
@@ -289,10 +408,12 @@ class QtQcListImportPage(QWidget):
         self.folder_mode_button = QPushButton("文件夹", self)
         self.file_mode_button = QPushButton("文件", self)
         self.text_mode_button = QPushButton("直接输入", self)
+        self.code_mode_button = QPushButton("代码生成", self)
         for mode, button in (
             ("folder", self.folder_mode_button),
             ("file", self.file_mode_button),
             ("text", self.text_mode_button),
+            ("code", self.code_mode_button),
         ):
             button.setCheckable(True)
             self.source_mode_group.addButton(button)
@@ -301,7 +422,12 @@ class QtQcListImportPage(QWidget):
             )
         self.source_mode_track = segmented_control(
             self,
-            (self.folder_mode_button, self.file_mode_button, self.text_mode_button),
+            (
+                self.folder_mode_button,
+                self.file_mode_button,
+                self.text_mode_button,
+                self.code_mode_button,
+            ),
             object_name="qcListImportSourceMode",
         )
         self.source_mode_track.setAccessibleName("导入方式")
@@ -335,6 +461,15 @@ class QtQcListImportPage(QWidget):
         self.direct_text_edit.setMaximumHeight(110)
         text_layout.addWidget(self.direct_text_edit)
         self.source_stack.addWidget(text_page)
+
+        self.code_editor = ListGeneratorEditor(
+            self.list_generator_templates,
+            self.configuration.constants,
+            self.source_stack,
+        )
+        self.code_editor.runRequested.connect(self.read_preview)
+        self.code_editor.stopRequested.connect(self.stop_code)
+        self.source_stack.addWidget(self.code_editor)
         layout.addWidget(self.source_stack)
 
         self.folder_options_widget = QWidget(self)
@@ -496,7 +631,7 @@ class QtQcListImportPage(QWidget):
 
         self.preview_window = QDialog(self)
         self.preview_window.setObjectName("qcListImportDraftWindow")
-        self.preview_window.setModal(False)
+        make_independent(self.preview_window)
         self.preview_window.setWindowTitle("导入草稿")
         self.preview_window.setAccessibleName("导入草稿：查看与整理")
         self.preview_window.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
@@ -701,7 +836,9 @@ class QtQcListImportPage(QWidget):
         self.write_mode_combo = QComboBox(apply_panel)
         self.write_mode_label.setBuddy(self.write_mode_combo)
         self.write_mode_combo.setAccessibleName("质控名单写入方式")
-        self.write_mode_combo.addItem("按 easyqcid 合并列", "merge_columns")
+        # Widen with the item texts, which are longer in English.
+        self.write_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.write_mode_combo.addItem("合并列", "merge_columns")
         self.write_mode_combo.addItem("追加行", "append")
         self.write_mode_combo.addItem("替换现有名单", "replace")
         apply_mode_row.addWidget(self.write_mode_label)
@@ -710,6 +847,9 @@ class QtQcListImportPage(QWidget):
         self.conflict_policy_combo = QComboBox(apply_panel)
         self.conflict_policy_label.setBuddy(self.conflict_policy_combo)
         self.conflict_policy_combo.setAccessibleName("质控名单冲突处理")
+        self.conflict_policy_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
         apply_mode_row.addWidget(self.conflict_policy_label)
         apply_mode_row.addWidget(self.conflict_policy_combo)
         self.unmatched_label = QLabel("没匹配上的行", apply_panel)
@@ -728,18 +868,42 @@ class QtQcListImportPage(QWidget):
         unmatched_row.addStretch(1)
         apply_layout.addLayout(unmatched_row)
 
-        match_row = QHBoxLayout()
+        # Match columns: "list column = imported column", one pair per grid
+        # row. Merging columns may pair any list columns (like R's
+        # left_join(by = ...)); appending or replacing needs the easyqcid
+        # column only, so the list side and extra pairs are hidden then.
+        self.key_pairs_grid = QGridLayout()
+        self.key_pairs_grid.setHorizontalSpacing(8)
+        self.key_pairs_grid.setVerticalSpacing(6)
+        self.key_pairs_host = apply_panel
         self.key_column_label = QLabel("匹配列", apply_panel)
+        self.list_key_combo = QComboBox(apply_panel)
+        self.list_key_combo.setObjectName("qcListImportListKeyColumn")
+        self.list_key_combo.setAccessibleName("质控总名单的匹配列")
+        self.list_key_combo.setToolTip(
+            "质控总名单里用来匹配的列。默认 easyqcid；合并列时也可以选名单里的其他列，例如 subject。"
+        )
+        self.list_key_combo.setMinimumContentsLength(8)
+        protect_user_text(self.list_key_combo, "items")
+        self.key_equals_label = QLabel("=", apply_panel)
         self.key_column_combo = QComboBox(apply_panel)
         self.key_column_combo.setObjectName("qcListImportKeyColumn")
-        self.key_column_combo.setAccessibleName("对应 easyqcid 的匹配列")
+        self.key_column_combo.setAccessibleName("导入表的匹配列")
         self.key_column_combo.setToolTip(
-            "导入表中的哪一列对应质控总名单的 easyqcid；写入时这一列的值作为 easyqcid。"
+            "导入表中与左边名单列对应的列；按 easyqcid 匹配时，写入时这一列的值作为 easyqcid。"
         )
-        self.key_column_combo.setPlaceholderText("选择对应 easyqcid 的列")
+        self.key_column_combo.setPlaceholderText("选择导入表的列")
         self.key_column_combo.setMinimumContentsLength(10)
         self.key_column_label.setBuddy(self.key_column_combo)
         protect_user_text(self.key_column_combo, "items")
+        self.add_key_pair_button = QPushButton("添加匹配列", apply_panel)
+        self.add_key_pair_button.setObjectName("qcListImportAddKeyPair")
+        self.add_key_pair_button.setToolTip(
+            "再加一对匹配列，所有对都相同才算对上，例如 subject = sub 和 session = ses"
+        )
+        set_button_role(self.add_key_pair_button, "quiet")
+        self.add_key_pair_button.setIcon(tool_icon("plus", size=14))
+        self.add_key_pair_button.clicked.connect(lambda _checked=False: self.add_key_pair())
         self.trim_checkbox = QCheckBox("忽略首尾空格", apply_panel)
         self.trim_checkbox.setChecked(True)
         self.case_checkbox = QCheckBox("忽略大小写", apply_panel)
@@ -750,13 +914,29 @@ class QtQcListImportPage(QWidget):
         self.write_columns_button = QPushButton("", apply_panel)
         self.write_columns_button.setObjectName("qcListImportWriteColumns")
         self.write_columns_button.setToolTip("选择要写入质控总名单的列")
-        match_row.addWidget(self.key_column_label)
-        match_row.addWidget(self.key_column_combo)
-        match_row.addWidget(self.trim_checkbox)
-        match_row.addWidget(self.case_checkbox)
-        match_row.addStretch(1)
-        match_row.addWidget(self.write_columns_button)
-        apply_layout.addLayout(match_row)
+        grid = self.key_pairs_grid
+        grid.addWidget(self.key_column_label, 0, 0)
+        grid.addWidget(self.list_key_combo, 0, 1)
+        grid.addWidget(self.key_equals_label, 0, 2)
+        grid.addWidget(self.key_column_combo, 0, 3)
+        grid.addWidget(self.add_key_pair_button, 0, 4)
+        grid.setColumnStretch(5, 1)
+        apply_layout.addLayout(grid)
+        match_rules_row = QHBoxLayout()
+        match_rules_row.addWidget(self.trim_checkbox)
+        match_rules_row.addWidget(self.case_checkbox)
+        match_rules_row.addStretch(1)
+        match_rules_row.addWidget(self.write_columns_button)
+        apply_layout.addLayout(match_rules_row)
+        self.join_note_label = QLabel(
+            "按名单的其他列匹配（像 left join）：一行导入数据可以填名单里的多行；"
+            "没对上的行跳过，不加新条目；同一组匹配值在导入表中出现多次时要先去重。",
+            apply_panel,
+        )
+        self.join_note_label.setObjectName("qcListImportJoinNote")
+        self.join_note_label.setProperty("role", "secondary")
+        self.join_note_label.setWordWrap(True)
+        apply_layout.addWidget(self.join_note_label)
 
         tags_row = QHBoxLayout()
         tags_row.setSpacing(6)
@@ -784,6 +964,8 @@ class QtQcListImportPage(QWidget):
         tags_row.addWidget(self.changes_button)
         apply_layout.addLayout(tags_row)
         self.key_column_combo.currentIndexChanged.connect(self._match_options_changed)
+        self.list_key_combo.currentIndexChanged.connect(self._list_key_changed)
+        self.list_key_combo.currentIndexChanged.connect(self._match_options_changed)
         self.trim_checkbox.toggled.connect(self._match_options_changed)
         self.case_checkbox.toggled.connect(self._match_options_changed)
         self.unmatched_combo.currentIndexChanged.connect(self._update_stats)
@@ -791,7 +973,7 @@ class QtQcListImportPage(QWidget):
             lambda _checked=False: self.open_write_columns_dialog()
         )
         self.write_mode_combo.currentIndexChanged.connect(
-            self._sync_import_policy_controls
+            self._write_mode_changed
         )
         self.conflict_policy_combo.currentIndexChanged.connect(self._update_stats)
         # The commit dock sits at the bottom of the page.
@@ -822,18 +1004,23 @@ class QtQcListImportPage(QWidget):
         self._sync_folder_match_controls()
 
     def _set_source_mode(self, mode: str) -> None:
-        if mode not in {"folder", "file", "text"}:
+        if mode not in {"folder", "file", "text", "code"}:
             raise ValueError(f"Unsupported list-import source mode: {mode}")
         self._source_mode = mode
         button = {
             "folder": self.folder_mode_button,
             "file": self.file_mode_button,
             "text": self.text_mode_button,
+            "code": self.code_mode_button,
         }[mode]
         button.setChecked(True)
-        self.source_stack.setCurrentIndex(1 if mode == "text" else 0)
+        self.source_stack.setCurrentIndex({"text": 1, "code": 2}.get(mode, 0))
+        # The code page grows and shrinks with its run output; the others are
+        # held to their own height so the stack never keeps a taller page's.
         self.source_stack.setMaximumHeight(
-            max(1, self.source_stack.currentWidget().sizeHint().height())
+            QWIDGETSIZE_MAX
+            if mode == "code"
+            else max(1, self.source_stack.currentWidget().sizeHint().height())
         )
         self.folder_options_widget.setVisible(mode == "folder")
         self._sync_folder_match_controls()
@@ -906,6 +1093,8 @@ class QtQcListImportPage(QWidget):
                 self.configuration.draft_from_file(path, column_name or None),
                 keep_draft=True,
             )
+        elif mode == "code":
+            return self._run_code(column_name)
         else:
             text = self.direct_text_edit.toPlainText()
             reader = lambda: self._prepare_import_preview(
@@ -913,6 +1102,47 @@ class QtQcListImportPage(QWidget):
                 keep_draft=True,
             )
         return self._submit("read", reader)
+
+    def _run_code(self, column_name: str) -> bool:
+        """Run the code source on the worker; the draft comes back as a read."""
+
+        if self._task_busy:
+            self._set_error("另一项名单导入任务仍在运行")
+            return False
+        try:
+            script = self.code_editor.script()
+        except ListGeneratorError as exc:
+            self._set_error(str(exc))
+            return False
+        constants = self.configuration.constants()
+        column = column_name.strip() or DEFAULT_SINGLE_COLUMN
+        cancel = threading.Event()
+
+        def reader() -> _CodePreview:
+            run = self.configuration.draft_from_code(
+                script, column, constants=constants, cancel_event=cancel,
+            )
+            prepared = (
+                self._prepare_import_preview(run.frame, keep_draft=True)
+                if run.ok
+                else None
+            )
+            return _CodePreview(run, prepared)
+
+        self._code_cancel = cancel
+        self.code_editor.clear_result()
+        if not self._submit("read", reader):
+            self._code_cancel = None
+            return False
+        return True
+
+    @Slot()
+    def stop_code(self) -> None:
+        """Ask a running code generation to stop (the draft stays as it was)."""
+
+        if self._code_cancel is not None:
+            self._code_cancel.set()
+            self.code_editor.set_stopping()
 
     def _sync_folder_match_controls(self) -> None:
         match_mode = (
@@ -935,7 +1165,18 @@ class QtQcListImportPage(QWidget):
         mode, conflict_policy = self.current_import_policy()
         options = self.match_options()
         if options is None:
-            self._set_error("请先选择匹配列：导入表中哪一列对应 easyqcid")
+            self._set_error(self._key_pair_problem() or "请先选择匹配列：导入表中哪一列对应 easyqcid")
+            return False
+        if self._match_write_blocked():
+            return False
+        if (
+            options.joins_columns
+            and self._match is not None
+            and self._match.by_columns
+            and self._match.duplicate
+        ):
+            # Cannot be written: say so before asking for confirmation.
+            self._set_error(duplicate_key_message(self._match))
             return False
         source, source_detail = self._draft_source
         steps = tuple(self._journal_steps)
@@ -957,6 +1198,9 @@ class QtQcListImportPage(QWidget):
         )
         if response != QMessageBox.Yes:
             return False
+        # The list may have been refreshed while the question was up.
+        if self._match_write_blocked():
+            return False
 
         def apply() -> pd.DataFrame:
             self.configuration.import_subjects(
@@ -972,6 +1216,20 @@ class QtQcListImportPage(QWidget):
             return self.configuration.subjects()
 
         return self._submit("apply", apply)
+
+    def _match_write_blocked(self) -> bool:
+        """True (and an error is shown) while the match is out of date: the
+        list is never written on a match computed for other settings."""
+
+        if not self._match_stale:
+            return False
+        self._set_error(
+            "匹配结果还在按当前设置重新计算，算完后才能写入质控总名单"
+        )
+        # Goes away when the up-to-date match arrives; any other message
+        # replaces it.
+        self._match_wait_error = True
+        return True
 
     def current_import_policy(self) -> tuple[str, str | None]:
         mode = str(self.write_mode_combo.currentData())
@@ -1014,9 +1272,17 @@ class QtQcListImportPage(QWidget):
         has_policy = mode != "replace"
         self.conflict_policy_label.setVisible(has_policy)
         self.conflict_policy_combo.setVisible(has_policy)
-        merge = mode == "merge_columns"
-        self.unmatched_label.setVisible(merge)
-        self.unmatched_combo.setVisible(merge)
+        self._sync_key_pair_controls()
+        self._redraw_stats()
+
+    @Slot(int)
+    def _write_mode_changed(self, _index: int) -> None:
+        """The write mode decides which match settings count, so it needs a
+        new match; the language changes the same controls but not the match."""
+
+        if self._match_category is not None:
+            self.show_match_rows(None)
+        self._sync_import_policy_controls()
         self._update_stats()
 
     def _import_confirmation_text(
@@ -1032,7 +1298,7 @@ class QtQcListImportPage(QWidget):
         if not changes.total:
             note = translate_ui_text("不会改动质控总名单中已有的值。")
         else:
-            columns = translate_ui_text("、").join(
+            columns = list_separator().join(
                 translate_ui_text("{column} {count} 处").format(
                     column=change.column, count=f"{change.count:,}"
                 )
@@ -1064,10 +1330,35 @@ class QtQcListImportPage(QWidget):
         conflict_policy: str | None,
     ) -> str:
         mode_label = {
-            "merge_columns": "按 easyqcid 合并列",
+            "merge_columns": "合并列",
             "append": "追加行",
             "replace": "替换现有名单",
         }[mode]
+        if mode == "merge_columns" and conflict_policy is not None:
+            policy_label = "保留已有值" if conflict_policy == "preserve" else "用导入值更新"
+            lines = [
+                translate_ui_text("写入方式：{mode}；冲突处理：{policy}。").format(
+                    mode=translate_ui_text(mode_label), policy=translate_ui_text(policy_label),
+                )
+            ]
+            options = self.match_options()
+            if options is not None and options.joins_columns:
+                lines.append(
+                    translate_ui_text("匹配：{pairs}（名单列 = 导入表列）。").format(
+                        pairs=list_separator().join(
+                            f"{left} = {right}" for left, right in options.join
+                        )
+                    )
+                )
+                skipped = len(self._match.skipped) if self._match is not None else 0
+                if skipped:
+                    lines.append(
+                        translate_ui_text("没对上或匹配值为空的 {count} 行不写入。").format(
+                            count=f"{skipped:,}"
+                        )
+                    )
+            lines.append(translate_ui_text("现有评分记录不会被删除。是否继续？"))
+            return "\n".join(lines)
         if conflict_policy is None:
             detail = (
                 f"将使用导入草稿替换现有质控总名单"
@@ -1095,25 +1386,76 @@ class QtQcListImportPage(QWidget):
         return f"{detail}\n现有评分记录不会被删除。是否继续？"
 
     def _submit(self, operation: str, function: Callable[[], object]) -> bool:
-        if operation not in {"read", "search", "apply", "rename"}:
+        if operation not in {"read", "search", "apply", "rename", "match", *_EDIT_OPERATIONS}:
             raise ValueError(f"Unsupported list-import operation: {operation}")
-        if self.task_controller.busy:
+        # A match recalculation ("match") yields to every other task, which
+        # replaces it, and is submitted again once that task has ended.
+        if self.task_controller.busy and not self._match_task_running:
+            if operation == "match":
+                return False
             self._set_error("另一项名单导入任务仍在运行")
             return False
+        replacing_match = self._match_task_running
         self._revision += 1
         self._pending = (self._revision, operation)
-        self._set_error("")
-        self.status_label.setText(
-            "正在读取导入预览…"
-            if operation == "read"
-            else "正在重命名列…"
-            if operation == "rename"
-            else "正在搜索导入预览…"
-            if operation == "search"
-            else "正在写入质控总名单…"
-        )
+        self._match_task_running = operation == "match"
+        if operation != "match":
+            self._set_error("")
+            self.status_label.setText(
+                "正在读取导入预览…"
+                if operation == "read"
+                else "正在重命名列…"
+                if operation == "rename"
+                else "正在搜索导入预览…"
+                if operation == "search"
+                else "正在整理导入草稿…"
+                if operation in _EDIT_OPERATIONS
+                else "正在写入质控总名单…"
+            )
         self.task_controller.submit(self._revision, function)
+        if replacing_match and operation != "match":
+            # The controller was already busy with the match, so it signalled
+            # nothing: put the page into its busy state for the new task here.
+            self._set_busy(True)
         return True
+
+    def _submit_edit(
+        self,
+        operation: str,
+        build: Callable[[], _PreparedImportPreview],
+        complete: Callable[[], None],
+        *,
+        stale_message: str,
+    ) -> bool:
+        """Prepare one change of the draft on the worker; ``complete`` runs
+        on the GUI thread once the changed draft is installed."""
+
+        edit = _EditRequest(self._draft_revision, stale_message, complete)
+        if self.task_controller.busy and not self._match_task_running:
+            # A read, search or write is running and the worker takes one
+            # task at a time: the change waits for it, so that a column
+            # done in the dialog meanwhile is not dropped as "another task
+            # is running".
+            if self._deferred_edit is not None:
+                self._set_error("另一项名单导入任务仍在运行")
+                return False
+            self._deferred_edit = (operation, build, edit)
+            return True
+        self._pending_edit = edit
+        return self._submit(operation, build)
+
+    def _finish_edit(self, result: object) -> None:
+        edit, self._pending_edit = self._pending_edit, None
+        if edit is None:
+            raise TypeError("名单预览任务返回了无效结果")
+        if edit.draft_revision != self._draft_revision:
+            # A read finished meanwhile: the change was for a draft that
+            # is gone. Said like any other failed task.
+            raise TableViewError(edit.stale_message)
+        if not isinstance(result, _PreparedImportPreview):
+            raise TypeError("名单预览任务返回了无效结果")
+        self._install_prepared_draft(result, reset_state=True)
+        edit.complete()
 
     @Slot(int, object)
     def _handle_result(self, revision: int, result: object) -> None:
@@ -1121,6 +1463,23 @@ class QtQcListImportPage(QWidget):
             return
         operation = self._pending[1]
         try:
+            if operation == "match":
+                self._pending = None
+                if self._match_request != (self._draft_revision, self._match_serial):
+                    # Computed for another draft or other settings; the
+                    # recalculation that supersedes it is on its way.
+                    return
+                if not isinstance(result, ImportMatch):
+                    raise TypeError("名单匹配任务返回了无效结果")
+                self._match = result
+                self._match_error = ""
+                self._match_stale = False
+                self._match_request = None
+                if self._match_wait_error:
+                    self._set_error("")
+                self._redraw_stats()
+                self._update_actions()
+                return
             if operation == "rename":
                 pending = self._pending_rename
                 if pending is None or pending[0] != self._draft_revision:
@@ -1138,8 +1497,28 @@ class QtQcListImportPage(QWidget):
                 self._pending_rename = None
                 dialog.complete_rename()
             elif operation in {"read", "search"}:
+                if operation == "read" and isinstance(result, _CodePreview):
+                    self.code_editor.show_result(result.run)
+                    if result.prepared is None:
+                        self._pending = None
+                        if result.run.cancelled:
+                            self.status_label.setText(translate_ui_text("已停止运行代码；导入草稿未改变"))
+                            self._set_error("")
+                        else:
+                            self.status_label.setText(translate_ui_text("代码运行出错；导入草稿未改变"))
+                            # The editor shows the whole error; one line here.
+                            lines = [line for line in result.run.error.splitlines() if line.strip()]
+                            self._set_error(lines[-1].strip() if lines else result.run.error)
+                        self._update_actions()
+                        return
+                    result = result.prepared
                 if not isinstance(result, _PreparedImportPreview):
                     raise TypeError("名单预览任务返回了无效结果")
+                if operation == "search" and self._search_serial != self._view_serial:
+                    # A match tag was asked for after this search: its rows
+                    # are on their way, or already on show.
+                    self._pending = None
+                    return
                 if operation == "read":
                     if result.draft is None:
                         raise TypeError("名单读取任务缺少导入草稿")
@@ -1162,6 +1541,8 @@ class QtQcListImportPage(QWidget):
                         else f"预览搜索完成，匹配 {result.service.source_total:,} 条"
                     )
                 )
+            elif operation in _EDIT_OPERATIONS:
+                self._finish_edit(result)
             else:
                 if not isinstance(result, pd.DataFrame):
                     raise TypeError("名单写入任务返回了无效表格")
@@ -1175,31 +1556,65 @@ class QtQcListImportPage(QWidget):
             self._pending = None
             self.status_label.setText("名单导入任务失败")
             self._set_error(str(exc))
+            if operation == "apply":
+                self.listWriteFinished.emit()
             return
         self._pending = None
         self._set_error("")
         self._update_actions()
+        if operation == "apply":
+            self.listWriteFinished.emit()
 
     @Slot(int, object)
     def _handle_error(self, revision: int, error: object) -> None:
         if self._pending is None or self._pending[0] != revision:
             return
+        if self._pending[1] == "match":
+            self._pending = None
+            if self._match_request != (self._draft_revision, self._match_serial):
+                return  # for another draft or other settings: dropped as well
+            self._match_request = None
+            self._match = None
+            self._match_error = str(error).strip() or type(error).__name__
+            self._match_stale = False
+            self._redraw_stats()
+            self._update_actions()
+            if not isinstance(error, SubjectImportError):
+                # Not a "cannot match with these options" answer: keep it
+                # visible as an error too.
+                self._set_error(self._match_error)
+            return
         if self._pending[1] == "rename" and self._pending_rename is not None:
             self._pending_rename[3].set_error(str(error))
             self._pending_rename = None
+        wrote_list = self._pending[1] == "apply"
         self._pending = None
+        self._pending_edit = None
         self.status_label.setText("名单导入任务失败")
         self._set_error(str(error).strip() or type(error).__name__)
         self._update_actions()
+        if wrote_list:
+            self.listWriteFinished.emit()
 
     @Slot(bool)
     def _set_busy(self, busy: bool) -> None:
+        if self._match_task_running:
+            # A match recalculation holds back only the actions that act on
+            # the match (_update_actions). The settings stay usable, so that
+            # a change can replace it.
+            self._match_task_running = bool(busy)
+            self._update_actions()
+            return
         self._task_busy = bool(busy)
         enabled = not busy
+        if not busy:
+            self._code_cancel = None
+        self.code_editor.set_running(bool(busy) and self._code_cancel is not None)
         for widget in (
             self.folder_mode_button,
             self.file_mode_button,
             self.text_mode_button,
+            self.code_mode_button,
             self.source_path_edit,
             self.browse_button,
             self.folder_default_button,
@@ -1226,28 +1641,45 @@ class QtQcListImportPage(QWidget):
             self.conflict_policy_combo,
             self.unmatched_combo,
             self.key_column_combo,
+            self.list_key_combo,
+            self.add_key_pair_button,
+            *self._key_pair_widgets(),
             self.trim_checkbox,
             self.case_checkbox,
             self.write_columns_button,
             self.changes_button,
-            *self.match_buttons.values(),
             self.clear_button,
         ):
             widget.setEnabled(enabled)
         if enabled:
             self._sync_folder_match_controls()
         self._update_actions()
+        self._start_deferred_edit()
+        if not self.task_controller.busy and self._match_stale:
+            # A setting changed while the task ran: calculate the match now.
+            self._match_timer.start()
+
+    def _start_deferred_edit(self) -> None:
+        """Submit the change that waited for a running read, search or write."""
+
+        deferred = self._deferred_edit
+        if deferred is None or self.task_controller.busy:
+            return
+        self._deferred_edit = None
+        operation, build, edit = deferred
+        self._pending_edit = edit
+        self._submit(operation, build)
 
     def refresh_current(self, frame: pd.DataFrame) -> None:
         if not isinstance(frame, pd.DataFrame):
             raise TypeError("Current QC list must be a pandas DataFrame")
         self._current = frame.copy(deep=True)
+        self._refresh_list_key_columns()
         self._update_stats()
         self._update_actions()
 
     def _install_draft(self, frame: pd.DataFrame) -> None:
-        prepared = self._prepare_import_preview(frame.copy(deep=True), keep_draft=True)
-        self._install_prepared_draft(prepared)
+        self._replace_draft(frame, reset_state=True)
 
     @staticmethod
     def _prepare_import_preview(
@@ -1268,9 +1700,14 @@ class QtQcListImportPage(QWidget):
             raise ValueError(
                 "Import preview rows and draft positions must have equal length"
             )
+        service = TableViewService(detached)
+        # The profiles are computed by their first reader: read them on
+        # the worker that builds the preview, so that the GUI thread's
+        # first one (the filter dialog) does not pay for them.
+        service.profiles
         return _PreparedImportPreview(
             draft=detached if keep_draft else None,
-            service=TableViewService(detached),
+            service=service,
             draft_positions=positions,
         )
 
@@ -1286,6 +1723,7 @@ class QtQcListImportPage(QWidget):
         if preferred_state is not None:
             prepared.service.validate_state(preferred_state)
         self._draft = prepared.draft
+        self._draft_service = prepared.service
         self._draft_revision += 1
         self._derived_draft_result = None
         self._match_category = None
@@ -1311,6 +1749,8 @@ class QtQcListImportPage(QWidget):
         for button in self.match_buttons.values():
             button.setChecked(False)
         self.key_column_combo.clear()
+        for row in list(self.key_pair_rows):
+            self.remove_key_pair(row, update=False)
         self._draft_source = ("", "")
         self._journal_steps = []
         self._draft_revision += 1
@@ -1332,6 +1772,8 @@ class QtQcListImportPage(QWidget):
             button.setChecked(False)
         query = self.preview_search.text().strip().casefold()
         draft = self._draft
+        self._view_serial += 1
+        self._search_serial = self._view_serial
 
         def search() -> _PreparedImportPreview:
             if not query:
@@ -1465,7 +1907,7 @@ class QtQcListImportPage(QWidget):
 
         dialog.applyRequested.connect(apply)
         dialog.finished.connect(lambda _result: setattr(self, "filter_dialog", None))
-        dialog.open()
+        show_window(dialog)
 
     def open_sort_dialog(self) -> None:
         if self._preview_service is None or self._preview_state is None:
@@ -1492,7 +1934,7 @@ class QtQcListImportPage(QWidget):
 
         dialog.applyRequested.connect(apply)
         dialog.finished.connect(lambda _result: setattr(self, "sort_dialog", None))
-        dialog.open()
+        show_window(dialog)
 
     def open_columns_dialog(self) -> None:
         if self._preview_service is None or self._preview_state is None:
@@ -1511,7 +1953,7 @@ class QtQcListImportPage(QWidget):
 
         dialog.applyRequested.connect(apply)
         dialog.finished.connect(lambda _result: setattr(self, "columns_dialog", None))
-        dialog.open()
+        show_window(dialog)
 
     def set_derive_column_enabled(self, enabled: bool) -> None:
         self._derive_enabled = bool(enabled)
@@ -1525,6 +1967,11 @@ class QtQcListImportPage(QWidget):
         )
         self.context_error_label.setText(text)
         self.context_error_label.setVisible(bool(text))
+
+    def set_error(self, message: str) -> None:
+        """Show a message from outside the page in its error bar ("" clears)."""
+
+        self._set_error(message)
 
     def open_derived_column_dialog(self) -> DerivedColumnDialog | None:
         if not self._derive_enabled or self.configuration.current_project is None:
@@ -1570,7 +2017,7 @@ class QtQcListImportPage(QWidget):
         )
         self.derived_column_dialog = dialog
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _derive_import_draft_column(
@@ -1611,14 +2058,21 @@ class QtQcListImportPage(QWidget):
         if revision != self._draft_revision or prepared_name != name:
             self._set_error("导入草稿已变化，请重新生成新增列")
             return
-        try:
-            self._replace_draft(result, reset_state=True)
-        except Exception as exc:
-            self._set_error(str(exc).strip() or type(exc).__name__)
-            return
-        self._record_step("journal.step.derive", name=name, expression=expression)
-        self.status_label.setText(f"已生成导入草稿列：{name}；尚未写入")
-        self._set_error("")
+
+        def build() -> _PreparedImportPreview:
+            return self._prepare_import_preview(result, keep_draft=True)
+
+        def complete() -> None:
+            self._record_step("journal.step.derive", name=name, expression=expression)
+            self.status_label.setText(f"已生成导入草稿列：{name}；尚未写入")
+            self._reveal_preview_column(name)
+
+        self._submit_edit(
+            "derive",
+            build,
+            complete,
+            stale_message="导入草稿已变化，请重新生成新增列",
+        )
 
     def _python_draft_applied(self, payload: object) -> None:
         """Install a Python result as the new draft and remember the step."""
@@ -1627,16 +2081,30 @@ class QtQcListImportPage(QWidget):
         language = get_or_create_language_controller()
         if revision != self._draft_revision:
             raise ValueError("导入草稿已变化，请重新运行 Python 代码")
-        self._replace_draft(frame, reset_state=True)
         summary = python_change_summary(language, changes)
         recorded = str(code).strip()
         if len(recorded) > 4_000:
             recorded = recorded[:3_998].rstrip() + " …"
-        self._record_step("journal.step.python", summary=summary, code=recorded)
-        self.status_label.setText(
-            language.tr("python.applied.draft", summary=summary)
-        )
-        self._set_error("")
+
+        def build() -> _PreparedImportPreview:
+            return self._prepare_import_preview(frame, keep_draft=True)
+
+        def complete() -> None:
+            self._record_step("journal.step.python", summary=summary, code=recorded)
+            self.status_label.setText(
+                language.tr("python.applied.draft", summary=summary)
+            )
+            if changes.added:
+                self._reveal_preview_column(str(changes.added[0]))
+
+        if not self._submit_edit(
+            "python",
+            build,
+            complete,
+            stale_message="导入草稿已变化，请重新运行 Python 代码",
+        ):
+            # Raised into the dialog, which shows it and stays open.
+            raise ValueError(self.error_text)
 
     def _derived_column_dialog_finished(
         self,
@@ -1670,14 +2138,22 @@ class QtQcListImportPage(QWidget):
         prepared = self._prepare_import_preview(frame, keep_draft=True)
         self._install_prepared_draft(prepared, reset_state=reset_state)
 
-    def insert_blank_draft_row(self, *, after_position: int | None) -> bool:
-        """Insert one blank row without writing the active project list."""
+    def _tidy_up_blocked(self) -> bool:
+        """True (and said) while a task holds the worker or the new-column
+        dialog is generating: the draft must not change meanwhile. The
+        buttons are disabled then; a delete dialog opened before can still ask."""
 
-        if (
-            self.task_controller.busy
-            or self._derive_busy
-            or not self._draft.columns.size
-        ):
+        if not (self._task_busy or self._derive_busy):
+            return False
+        self._set_error("另一项名单导入任务仍在运行")
+        return True
+
+    def insert_blank_draft_row(self, *, after_position: int | None) -> bool:
+        """Insert one blank row without writing the active project list.
+
+        The row is added on the worker; True means the change is on its way."""
+
+        if self._tidy_up_blocked() or not self._draft.columns.size:
             return False
         if after_position is None:
             insertion = len(self._draft)
@@ -1686,32 +2162,52 @@ class QtQcListImportPage(QWidget):
             if position < 0 or position >= len(self._draft):
                 raise IndexError("blank-row insertion position is outside the draft")
             insertion = position + 1
-        blank = _blank_row_like(self._draft)
-        result = pd.concat(
-            (
-                self._draft.iloc[:insertion],
-                blank,
-                self._draft.iloc[insertion:],
-            ),
-            ignore_index=True,
+        draft = self._draft
+
+        def build() -> _PreparedImportPreview:
+            blank = _blank_row_like(draft)
+            return self._prepare_import_preview(
+                pd.concat(
+                    (draft.iloc[:insertion], blank, draft.iloc[insertion:]),
+                    ignore_index=True,
+                ),
+                keep_draft=True,
+            )
+
+        def complete() -> None:
+            self._record_step("journal.step.insert_row")
+            if insertion < self.preview_model.rowCount():
+                self.preview_table.setCurrentIndex(self.preview_model.index(insertion, 0))
+            self.status_label.setText("已增加 1 行导入草稿；尚未写入")
+
+        return self._submit_edit(
+            "insert_row", build, complete, stale_message=_STALE_TIDY_UP
         )
-        self._replace_draft(result, reset_state=True)
-        self._record_step("journal.step.insert_row")
-        if insertion < self.preview_model.rowCount():
-            self.preview_table.setCurrentIndex(self.preview_model.index(insertion, 0))
-        self.status_label.setText("已增加 1 行导入草稿；尚未写入")
-        self._set_error("")
-        return True
+
+    @staticmethod
+    def _check_delete_filter(expression: FilterExpression) -> None:
+        if not isinstance(expression, FilterExpression):
+            raise TypeError("删除导入草稿行需要筛选表达式")
+        if not expression.groups:
+            raise TableViewError("至少添加一个删除条件")
+
+    def _whole_draft_service(self) -> TableViewService:
+        """The view service of the whole draft, kept by _install_prepared_draft."""
+
+        service = self._draft_service
+        if service is None:
+            raise TableViewError("当前没有可删除的导入草稿行")
+        return service
 
     def _draft_positions_for_filter(
         self,
         expression: FilterExpression,
     ) -> tuple[int, ...]:
-        if not isinstance(expression, FilterExpression):
-            raise TypeError("删除导入草稿行需要筛选表达式")
-        if not expression.groups:
-            raise TableViewError("至少添加一个删除条件")
-        service = TableViewService(self._draft)
+        """Positions in the whole draft of the rows matching ``expression``,
+        evaluated on the draft's own service (building one copies the table)."""
+
+        self._check_delete_filter(expression)
+        service = self._whole_draft_service()
         state = service.default_state(page_size=self.PAGE_SIZE).with_filter(
             expression
         )
@@ -1722,30 +2218,45 @@ class QtQcListImportPage(QWidget):
         self,
         expression: FilterExpression,
     ) -> bool:
-        """Delete all full-draft rows matching one explicit filter."""
+        """Delete all full-draft rows matching one explicit filter.
 
-        if self.task_controller.busy or self._derive_busy:
+        What can be checked at once is; the rows are deleted on the worker,
+        and True means the change is on its way."""
+
+        if self._tidy_up_blocked():
             return False
         try:
+            self._check_delete_filter(expression)
+        except (TypeError, ValueError) as exc:
+            self._set_error(str(exc).strip() or type(exc).__name__)
+            return False
+        draft = self._draft
+
+        def build() -> _PreparedImportPreview:
             positions = self._draft_positions_for_filter(expression)
             if not positions:
                 raise TableViewError("删除条件没有匹配任何导入草稿行")
-            result = self._draft.drop(index=list(positions)).reset_index(drop=True)
-            self._replace_draft(result, reset_state=True)
-        except (ArithmeticError, IndexError, RuntimeError, TypeError, ValueError) as exc:
-            self._set_error(str(exc).strip() or type(exc).__name__)
-            return False
-        self._record_filter_deletion(expression, len(positions))
-        self.status_label.setText(
-            f"已删除 {len(positions):,} 行导入草稿；尚未写入"
+            return self._prepare_import_preview(
+                draft.drop(index=list(positions)).reset_index(drop=True),
+                keep_draft=True,
+            )
+
+        def complete() -> None:
+            deleted = len(draft) - len(self._draft)
+            self._record_filter_deletion(expression, deleted)
+            self.status_label.setText(f"已删除 {deleted:,} 行导入草稿；尚未写入")
+
+        return self._submit_edit(
+            "delete_rows", build, complete, stale_message=_STALE_TIDY_UP
         )
-        self._set_error("")
-        return True
 
     def delete_draft_columns(self, columns: tuple[str, ...]) -> bool:
-        """Delete exact checked columns from the detached import draft."""
+        """Delete exact checked columns from the detached import draft.
 
-        if self.task_controller.busy or self._derive_busy:
+        The columns are deleted on the worker; True means the change is on
+        its way."""
+
+        if self._tidy_up_blocked():
             return False
         if (
             not isinstance(columns, tuple)
@@ -1755,24 +2266,26 @@ class QtQcListImportPage(QWidget):
         ):
             self._set_error("至少选择一个要删除的列")
             return False
-        try:
-            result = TableTransformEngine().drop_columns(
-                self._draft,
-                list(columns),
+        draft = self._draft
+
+        def build() -> _PreparedImportPreview:
+            return self._prepare_import_preview(
+                TableTransformEngine().drop_columns(draft, list(columns)),
+                keep_draft=True,
             )
-            self._replace_draft(result, reset_state=True)
-        except (ArithmeticError, TypeError, ValueError) as exc:
-            self._set_error(str(exc).strip() or type(exc).__name__)
-            return False
-        self._record_step("journal.step.delete_columns", names=", ".join(columns))
-        names = "、".join(columns)
-        self.status_label.setText(
-            translate_ui_text(
-                f"已删除 {len(columns):,} 个导入草稿列：{names}；尚未写入"
+
+        def complete() -> None:
+            self._record_step("journal.step.delete_columns", names=", ".join(columns))
+            names = "、".join(columns)
+            self.status_label.setText(
+                translate_ui_text(
+                    f"已删除 {len(columns):,} 个导入草稿列：{names}；尚未写入"
+                )
             )
+
+        return self._submit_edit(
+            "delete_columns", build, complete, stale_message=_STALE_TIDY_UP
         )
-        self._set_error("")
-        return True
 
     def _record_filter_deletion(self, expression: FilterExpression, count: int) -> None:
         condition = journal_filter_description(expression)
@@ -1796,7 +2309,7 @@ class QtQcListImportPage(QWidget):
             else FilterExpression()
         )
         dialog = DeleteRowsDialog(
-            TableViewService(self._draft).profiles,
+            self._whole_draft_service().profiles,
             initial,
             self._dialog_parent(),
         )
@@ -1812,10 +2325,11 @@ class QtQcListImportPage(QWidget):
                 current
             )
         )
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _delete_rows_dialog_finished(self, dialog: DeleteRowsDialog) -> None:
+        self._paused_delete_dialogs.discard(dialog)
         if self.delete_rows_dialog is dialog:
             self.delete_rows_dialog = None
 
@@ -1855,7 +2369,7 @@ class QtQcListImportPage(QWidget):
             dialog.set_error(self.error_text)
 
     def open_rename_column_dialog(self) -> RenameColumnDialog | None:
-        if self.task_controller.busy or self._derive_busy or not self._draft.columns.size:
+        if self._task_busy or self._derive_busy or not self._draft.columns.size:
             return None
         if self.rename_column_dialog is not None:
             self.rename_column_dialog.raise_()
@@ -1867,7 +2381,7 @@ class QtQcListImportPage(QWidget):
             lambda old, new: self._rename_draft_from_dialog(dialog, old, new, origin)
         )
         dialog.finished.connect(lambda _result: setattr(self, "rename_column_dialog", None))
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _rename_draft_from_dialog(
@@ -1879,7 +2393,7 @@ class QtQcListImportPage(QWidget):
         if new in self.configuration.constants():
             dialog.set_error("新列名与常量冲突")
             return
-        if self.task_controller.busy or self._derive_busy:
+        if self._task_busy or self._derive_busy:
             dialog.set_error("另一项名单导入任务仍在运行")
             return
         draft = self._draft
@@ -1918,15 +2432,33 @@ class QtQcListImportPage(QWidget):
                 current
             )
         )
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _delete_columns_dialog_finished(
         self,
         dialog: DeleteColumnsDialog,
     ) -> None:
+        self._paused_delete_dialogs.discard(dialog)
         if self.delete_columns_dialog is dialog:
             self.delete_columns_dialog = None
+
+    def _pause_delete_dialogs(self, pause: bool) -> None:
+        """A delete dialog opened before a task started cannot change the
+        draft meanwhile: its button is disabled until the task has ended. A
+        dialog waiting for its own request disabled the button itself and
+        is left alone."""
+
+        for dialog in (self.delete_rows_dialog, self.delete_columns_dialog):
+            if dialog is None:
+                continue
+            if pause:
+                if dialog.delete_button.isEnabled():
+                    dialog.delete_button.setEnabled(False)
+                    self._paused_delete_dialogs.add(dialog)
+            elif dialog in self._paused_delete_dialogs:
+                self._paused_delete_dialogs.discard(dialog)
+                dialog.delete_button.setEnabled(True)
 
     def _delete_columns_from_dialog(
         self,
@@ -1998,6 +2530,7 @@ class QtQcListImportPage(QWidget):
             selection_model.selectionChanged.connect(self._update_actions)
             selection_model.currentChanged.connect(self._update_actions)
         self._preview_service = None
+        self._draft_service = None
         self._preview_state = None
         self._preview_result = None
         self._preview_draft_positions = ()
@@ -2025,8 +2558,63 @@ class QtQcListImportPage(QWidget):
         finally:
             self._sizing_preview = False
         self.preview_table.verticalScrollBar().setValue(0)
+        self._apply_pending_preview_reveal()
         self._update_preview_count()
         self._update_preview_buttons()
+
+    def _reveal_preview_column(self, name: str) -> None:
+        """Scroll the draft preview sideways so ``name`` (a new column) shows."""
+
+        self._pending_preview_reveal = str(name)
+        self._apply_pending_preview_reveal()
+
+    def _apply_pending_preview_reveal(self) -> None:
+        name = self._pending_preview_reveal
+        if name is None:
+            return
+        columns = [str(column) for column in self.preview_model.column_names()]
+        if name not in columns:
+            return
+        self._pending_preview_reveal = None
+        section = columns.index(name)
+        if self.preview_model.rowCount():
+            row = max(self.preview_table.rowAt(0), 0)
+            self.preview_table.scrollTo(
+                self.preview_model.index(row, section),
+                QAbstractItemView.ScrollHint.EnsureVisible,
+            )
+        else:
+            self.preview_table.horizontalScrollBar().setValue(
+                self.preview_table.horizontalScrollBar().maximum()
+            )
+
+    def _install_field_help(self) -> None:
+        """Hover help with an example on each import setting (R2-1)."""
+
+        for widget, key in (
+            (self.folder_mode_button, "help.import.folder"),
+            (self.file_mode_button, "help.import.file"),
+            (self.text_mode_button, "help.import.text"),
+            (self.code_mode_button, "help.import.code"),
+            (self.direct_text_edit, "help.import.text"),
+            (self.source_path_edit, "help.import.path"),
+            (self.single_column_name, "help.import.single_column"),
+            (self.read_preview_button, "help.import.read"),
+            (self.clear_button, "help.import.clear"),
+            (self.write_mode_combo, "help.import.write_mode"),
+            (self.conflict_policy_combo, "help.import.conflict"),
+            (self.unmatched_combo, "help.import.unmatched"),
+            (self.trim_checkbox, "help.import.trim"),
+            (self.list_key_combo, "help.import.match_columns"),
+            (self.key_column_combo, "help.import.match_columns"),
+            (self.add_key_pair_button, "help.import.match_columns"),
+            (self.folder_pattern_edit, "help.import.folder_pattern"),
+            (self.folder_match_kind_combo, "help.import.folder_pattern"),
+            (self.folder_scope_combo, "help.import.folder_scope"),
+            (self.include_parent_column_checkbox, "help.import.parent_column"),
+            (self.parent_column_name_edit, "help.import.parent_column"),
+        ):
+            install_field_help(widget, key)
 
     def _sync_action_icons(self) -> None:
         """Drop the toolbar glyphs when the labels alone barely fit."""
@@ -2063,6 +2651,14 @@ class QtQcListImportPage(QWidget):
     @Slot(int, int, int)
     def _remember_preview_width(self, section: int, _old: int, new: int) -> None:
         if self._sizing_preview:
+            return
+        header = self.preview_table.horizontalHeader()
+        if header.stretchLastSection() and section == header.logicalIndex(
+            header.count() - 1
+        ):
+            # The last column is stretched to the table's edge, not dragged:
+            # remembering that width made it stay that wide (pushing later
+            # columns off-screen) once a new column was added after it.
             return
         columns = self.preview_model.column_names()
         if 0 <= section < len(columns):
@@ -2186,20 +2782,40 @@ class QtQcListImportPage(QWidget):
         "duplicate": "编号重复 {count}",
         "blank": "编号为空 {count}",
     }
+    # Matching by list columns: rows without a match are skipped, not added.
+    _JOIN_TAG_TEXT = {
+        "matched": "对上 {count}",
+        "new": "没对上 {count}",
+        "duplicate": "匹配值重复 {count}",
+        "blank": "匹配值为空 {count}",
+    }
 
     def match_options(self) -> ImportMatchOptions | None:
-        """The matching choices of the write panel (None: no match column)."""
+        """The matching choices of the write panel (None: match columns not set)."""
 
         key = self.key_column_combo.currentData()
         if not isinstance(key, str) or not key or key not in self._draft.columns:
             return None
         mode, _policy = self.current_import_policy()
+        pairs: tuple[tuple[str, str], ...] = ()
+        if mode == "merge_columns":
+            if self._key_pair_problem():
+                return None
+            pairs = self.key_pairs()
+            if len(pairs) == 1 and pairs[0][0] == IDENTITY_COLUMN:
+                pairs = ()
         columns = None
-        if self._excluded_columns & set(self._writable_columns(key)):
+        writable = self._writable_columns()
+        if self._excluded_columns & set(writable):
             columns = tuple(
-                column
-                for column in self._writable_columns(key)
-                if column not in self._excluded_columns
+                column for column in writable if column not in self._excluded_columns
+            )
+        if pairs:
+            return ImportMatchOptions(
+                trim=self.trim_checkbox.isChecked(),
+                ignore_case=self.case_checkbox.isChecked(),
+                columns=columns,
+                join=pairs,
             )
         return ImportMatchOptions(
             key_column=key,
@@ -2211,13 +2827,220 @@ class QtQcListImportPage(QWidget):
             else "add",
         )
 
-    def _writable_columns(self, key: str | None = None) -> tuple[str, ...]:
-        key = key if key is not None else self.key_column_combo.currentData()
+    def key_pairs(self) -> tuple[tuple[str, str], ...]:
+        """The chosen (list column, imported column) pairs; first pair first.
+
+        Outside "merge columns" only the imported easyqcid column counts.
+        Incomplete pairs are left out; :meth:`_key_pair_problem` reports them.
+        """
+
+        merge = self.current_import_policy()[0] == "merge_columns"
+        first_list = self.list_key_combo.currentData() if merge else IDENTITY_COLUMN
+        rows = [(first_list, self.key_column_combo.currentData())]
+        if merge:
+            rows.extend(
+                (row.list_combo.currentData(), row.draft_combo.currentData())
+                for row in self.key_pair_rows
+            )
+        return tuple(
+            (left, right)
+            for left, right in rows
+            if isinstance(left, str) and left and isinstance(right, str) and right
+        )
+
+    def joins_columns(self) -> bool:
+        """Whether the write would match by list columns (not only easyqcid)."""
+
+        if self.current_import_policy()[0] != "merge_columns":
+            return False
+        return bool(self.key_pair_rows) or self.list_key_combo.currentData() not in (
+            None,
+            IDENTITY_COLUMN,
+        )
+
+    def _key_pair_problem(self) -> str:
+        """Why the match columns cannot be used yet ("" when they can)."""
+
+        if not self.joins_columns():
+            return ""  # one easyqcid column: the usual "choose the column" prompt
+        expected = 1 + len(self.key_pair_rows)
+        pairs = self.key_pairs()
+        if len(pairs) != expected or any(
+            right not in self._draft.columns or left not in self._list_columns()
+            for left, right in pairs
+        ):
+            return translate_ui_text("请选好每一对匹配列：左边是质控总名单的列，右边是导入表的列")
+        for side in (0, 1):
+            names = [pair[side] for pair in pairs]
+            repeated = sorted({name for name in names if names.count(name) > 1})
+            if repeated:
+                return translate_ui_text("匹配列重复：{columns}").format(
+                    columns=list_separator().join(repeated)
+                )
+        return ""
+
+    def _draft_key_columns(self) -> tuple[str, ...]:
+        if self.current_import_policy()[0] == "merge_columns":
+            return tuple(right for _left, right in self.key_pairs())
+        key = self.key_column_combo.currentData()
+        return (key,) if isinstance(key, str) and key else ()
+
+    def _writable_columns(self) -> tuple[str, ...]:
+        keys = set(self._draft_key_columns())
         return tuple(
             str(column)
             for column in self._draft.columns
-            if column != IDENTITY_COLUMN and column != key
+            if column != IDENTITY_COLUMN and column not in keys
         )
+
+    def _list_columns(self) -> list[str]:
+        columns = [str(column) for column in self._current.columns]
+        return columns if IDENTITY_COLUMN in columns else [IDENTITY_COLUMN, *columns]
+
+    def _key_pair_widgets(self) -> list[QWidget]:
+        return [
+            widget
+            for row in self.key_pair_rows
+            for widget in (row.list_combo, row.draft_combo, row.remove_button)
+        ]
+
+    @staticmethod
+    def _fill_columns_combo(combo: QComboBox, columns: list[str], preferred: object) -> None:
+        combo.blockSignals(True)
+        combo.clear()
+        for column in columns:
+            combo.addItem(column, column)
+        combo.setCurrentIndex(
+            combo.findData(preferred) if isinstance(preferred, str) and preferred in columns else -1
+        )
+        combo.blockSignals(False)
+
+    def _refresh_list_key_columns(self) -> None:
+        """Offer the list's columns on the list side, keeping choices if possible."""
+
+        columns = self._list_columns()
+        current = self.list_key_combo.currentData()
+        self._fill_columns_combo(
+            self.list_key_combo,
+            columns,
+            current if current in columns else IDENTITY_COLUMN,
+        )
+        for row in self.key_pair_rows:
+            self._fill_columns_combo(row.list_combo, columns, row.list_combo.currentData())
+
+    def add_key_pair(
+        self,
+        list_column: str | None = None,
+        draft_column: str | None = None,
+    ) -> KeyPairRow:
+        """Add one more "list column = imported column" pair (merging columns)."""
+
+        host = self.key_pairs_host
+        list_combo = QComboBox(host)
+        list_combo.setObjectName("qcListImportExtraListKey")
+        list_combo.setAccessibleName("质控总名单的匹配列")
+        list_combo.setMinimumContentsLength(8)
+        protect_user_text(list_combo, "items")
+        equals_label = QLabel("=", host)
+        draft_combo = QComboBox(host)
+        draft_combo.setObjectName("qcListImportExtraDraftKey")
+        draft_combo.setAccessibleName("导入表的匹配列")
+        draft_combo.setPlaceholderText("选择导入表的列")
+        draft_combo.setMinimumContentsLength(10)
+        protect_user_text(draft_combo, "items")
+        remove_button = QPushButton("去掉", host)
+        remove_button.setObjectName("qcListImportRemoveKeyPair")
+        remove_button.setToolTip("去掉这一对匹配列")
+        remove_button.setAccessibleName("去掉这一对匹配列")
+        set_button_role(remove_button, "quiet")
+        row = KeyPairRow(list_combo, equals_label, draft_combo, remove_button)
+        list_columns = self._list_columns()
+        used = {left for left, _right in self.key_pairs()}
+        if list_column is None:
+            list_column = next(
+                (column for column in list_columns if column not in used and column != IDENTITY_COLUMN),
+                None,
+            )
+        self._fill_columns_combo(list_combo, list_columns, list_column)
+        draft_columns = [str(column) for column in self._draft.columns]
+        if draft_column is None and isinstance(list_column, str):
+            folded = {column.casefold(): column for column in draft_columns}
+            draft_column = folded.get(list_column.casefold())
+        self._fill_columns_combo(draft_combo, draft_columns, draft_column)
+        self.key_pair_rows.append(row)
+        list_combo.currentIndexChanged.connect(
+            lambda _index, target=row: self._suggest_draft_column(
+                target.list_combo, target.draft_combo
+            )
+        )
+        list_combo.currentIndexChanged.connect(self._match_options_changed)
+        draft_combo.currentIndexChanged.connect(self._match_options_changed)
+        remove_button.clicked.connect(
+            lambda _checked=False, target=row: self.remove_key_pair(target)
+        )
+        self._relayout_key_pairs()
+        self._sync_key_pair_controls()
+        self._update_actions()
+        self._match_options_changed()
+        return row
+
+    @Slot(int)
+    def _list_key_changed(self, _index: int) -> None:
+        self._suggest_draft_column(self.list_key_combo, self.key_column_combo)
+
+    def _suggest_draft_column(self, list_combo: QComboBox, draft_combo: QComboBox) -> None:
+        """Pick the imported column of the same name (any case), if there is one."""
+
+        name = list_combo.currentData()
+        if not isinstance(name, str):
+            return
+        folded = {str(column).casefold(): str(column) for column in self._draft.columns}
+        match = folded.get(name.casefold())
+        if match is not None and draft_combo.currentData() != match:
+            draft_combo.blockSignals(True)
+            draft_combo.setCurrentIndex(draft_combo.findData(match))
+            draft_combo.blockSignals(False)
+
+    def remove_key_pair(self, row: KeyPairRow, *, update: bool = True) -> None:
+        if row not in self.key_pair_rows:
+            return
+        self.key_pair_rows.remove(row)
+        for widget in (row.list_combo, row.equals_label, row.draft_combo, row.remove_button):
+            self.key_pairs_grid.removeWidget(widget)
+            widget.hide()
+            widget.deleteLater()
+        self._relayout_key_pairs()
+        self._sync_key_pair_controls()
+        if update:
+            self._match_options_changed()
+
+    def _relayout_key_pairs(self) -> None:
+        grid = self.key_pairs_grid
+        for index, row in enumerate(self.key_pair_rows, start=1):
+            for column, widget in (
+                (1, row.list_combo),
+                (2, row.equals_label),
+                (3, row.draft_combo),
+                (4, row.remove_button),
+            ):
+                grid.removeWidget(widget)
+                grid.addWidget(widget, index, column)
+
+    def _sync_key_pair_controls(self) -> None:
+        """Show the list side and extra pairs only when merging columns."""
+
+        merge = self.current_import_policy()[0] == "merge_columns"
+        self.list_key_combo.setVisible(merge)
+        self.key_equals_label.setVisible(merge)
+        self.add_key_pair_button.setVisible(merge)
+        for row in self.key_pair_rows:
+            for widget in (row.list_combo, row.equals_label, row.draft_combo, row.remove_button):
+                widget.setVisible(merge)
+        join = self.joins_columns()
+        self.unmatched_label.setVisible(merge and not join)
+        self.unmatched_combo.setVisible(merge and not join)
+        self.join_note_label.setVisible(join)
+        self.key_column_label.setText(translate_ui_text("匹配列"))
 
     def _written_columns(self) -> tuple[str, ...]:
         return tuple(
@@ -2229,6 +3052,8 @@ class QtQcListImportPage(QWidget):
 
         previous = self.key_column_combo.currentData()
         columns = [str(column) for column in self._draft.columns]
+        for row in self.key_pair_rows:
+            self._fill_columns_combo(row.draft_combo, columns, row.draft_combo.currentData())
         self.key_column_combo.blockSignals(True)
         self.key_column_combo.clear()
         for column in columns:
@@ -2246,6 +3071,7 @@ class QtQcListImportPage(QWidget):
     def _match_options_changed(self, *_args) -> None:
         if self._match_category is not None:
             self.show_match_rows(None)
+        self._sync_key_pair_controls()
         self._update_stats()
 
     def _updates_existing_values(self) -> bool:
@@ -2253,10 +3079,17 @@ class QtQcListImportPage(QWidget):
         return (mode, policy) in {("merge_columns", "update"), ("append", "replace")}
 
     def show_match_rows(self, category: str | None) -> bool:
-        """Narrow the preview to one match category; the same one again shows all."""
+        """Narrow the preview to one match category; the same one again shows all.
+
+        The rows are built on the tag's own worker; True means they are on
+        their way."""
 
         if category is not None and category not in MATCH_CATEGORIES:
             raise ValueError(f"Unknown match category: {category}")
+        if category is not None and self._match_stale:
+            # The match on hand was computed for other settings or another
+            # draft: its row positions need not exist here any more.
+            return False
         if category is not None and category == self._match_category:
             category = None
         if self._draft.empty or (category is not None and self._match is None):
@@ -2266,36 +3099,87 @@ class QtQcListImportPage(QWidget):
             button.setChecked(key == category)
         if self._draft.empty:
             return False
-        positions = (
-            tuple(range(len(self._draft)))
-            if category is None
-            else self._match.positions(category)  # type: ignore[union-attr]
-        )
-        subset = self._draft.iloc[list(positions)].reset_index(drop=True)
-        prepared = self._prepare_import_preview(
-            subset, keep_draft=False, draft_positions=positions
-        )
+        draft = self._draft
+        match = self._match
+
+        def build() -> _PreparedImportPreview:
+            positions = (
+                tuple(range(len(draft)))
+                if category is None
+                else match.positions(category)  # type: ignore[union-attr]
+            )
+            return self._prepare_import_preview(
+                draft.iloc[list(positions)].reset_index(drop=True),
+                keep_draft=False,
+                draft_positions=positions,
+            )
+
         self.preview_search.clear()
-        self._install_preview_service(
-            prepared.service,
-            draft_positions=prepared.draft_positions,
-            reset_state=False,
-        )
         if category is not None:
             # A match tag means "show me these rows": bring the window up.
             self.open_preview_window()
-        if category is None:
-            self.status_label.setText(translate_ui_text("预览显示全部 {count} 行").format(
-                count=f"{len(self._draft):,}"
-            ))
-        else:
-            self.status_label.setText(
-                translate_ui_text("预览只显示“{tag}”的 {count} 行；再点一次显示全部").format(
-                    tag=translate_ui_text(self._MATCH_TAG_TEXT[category].split(" ")[0]),
-                    count=f"{len(positions):,}",
-                )
-            )
+        self.status_label.setText(translate_ui_text("正在更新导入预览…"))
+        self._view_serial += 1
+        # (draft revision, view serial, category): what the rows must still belong to.
+        self._tag_request = (self._draft_revision, self._view_serial, category)
+        self.tag_controller.submit(self._view_serial, build)
         return True
+
+    @Slot(int, object)
+    def _handle_tag_result(self, revision: int, result: object) -> None:
+        request = self._current_tag_request(revision)
+        if request is None:
+            return
+        _draft_revision, _serial, category = request
+        try:
+            if not isinstance(result, _PreparedImportPreview):
+                raise TypeError("名单预览任务返回了无效结果")
+            self._install_preview_service(
+                result.service,
+                draft_positions=result.draft_positions,
+                reset_state=False,
+            )
+            if category is None:
+                self.status_label.setText(translate_ui_text("预览显示全部 {count} 行").format(
+                    count=f"{len(self._draft):,}"
+                ))
+            else:
+                self.status_label.setText(
+                    translate_ui_text("预览只显示“{tag}”的 {count} 行；再点一次显示全部").format(
+                        tag=translate_ui_text(self._MATCH_TAG_TEXT[category].split(" ")[0]),
+                        count=f"{len(result.draft_positions):,}",
+                    )
+                )
+        except Exception as exc:
+            self._tag_failed(str(exc))
+
+    @Slot(int, object)
+    def _handle_tag_error(self, revision: int, error: object) -> None:
+        if self._current_tag_request(revision) is not None:
+            self._tag_failed(str(error).strip() or type(error).__name__)
+
+    def _current_tag_request(self, revision: int) -> tuple[int, int, str | None] | None:
+        """The tag request that ``revision`` answers, if it is still the latest
+        view of the current draft (None: it is dropped)."""
+
+        request, self._tag_request = self._tag_request, None
+        if request is None or request[1] != revision:
+            return None
+        if request[0] != self._draft_revision or self._view_serial != revision:
+            # For a draft that is gone, or a search was asked for later.
+            return None
+        return request
+
+    def _tag_failed(self, message: str) -> None:
+        self.status_label.setText("名单导入任务失败")
+        self._set_error(message)
+
+    @Slot(bool)
+    def _set_tag_busy(self, busy: bool) -> None:
+        # Only the tags wait while the tag's rows are built: nothing else
+        # acts on them, and reading and writing stay possible.
+        self._tag_busy = bool(busy)
+        self._update_actions()
 
     def open_write_columns_dialog(self) -> ImportColumnsDialog | None:
         if self._draft.empty:
@@ -2305,17 +3189,18 @@ class QtQcListImportPage(QWidget):
 
         def accepted() -> None:
             self._excluded_columns = dialog.excluded()
-            self._update_stats()
+            # Which columns are written is not part of the match.
+            self._redraw_stats()
 
         dialog.accepted.connect(accepted)
         self.write_columns_dialog = dialog
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def open_changes_dialog(self) -> ImportChangesDialog | None:
         options = self.match_options()
         if self._draft.empty or options is None:
-            self._set_error("请先选择匹配列：导入表中哪一列对应 easyqcid")
+            self._set_error(self._key_pair_problem() or "请先选择匹配列：导入表中哪一列对应 easyqcid")
             return None
         mode, policy = self.current_import_policy()
         try:
@@ -2329,34 +3214,45 @@ class QtQcListImportPage(QWidget):
         dialog = ImportChangesDialog(changes, self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.changes_dialog = dialog
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _update_match_tags(self) -> None:
         match = self._match
+        by_columns = match is not None and match.by_columns
+        texts = self._JOIN_TAG_TEXT if by_columns else self._MATCH_TAG_TEXT
+        warned = {"duplicate"} if by_columns else {"duplicate", "blank"}
         for category, button in self.match_buttons.items():
             count = len(match.positions(category)) if match is not None else 0
-            button.setText(
-                translate_ui_text(self._MATCH_TAG_TEXT[category]).format(count=f"{count:,}")
-            )
+            button.setText(translate_ui_text(texts[category]).format(count=f"{count:,}"))
+            # Whether a tag can be pressed is decided in _update_actions.
             button.setVisible(match is not None)
-            button.setEnabled(match is not None and count > 0)
-            tone = "warning" if category in {"duplicate", "blank"} and count else ""
+            tone = "warning" if category in warned and count else ""
             if button.property("tone") != tone:
                 button.setProperty("tone", tone)
                 button.style().unpolish(button)
                 button.style().polish(button)
         only = match.only_in_list if match is not None else ()
         self.only_in_list_label.setVisible(match is not None and bool(len(self._current)))
-        self.only_in_list_label.setText(
-            translate_ui_text("只在名单里 {count}").format(count=f"{len(only):,}")
-        )
-        listed = "、".join(only[:30]) + ("…" if len(only) > 30 else "")
-        self.only_in_list_label.setToolTip(
-            translate_ui_text("质控总名单中有、导入表中没有的条目：{ids}").format(ids=listed)
-            if only
-            else translate_ui_text("质控总名单的条目都在导入表中")
-        )
+        listed = list_separator().join(only[:30]) + ("…" if len(only) > 30 else "")
+        if by_columns:
+            self.only_in_list_label.setText(
+                translate_ui_text("名单中没对上 {count}").format(count=f"{len(only):,}")
+            )
+            self.only_in_list_label.setToolTip(
+                translate_ui_text("质控总名单中没对上导入表的条目（新列留空）：{ids}").format(ids=listed)
+                if only
+                else translate_ui_text("质控总名单的条目都对上了")
+            )
+        else:
+            self.only_in_list_label.setText(
+                translate_ui_text("只在名单里 {count}").format(count=f"{len(only):,}")
+            )
+            self.only_in_list_label.setToolTip(
+                translate_ui_text("质控总名单中有、导入表中没有的条目：{ids}").format(ids=listed)
+                if only
+                else translate_ui_text("质控总名单的条目都在导入表中")
+            )
         writable = self._writable_columns() if not self._draft.empty else ()
         written = len([column for column in writable if column not in self._excluded_columns])
         self.write_columns_button.setText(
@@ -2378,6 +3274,24 @@ class QtQcListImportPage(QWidget):
             set_label_tone(self.match_summary_label, "secondary")
             return
         tr = get_or_create_language_controller().tr
+        if match.by_columns:
+            parts = [
+                tr(
+                    "import.join_summary",
+                    matched=f"{len(match.matched):,}",
+                    rows=f"{match.list_rows:,}",
+                    skipped=f"{len(match.skipped):,}",
+                )
+            ]
+            if match.duplicate:
+                parts.append(tr("import.join_duplicate", count=f"{len(match.duplicate):,}"))
+            self.match_summary_label.setText(" · ".join(parts))
+            set_label_tone(
+                self.match_summary_label,
+                "secondary",
+                "warning" if match.duplicate else None,
+            )
+            return
         parts = [
             tr(
                 "import.match_summary",
@@ -2397,72 +3311,123 @@ class QtQcListImportPage(QWidget):
         )
 
     def _update_stats(self) -> None:
-        self._match = None
+        """The match settings, the draft or the list changed: the last match
+        stays on show and a recalculation is asked for on the worker."""
+
+        self._match_serial += 1
+        self._match_timer.stop()
+        if not self._draft.empty and self.match_options() is not None:
+            self._match_stale = True
+            self._match_timer.start()
+        else:
+            # Nothing to match; the status line says what is missing.
+            self._match = None
+            self._match_error = ""
+            self._match_stale = False
+        self._redraw_stats()
+        self._update_actions()
+
+    def _start_match_task(self) -> None:
+        """After the debounce: one recalculation, for the last settings."""
+
+        if not self._match_stale:
+            return
+        options = self.match_options()
+        draft, current = self._draft, self._current
+
+        def calculate() -> ImportMatch:
+            # Only reads the draft and list it was started for. Neither is
+            # changed in place: a new draft or list is always a new object.
+            current_ids = (
+                current["easyqcid"].astype(str).tolist()
+                if "easyqcid" in current.columns
+                else []
+            )
+            return match_import(draft, current_ids, options, list_table=current)
+
+        self._match_request = (self._draft_revision, self._match_serial)
+        if not self._submit("match", calculate):
+            # A read, search, rename or write is running; _set_busy starts
+            # the recalculation again once it has ended.
+            self._match_request = None
+
+    def _redraw_stats(self) -> None:
+        """The status line and the tags, from the match on hand. No match is
+        computed here, so a language change can go through it."""
+
         self._sync_dock_state()
         if self._draft.empty:
             self.stats_label.setText("尚未读取导入数据")
-            self._update_match_tags()
-            return
-        options = self.match_options()
-        if options is None:
-            self.stats_label.setText(translate_ui_text("请选择匹配列（对应 easyqcid）"))
-            self._update_match_tags()
-            return
-        current_ids = (
-            self._current["easyqcid"].astype(str).tolist()
-            if "easyqcid" in self._current.columns
-            else []
-        )
-        try:
-            self._match = match_import(self._draft, current_ids, options)
-        except SubjectImportError as exc:
-            self.stats_label.setText(str(exc))
-            self._update_match_tags()
-            return
-        self._update_match_tags()
-        mode, conflict_policy = self.current_import_policy()
-        written = set(self._written_columns())
-        current_columns = set(str(column) for column in self._current.columns)
-        overlapping = len(written & current_columns)
-        new_columns = len(written - current_columns)
-        if mode == "merge_columns":
-            policy_label = "保留已有值" if conflict_policy == "preserve" else "用导入值更新"
+        elif self.match_options() is None:
             self.stats_label.setText(
-                translate_ui_text("重复列 {overlap} · {policy} · 新增列 {columns}").format(
-                    overlap=f"{overlapping:,}",
-                    policy=translate_ui_text(policy_label),
-                    columns=f"{new_columns:,}",
-                )
+                self._key_pair_problem()
+                or translate_ui_text("请选择匹配列（对应 easyqcid）")
             )
-        elif mode == "append":
-            policy_label = "去除重复" if conflict_policy == "deduplicate" else "用导入行替换"
-            self.stats_label.setText(
-                translate_ui_text("{policy} · 新增列 {columns}").format(
-                    policy=translate_ui_text(policy_label),
-                    columns=f"{new_columns:,}",
-                )
-            )
+        elif self._match_stale:
+            self.stats_label.setText(translate_ui_text("正在计算匹配…"))
+        elif self._match_error:
+            self.stats_label.setText(translate_ui_text(self._match_error))
+        elif self._match is not None and self._match.by_columns and self._match.duplicate:
+            # Blocks the write: say why up front, not only on "Write".
+            self.stats_label.setText(translate_ui_text(duplicate_key_message(self._match)))
         else:
-            self.stats_label.setText(
-                translate_ui_text("替换现有名单 · {before} 行 → {after} 行").format(
-                    before=f"{len(self._current):,}",
-                    after=f"{len(self._draft):,}",
+            mode, conflict_policy = self.current_import_policy()
+            written = set(self._written_columns())
+            current_columns = set(str(column) for column in self._current.columns)
+            overlapping = len(written & current_columns)
+            new_columns = len(written - current_columns)
+            if mode == "merge_columns":
+                policy_label = "保留已有值" if conflict_policy == "preserve" else "用导入值更新"
+                self.stats_label.setText(
+                    translate_ui_text("重复列 {overlap} · {policy} · 新增列 {columns}").format(
+                        overlap=f"{overlapping:,}",
+                        policy=translate_ui_text(policy_label),
+                        columns=f"{new_columns:,}",
+                    )
                 )
-            )
+            elif mode == "append":
+                policy_label = "去除重复" if conflict_policy == "deduplicate" else "用导入行替换"
+                self.stats_label.setText(
+                    translate_ui_text("{policy} · 新增列 {columns}").format(
+                        policy=translate_ui_text(policy_label),
+                        columns=f"{new_columns:,}",
+                    )
+                )
+            else:
+                self.stats_label.setText(
+                    translate_ui_text("替换现有名单 · {before} 行 → {after} 行").format(
+                        before=f"{len(self._current):,}",
+                        after=f"{len(self._draft):,}",
+                    )
+                )
+        self._update_match_tags()
 
     def _update_actions(self) -> None:
-        busy = self._task_busy or self.task_controller.busy
+        busy = self._task_busy
         has_draft = not self._draft.empty
         for widget in (
             self.key_column_combo,
+            self.list_key_combo,
+            self.add_key_pair_button,
+            *self._key_pair_widgets(),
             self.trim_checkbox,
             self.case_checkbox,
             self.write_columns_button,
-            self.changes_button,
             self.unmatched_combo,
         ):
             widget.setEnabled(not busy and has_draft)
-        self.apply_button.setEnabled(not busy and has_draft)
+        # Nothing may act on a match that was computed for other settings,
+        # another draft or list: writing, seeing the changes, the match tags.
+        match_ready = not busy and not self._match_stale
+        self.apply_button.setEnabled(match_ready and has_draft)
+        self.changes_button.setEnabled(match_ready and has_draft)
+        for category, button in self.match_buttons.items():
+            button.setEnabled(
+                match_ready
+                and not self._tag_busy
+                and self._match is not None
+                and bool(self._match.positions(category))
+            )
         self.clear_button.setEnabled(not busy and has_draft)
         self.filter_button.setEnabled(not busy and self._preview_service is not None)
         self.open_window_button.setEnabled(not busy and self._preview_service is not None and has_draft)
@@ -2481,6 +3446,7 @@ class QtQcListImportPage(QWidget):
             draft_actions_enabled
         )
         self.rename_column_button.setEnabled(draft_actions_enabled)
+        self._pause_delete_dialogs(not draft_actions_enabled)
         self.derive_button.setEnabled(
             not busy
             and not self._derive_busy
@@ -2490,12 +3456,26 @@ class QtQcListImportPage(QWidget):
         )
 
     def _set_error(self, message: str) -> None:
+        # Whatever is shown now, it is no longer the "wait for the match" one.
+        self._match_wait_error = False
         self.error_label.setText(translate_ui_text(message))
         self.error_label.setVisible(bool(message))
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self.write_in_progress:
+            # What follows drops the pending task and its result: the write
+            # of the list is let to finish and report first.
+            event.ignore()
+            return
         self._pending = None
+        self._pending_edit = None
+        self._deferred_edit = None
+        self._tag_request = None
+        self._match_timer.stop()
+        if self._code_cancel is not None:
+            self._code_cancel.set()
         self.task_controller.cancel()
+        self.tag_controller.cancel()
         for dialog in (
             self.filter_dialog,
             self.sort_dialog,
@@ -2506,6 +3486,8 @@ class QtQcListImportPage(QWidget):
             self.rename_column_dialog,
             self.write_columns_dialog,
             self.changes_dialog,
+            self.code_editor.save_dialog,
+            self.code_editor.templates_dialog,
         ):
             if dialog is not None:
                 try:

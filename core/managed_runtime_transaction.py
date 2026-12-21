@@ -2,7 +2,8 @@
 
 This module coordinates only already verified local artifacts.  Acquisition,
 stable launchers, PATH integration, privilege escalation and retention cleanup
-are deliberately separate contracts.
+are deliberately separate contracts; ``install`` merely runs its optional
+``prepare_installation`` hook under the transaction lease.
 """
 
 from __future__ import annotations
@@ -260,11 +261,23 @@ class RuntimeTransactionController:
         )
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def install(self, request: RuntimeTransactionRequest) -> RuntimeTransactionResult:
-        """Install the first release and create generation one."""
+    def install(
+        self,
+        request: RuntimeTransactionRequest,
+        *,
+        prepare_installation: Callable[[], object] | None = None,
+    ) -> RuntimeTransactionResult:
+        """Install the first release and create generation one.
+
+        ``prepare_installation`` runs under the transaction lease before any
+        transaction state is written; its result is ignored and an exception
+        it raises propagates unchanged.
+        """
 
         _require_runtime_request(request)
         with acquire_transaction_lease(request.paths):
+            if prepare_installation is not None:
+                prepare_installation()
             state = self._begin_request("install", request)
             try:
                 self._preflight(state, request)
@@ -275,7 +288,10 @@ class RuntimeTransactionController:
                 versions_root = state.install_root / "versions"
                 _ensure_real_directory(versions_root, "versions root")
                 final_root = versions_root / request.manifest.release_id
-                _require_absent(final_root, "immutable version collision")
+                if final_root.is_symlink() or not final_root.is_dir():
+                    _require_absent(final_root, "immutable version collision")
+                else:
+                    self._retain_failed_version(state, request, final_root)
                 receipt = self._materialize_release(state, request, final_root)
                 state.phase = "activate"
                 pointer = activate_release(
@@ -283,6 +299,8 @@ class RuntimeTransactionController:
                 )
                 state.pointer_committed = True
                 return self._complete(state, receipt, pointer)
+            except KeyboardInterrupt as exc:
+                self._raise_interrupted(state, exc)
             except Exception as exc:
                 self._raise_failed(state, exc)
 
@@ -328,6 +346,8 @@ class RuntimeTransactionController:
                 )
                 state.pointer_committed = True
                 return self._complete(state, receipt, pointer)
+            except KeyboardInterrupt as exc:
+                self._raise_interrupted(state, exc)
             except Exception as exc:
                 self._raise_failed(state, exc)
 
@@ -363,19 +383,7 @@ class RuntimeTransactionController:
                     raise ManagedRuntimeError(
                         "repair target already has a valid receipt"
                     )
-                quarantine = versions_root / (
-                    f".staging-{request.manifest.release_id}-failed-"
-                    f"{state.transaction_id}"
-                )
-                _require_absent(quarantine, "repair evidence collision")
-                try:
-                    os.rename(final_root, quarantine)
-                    _fsync_directory(versions_root)
-                except OSError as exc:
-                    raise ManagedRuntimeError(
-                        "cannot retain failed version evidence"
-                    ) from exc
-                state.quarantined_root = quarantine
+                self._retain_failed_version(state, request, final_root)
                 receipt = self._materialize_release(state, request, final_root)
                 state.phase = "activate"
                 pointer = activate_release(
@@ -383,6 +391,8 @@ class RuntimeTransactionController:
                 )
                 state.pointer_committed = True
                 return self._complete(state, receipt, pointer)
+            except KeyboardInterrupt as exc:
+                self._raise_interrupted(state, exc)
             except Exception as exc:
                 self._raise_failed(state, exc)
 
@@ -407,6 +417,8 @@ class RuntimeTransactionController:
                     state.install_root, pointer.active_release_id
                 )
                 return self._complete(state, receipt, pointer)
+            except KeyboardInterrupt as exc:
+                self._raise_interrupted(state, exc)
             except Exception as exc:
                 self._raise_failed(state, exc)
 
@@ -421,6 +433,28 @@ class RuntimeTransactionController:
             request.manifest,
             snapshot=request.preflight_snapshot,
         ).require_passed()
+
+    def _retain_failed_version(
+        self,
+        state: _TransactionState,
+        request: RuntimeTransactionRequest,
+        final_root: Path,
+    ) -> None:
+        """Rename one receipt-less release aside so its final path can be rebuilt."""
+        versions_root = final_root.parent
+        quarantine = versions_root / (
+            f".staging-{request.manifest.release_id}-failed-"
+            f"{state.transaction_id}"
+        )
+        _require_absent(quarantine, f"{state.operation} evidence collision")
+        try:
+            os.rename(final_root, quarantine)
+            _fsync_directory(versions_root)
+        except OSError as exc:
+            raise ManagedRuntimeError(
+                "cannot retain failed version evidence"
+            ) from exc
+        state.quarantined_root = quarantine
 
     def _materialize_release(
         self,
@@ -604,16 +638,7 @@ class RuntimeTransactionController:
         )
 
     def _raise_failed(self, state: _TransactionState, exc: Exception) -> None:
-        report_error: Exception | None = None
-        try:
-            self._write_state(
-                state,
-                result="failed",
-                completed_at=self._now(),
-                error=exc,
-            )
-        except Exception as write_exc:
-            report_error = write_exc
+        report_error = self._write_failed_report(state, exc)
         detail = _bounded_error(exc)
         suffix = (
             f"; transaction report write failed: {_bounded_error(report_error)}"
@@ -624,13 +649,41 @@ class RuntimeTransactionController:
             f"{state.operation} {state.phase} phase failed: {detail}{suffix}"
         ) from exc
 
+    def _raise_interrupted(
+        self,
+        state: _TransactionState,
+        exc: KeyboardInterrupt,
+    ) -> None:
+        """Record the interrupted transaction as failed, then re-raise it."""
+        report_error = self._write_failed_report(state, exc)
+        if report_error is not None:
+            raise exc from report_error
+        raise exc
+
+    def _write_failed_report(
+        self,
+        state: _TransactionState,
+        exc: BaseException,
+    ) -> Exception | None:
+        """Write the failed report and return its write error, if any."""
+        try:
+            self._write_state(
+                state,
+                result="failed",
+                completed_at=self._now(),
+                error=exc,
+            )
+        except Exception as write_exc:
+            return write_exc
+        return None
+
     def _write_state(
         self,
         state: _TransactionState,
         *,
         result: str,
         completed_at: str | None = None,
-        error: Exception | None = None,
+        error: BaseException | None = None,
     ) -> None:
         record: dict[str, object] = {
             "schema_version": 1,

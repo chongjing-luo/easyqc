@@ -28,6 +28,7 @@ class QcRowContextMenu(QMenu):
         on_execute: Callable[[QcModuleMenuEntry], None] | None = None,
         on_open_execute: Callable[[QcModuleMenuEntry], None] | None = None,
         on_journal: Callable[[], None] | None = None,
+        on_debug: Callable[[QcModuleMenuEntry], None] | None = None,
         parent: QWidget | None = None,
         language: LanguageController | None = None,
     ) -> None:
@@ -37,7 +38,7 @@ class QcRowContextMenu(QMenu):
         if not callable(on_module) or not callable(on_record):
             raise TypeError("QcRowContextMenu callbacks must be callable")
         if any(callback is not None and not callable(callback)
-               for callback in (on_copy, on_execute, on_open_execute, on_journal)):
+               for callback in (on_copy, on_execute, on_open_execute, on_journal, on_debug)):
             raise TypeError("QcRowContextMenu optional callbacks must be callable or None")
         self.context = context
         self.setObjectName("qcRowContextMenu")
@@ -55,6 +56,10 @@ class QcRowContextMenu(QMenu):
         self.execute_menu.setObjectName("qcRowExecuteMenu")
         self.open_execute_menu = self.addMenu("打开质控页并执行命令")
         self.open_execute_menu.setObjectName("qcRowOpenExecuteMenu")
+        self.debug_menu = self.addMenu("调试命令")
+        self.debug_menu.setObjectName("qcRowDebugMenu")
+        self.debug_actions: dict[str, QAction] = {}
+        self.linked_debug_actions: dict[tuple[str, str, str], QAction] = {}
         self.module_actions: dict[str, QAction] = {}
         self.linked_module_actions: dict[tuple[str, str, str], QAction] = {}
         self.execute_actions: dict[str, QAction] = {}
@@ -67,6 +72,7 @@ class QcRowContextMenu(QMenu):
             (self.modules_menu, on_module, self.module_actions, self.linked_module_actions),
             (self.execute_menu, on_execute, self.execute_actions, self.linked_execute_actions),
             (self.open_execute_menu, on_open_execute, self.open_execute_actions, self.linked_open_execute_actions),
+            (self.debug_menu, on_debug, self.debug_actions, self.linked_debug_actions),
         ):
             menu.setEnabled(callback is not None)
             if not context.modules and not context.linked_modules:

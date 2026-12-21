@@ -36,6 +36,7 @@ from core.project_clone_service import (
     ProjectClonePlan,
     ProjectCloneService,
 )
+from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import (
     MESSAGES,
     LanguageController,
@@ -135,6 +136,7 @@ class ProjectCloneDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        make_independent(self)
         self.setObjectName("projectCloneDialog")
         self.service = service
         self.source_name = source_name

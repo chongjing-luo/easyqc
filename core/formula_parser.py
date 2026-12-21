@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Final
 
 from lark import Lark, Token, Transformer, UnexpectedInput, v_args
+from lark.exceptions import VisitError
 
 from core.custom_functions import custom_function_registry
 from models.derived_formula import MAX_FORMULA_LENGTH
@@ -149,6 +151,10 @@ class _FormulaAstBuilder(Transformer):
         value: int | float = (
             float(text) if any(char in text for char in ".eE") else int(text)
         )
+        # ``float("1e999")`` is ``inf`` rather than an error; an infinity that
+        # comes out of column values does not pass through here.
+        if isinstance(value, float) and not math.isfinite(value):
+            raise FormulaSyntaxError(f"数字太大：{text}")
         return FormulaNode("literal", value, line=line, column=column)
 
     def true(self, token: Token) -> FormulaNode:
@@ -223,6 +229,27 @@ class _FormulaAstBuilder(Transformer):
         return next(child for child in children if isinstance(child, FormulaNode))
 
 
+def _parenthesis_depth(expression: str) -> int:
+    """Deepest nesting of parentheses outside text literals."""
+
+    depth = 0
+    deepest = 0
+    quoted = False
+    for char in expression:
+        if char == '"':
+            # A doubled quote inside a text literal closes and reopens it with
+            # nothing in between, so what follows stays inside the text.
+            quoted = not quoted
+        elif quoted:
+            continue
+        elif char == "(":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif char == ")":
+            depth -= 1
+    return deepest
+
+
 class FormulaParser:
     """Parse one EasyQC Formula into a resource-bounded closed AST."""
 
@@ -243,6 +270,12 @@ class FormulaParser:
             raise FormulaValidationError(
                 f"公式不能超过 {MAX_FORMULA_LENGTH:,} 个字符"
             )
+        # Counted up front: Lark only fails on deep nesting once its recursive
+        # tree walk runs, and then with the text of the RecursionError.
+        if _parenthesis_depth(normalized) > MAX_AST_DEPTH:
+            raise FormulaValidationError(
+                f"公式嵌套不能超过 {MAX_AST_DEPTH} 层"
+            )
         try:
             tree = self._parser.parse(normalized)
             root = _FormulaAstBuilder().transform(tree)
@@ -253,6 +286,17 @@ class FormulaParser:
         except FormulaError:
             raise
         except Exception as exc:
+            # Lark wraps what a tree-building rule raises in a VisitError; a
+            # refusal of ours must reach the user as written.
+            error = exc.orig_exc if isinstance(exc, VisitError) else exc
+            if isinstance(error, FormulaError):
+                raise error from exc
+            # Nesting that needs no parentheses, such as a run of unary minus
+            # signs, gets past the count above and ends in the recursion limit.
+            if isinstance(error, RecursionError):
+                raise FormulaValidationError(
+                    f"公式嵌套不能超过 {MAX_AST_DEPTH} 层"
+                ) from error
             raise FormulaSyntaxError(f"公式解析失败: {exc}") from exc
         if not isinstance(root, FormulaNode):
             raise FormulaSyntaxError("公式没有产生有效表达式")

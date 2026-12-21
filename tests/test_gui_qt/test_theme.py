@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+import atexit
+import functools
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
 from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
 
+from gui_qt import theme as theme_module
 from gui_qt.theme import (
     COMBO_POPUP_MAX_VISIBLE_ITEMS,
     COMBO_POPUP_MIN_VISIBLE_ITEMS,
@@ -183,3 +191,145 @@ def test_reapplying_theme_after_host_suffix_preserves_host_rules_without_duplica
     finally:
         qapp.setStyleSheet(original_stylesheet)
         qapp.setProperty("_easyqc_theme_stylesheet", original_theme)
+
+
+@pytest.fixture
+def asset_cache(monkeypatch, tmp_path):
+    """Rebuild theme assets from scratch with every candidate under ``tmp_path``.
+
+    Returns ``(cache_dir, temporary_root)``: the per-user cache directory the
+    theme tries first, and the directory a temporary fallback is created in.
+    """
+
+    cache_dir = tmp_path / "cache"
+    temporary_root = tmp_path / "tmp"
+    temporary_root.mkdir()
+
+    class FakePlatformDirs:
+        def __init__(self, appname: str, *, appauthor: bool) -> None:
+            assert appname == "EasyQC"
+            assert appauthor is False
+            self.user_cache_path = cache_dir
+
+    monkeypatch.setattr("platformdirs.PlatformDirs", FakePlatformDirs)
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary_root))
+    monkeypatch.setattr(theme_module, "_ASSET_CACHE", None)
+    return cache_dir, temporary_root
+
+
+@pytest.fixture
+def exit_callbacks(monkeypatch):
+    """Collect what the theme registers with atexit.
+
+    The real registry cannot be listed from Python, and pytest's own exit must
+    not run what the test collected.
+    """
+
+    registered = []
+
+    def register(func, *args, **kwargs):
+        registered.append(functools.partial(func, *args, **kwargs))
+        return func
+
+    monkeypatch.setattr(atexit, "register", register)
+    return registered
+
+
+def _block_cache_directory(cache_dir: Path) -> None:
+    """Put a regular file where the cache directory belongs: ``mkdir()`` then
+    fails for every user, root included."""
+    cache_dir.write_text("not a directory", encoding="utf-8")
+
+
+def _temporary_prefix() -> str:
+    """The prefix the theme gives the temporary directories it creates."""
+    return f"easyqc-theme-{theme_module._asset_digest()}-"
+
+
+def _foreign_theme_directory(temporary_root: Path) -> Path:
+    """A same-prefix temporary directory that this process did not create."""
+    foreign = temporary_root / f"{_temporary_prefix()}foreign"
+    foreign.mkdir()
+    (foreign / "owned-by-another-process.png").write_bytes(b"png")
+    return foreign
+
+
+def test_theme_assets_use_the_cache_directory_without_creating_a_temporary_one(
+    qapp,
+    asset_cache,
+    exit_callbacks,
+):
+    cache_dir, temporary_root = asset_cache
+
+    paths = theme_module.theme_asset_paths()
+
+    assert Path(paths["check"]).is_relative_to(cache_dir)
+    assert Path(paths["check"]).is_file()
+    assert list(temporary_root.iterdir()) == []
+    assert exit_callbacks == []
+
+
+def test_fallback_theme_assets_are_removed_at_exit_without_touching_foreign_directories(
+    qapp,
+    asset_cache,
+    exit_callbacks,
+):
+    cache_dir, temporary_root = asset_cache
+    _block_cache_directory(cache_dir)
+    foreign = _foreign_theme_directory(temporary_root)
+
+    paths = theme_module.theme_asset_paths()
+
+    created = [path for path in temporary_root.iterdir() if path != foreign]
+    assert len(created) == 1
+    assert created[0].name.startswith(_temporary_prefix())
+    assert Path(paths["check"]).parent == created[0]
+    assert Path(paths["check"]).is_file()
+    assert len(exit_callbacks) == 1
+
+    exit_callbacks[0]()  # the interpreter runs this at process exit
+
+    assert not created[0].exists()
+    assert (foreign / "owned-by-another-process.png").read_bytes() == b"png"
+    exit_callbacks[0]()  # already gone: exit must not raise either
+
+
+def test_no_temporary_directory_is_left_behind_when_no_asset_location_is_writable(
+    qapp,
+    monkeypatch,
+    asset_cache,
+):
+    cache_dir, temporary_root = asset_cache
+    _block_cache_directory(cache_dir)
+    foreign = _foreign_theme_directory(temporary_root)
+
+    def unwritable(_directory):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(theme_module, "_write_assets", unwritable)
+
+    assert theme_module.theme_asset_paths() == {}
+    assert list(temporary_root.iterdir()) == [foreign]
+    assert (foreign / "owned-by-another-process.png").read_bytes() == b"png"
+
+
+def test_theme_still_builds_when_the_rejected_temporary_directory_cannot_be_removed(
+    qapp,
+    monkeypatch,
+    asset_cache,
+):
+    cache_dir, _temporary_root = asset_cache
+    _block_cache_directory(cache_dir)
+
+    def unwritable(_directory):
+        raise OSError("read-only")
+
+    def failing_rmtree(_directory, ignore_errors=False):
+        # Like the real rmtree: a failing removal is quiet only on request.
+        if not ignore_errors:
+            raise OSError("device busy")
+
+    monkeypatch.setattr(theme_module, "_write_assets", unwritable)
+    monkeypatch.setattr(shutil, "rmtree", failing_rmtree)
+
+    assert theme_module.theme_asset_paths() == {}

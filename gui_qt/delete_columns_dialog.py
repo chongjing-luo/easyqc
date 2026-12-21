@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import LanguageController, translate_ui_text
 from gui_qt.theme import set_button_role
 
@@ -53,7 +54,7 @@ class DeleteColumnsDialog(QDialog):
         self.setObjectName("deleteColumnsDialog")
         self.setWindowTitle("删除列")
         self.setAccessibleName("选择要删除的表格列")
-        self.setModal(True)
+        make_independent(self)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._build_ui(columns)
 

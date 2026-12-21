@@ -315,9 +315,11 @@ def _install_mock_build(
         source_root=None,
         work_path=None,
         dist_path=None,
+        product_version=None,
     ) -> None:
         events.append("pyinstaller")
         assert cursor_runtime is not None
+        assert product_version == "1.0.0"
         assert Path(python_executable).resolve() == Path(sys.executable).resolve()
         assert (Path(source_root) / "easyqc.spec").is_file()
         if build_error is not None:

@@ -85,7 +85,7 @@ EasyQC-...-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 | Windows | `%LOCALAPPDATA%\EasyQC\native-1.0.0\` |
 | macOS | `~/Library/Application Support/EasyQC/native-1.0.0/` |
 
-该目录保存 `projects.json`、`constant_templates.json`、`app_settings.json` 和模板
+该目录保存 `projects.json`、`constant_templates.json`、`list_generators.json`、`app_settings.json` 和模板
 `modules/`。实际 `easyqc_<project>/` 可以位于用户选择的任意可写位置，不会被
 复制到状态目录。不同 EasyQC 版本默认不共享登记表和模板，避免并行安装互相
 污染；既有项目可在新版本中重新“导入项目”登记。
@@ -137,10 +137,10 @@ ProjectEASYQC/
     mplconfig/                 # 构建环境配置缓存
 ```
 
-在这台机器上重新生成 Linux 可执行程序目录：
+在源码目录（含 `easyqc.py` 的那一层）里重新生成 Linux 可执行程序目录：
 
 ```bash
-cd /home/ubuntu/homes/LuoChongjing/ProjectEASYQC/easyqc
+cd <path-to-easyqc>
 bash build_linux.sh --version 1.0.0
 ```
 

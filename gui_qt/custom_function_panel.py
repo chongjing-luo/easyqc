@@ -907,7 +907,7 @@ class CustomFunctionPanel(QWidget):
             answer = QMessageBox.question(
                 self,
                 tr("func.import"),
-                tr("func.import_conflict", names=(", " if self.language.language == "en" else "、").join(conflicts)),
+                tr("func.import_conflict", names=self.language.list_separator().join(conflicts)),
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No
                 | QMessageBox.StandardButton.Cancel,

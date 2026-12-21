@@ -4,13 +4,13 @@ EasyQC 是一个离线、可配置的人工视觉质量控制（manual visual qu
 
 本目录描述当前 Qt-only、schema-v3 产品。它既是用户手册，也是维护者和论文写作 Agent 的事实入口；它不是论文稿，也不会把尚未完成的平台验证写成产品结论。
 
-面向使用者的操作手册（按实际操作顺序：快速上手 → 准备数据 → 配置任务 → 执行质控 → 结果导出，附常见问题与数据文件说明）见 [manual/](manual/README.md)。
+面向使用者的操作手册见 [manual/](manual/README.md)：第一部分为安装与完整流程示例，第二部分按界面顺序说明每项功能和设置，附常见问题、数据文件说明、快捷键和术语对照。
 
 ## 从哪里开始
 
 | 读者 | 建议阅读路径 |
 |---|---|
-| 第一次使用 | [项目概览](guide/01-project-overview.md) → [安装与项目管理](guide/04-installation-and-project-management.md) → [原生安装包](guide/12-native-installers.md) → [名单与表格](guide/05-qc-list-and-table-workspace.md) → [模块与查看器](guide/07-constants-modules-and-viewers.md) → [评分与结果](guide/08-qc-rating-review-and-results.md) |
+| 第一次使用 | [用户手册](manual/README.md)：[第 1 章 安装与启动](manual/01-install.md) → [第 2 章 快速开始](manual/02-quickstart.md)，之后按需查阅第 3–17 章 |
 | 配置复杂工作流 | [核心逻辑与灵活性](guide/02-core-logic-and-flexibility.md) → [新增列与 EasyQC Formula](guide/06-derived-columns-and-easyqc-formula.md) → [模块与查看器](guide/07-constants-modules-and-viewers.md) |
 | 维护或审计代码 | [架构与数据流](guide/03-architecture-and-data-flow.md) → [可靠性、性能与平台](guide/09-reliability-performance-and-platforms.md) → [架构决策](architecture-decisions.md) |
 | 准备论文 | [项目概览](guide/01-project-overview.md) → [核心逻辑与灵活性](guide/02-core-logic-and-flexibility.md) → [论文 Agent 事实表](guide/11-paper-agent-fact-sheet.md) → [方法与实现证据](guide/13-methods-implementation-evidence.md) |
@@ -41,7 +41,7 @@ EasyQC 的最小模型由五类对象组成：
 
 ## 完整使用流程
 
-1. 在“项目选择”创建项目，或登记一个现有 schema-v3 项目。
+1. 在“项目管理”创建项目，或登记一个现有 schema-v3 项目。
 2. 在“质控名单导入”读取目录、文件或直接输入内容，在独立草稿中清理、派生列并预览冲突。
 3. 把草稿按“替换”“追加行”或“按 `easyqcid` 合并列”的明确策略写入质控总名单。
 4. 在“常量设置”保存不随行变化的路径或参数；常量名不得与名单列名重叠。
@@ -51,25 +51,24 @@ EasyQC 的最小模型由五类对象组成：
 8. 保存时写入该模块、质控员和条目的完整当前快照；再次编辑同一身份时原子覆盖。
 9. 在“质控结果”刷新，从评分 JSON 重建结果投影，再筛选、排序、控制列和导出 CSV。
 
-## 七个导航页
+## 六个导航页和“设置”
 
 | 页面 | 主要职责 |
 |---|---|
-| 跨项目设置 | 管理本次 EasyQC 安装中的常量模板、模块模板和查看器命令执行方式 |
-| 项目选择 | 创建、导入、切换和移除项目登记 |
+| 项目管理 | 创建、导入、切换和移除项目登记 |
 | 质控名单导入 | 构建独立导入草稿，预览后显式写入总名单 |
-| 质控前名单 | 查看和整理总名单；筛选/排序只是视图，删除和新增列是显式数据变更 |
+| 质控总名单 | 查看和整理总名单；筛选/排序只是视图，删除和新增列是显式数据变更 |
 | 常量设置 | 管理项目内、对所有行共享的变量 |
 | 质控模块 | 管理检查任务、独立队列、质控员、评分结构和查看器命令 |
 | 质控结果 | 从当前评分事实与总名单得到长表/宽表视图，并切换、刷新、筛选和导出 |
 
-左侧导航可收起。底部语言按钮只显示目标语言：中文界面显示 `English`，英文界面显示“中文”；切换不会重建当前业务状态。
+导航栏顺序为项目管理、常量设置、质控名单导入、质控总名单、质控模块、质控结果。左下角的“设置”管理本次 EasyQC 安装中的常量模板、质控模块模板、函数库、名单代码模板、质控窗口选项和界面语言；旁边的“工作日志”记录项目操作。左侧导航可收起。界面语言在“设置 › 语言”中选择，首次启动跟随系统语言；切换不会重建当前业务状态。
 
 ## 文档地图
 
 | 文档 | 唯一负责的主题 |
 |---|---|
-| [用户手册](manual/README.md) | 面向使用者的操作手册：快速上手、数据导入、模块与命令配置、质控操作、结果导出、常见问题 |
+| [用户手册](manual/README.md) | 面向使用者的操作手册：安装、完整流程示例、项目与常量、名单导入与表格、公式、模块与查看器、质控操作、多人评分、结果与结果关联、设置、工作日志、数据文件、常见问题 |
 | [01 项目概览](guide/01-project-overview.md) | 问题、定位、用户、适用范围与非目标 |
 | [02 核心逻辑与灵活性](guide/02-core-logic-and-flexibility.md) | 产品心智模型、可配置性和关键设计巧思 |
 | [03 架构与数据流](guide/03-architecture-and-data-flow.md) | 分层、服务图、权威数据、启动与写回边界 |

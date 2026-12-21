@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
+from gui_qt.independent_windows import make_independent
 from gui_qt.columns_panel import ColumnsPanel
 from gui_qt.i18n import LanguageController
 from models.table_view_state import ColumnViewState
@@ -33,7 +34,7 @@ class ColumnsDialog(QDialog):
         self.setObjectName("columnsDialog")
         self.setWindowTitle("选择列")
         self.setAccessibleName("选择表格列")
-        self.setModal(True)
+        make_independent(self)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._default_state = default_state
         self._apply_pending = False
@@ -69,10 +70,12 @@ class ColumnsDialog(QDialog):
         self.reset_button.setAccessibleName("恢复默认列设置")
         self.apply_button.clicked.connect(self._request_apply)
         self.cancel_button.clicked.connect(self.reject)
-        self.reset_button.clicked.connect(
-            lambda _checked=False: self.editor.set_state(self._default_state)
-        )
+        self.reset_button.clicked.connect(self._reset)
         self.resize(620, 560)
+
+    def _reset(self) -> None:
+        self.editor.set_state(self._default_state)
+        self.editor.set_hide_empty(True)
 
     def _request_apply(self) -> None:
         if self._apply_pending:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import threading
 import shutil
 import tempfile
 import time
@@ -18,13 +19,31 @@ from utils.logger import resolve_log_dir
 
 
 EventKind = Literal["start", "command", "stdout", "stderr", "exit", "warning"]
+# OSC text (ESC ] …, e.g. a window title) is one sequence up to its BEL or
+# ESC \ terminator, so "]" is not a two-character escape; an OSC with no
+# terminator drops just its "ESC ]".
 _ANSI_ESCAPE = re.compile(
-    r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))"
+    r"\x1B(?:[@-Z\\\^_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|\])"
 )
+_RECORD_BREAK = re.compile(r"\r\n|\r|\n")
+# Session ids are "<date>_<time>_<pid>", plus "_<n>" for the second and later
+# journals of one process in the same second (several QC windows each have
+# their own), so their files never collide.
 _OWNED_SESSION_LOG = re.compile(
-    r"^viewer_commands_\d{8}_\d{6}_\d+\.log$"
+    r"^viewer_commands_\d{8}_\d{6}_\d+(?:_\d+)?\.log$"
 )
-_OWNED_SPOOL_DIRECTORY = re.compile(r"^\.spool_\d{8}_\d{6}_\d+$")
+_OWNED_SPOOL_DIRECTORY = re.compile(r"^\.spool_\d{8}_\d{6}_\d+(?:_\d+)?$")
+_SESSION_IDS_LOCK = threading.Lock()
+_SESSION_IDS_IN_USE: dict[str, int] = {}
+
+
+def _new_session_id() -> str:
+    base = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_") + str(os.getpid())
+    with _SESSION_IDS_LOCK:
+        count = _SESSION_IDS_IN_USE.get(base, 0) + 1
+        _SESSION_IDS_IN_USE.clear()  # only the current second can collide
+        _SESSION_IDS_IN_USE[base] = count
+    return base if count == 1 else f"{base}_{count}"
 _MAX_EVENT_TEXT_CHARACTERS = 64 * 1024
 _SECONDS_PER_DAY = 24 * 60 * 60
 
@@ -117,6 +136,24 @@ class _ExecutionState:
     stop_requested: bool = False
 
 
+@dataclass
+class _EventBatch:
+    """What the events of one ``poll()`` / ``finalize()`` call share.
+
+    The whole call is stamped with one timestamp, and its session-log lines
+    are written one by one but flushed once, right before the call returns.
+    """
+
+    timestamp: datetime
+    written: bool = False
+    first_execution_id: str | None = None
+
+    def note_written(self, execution_id: str) -> None:
+        if not self.written:
+            self.first_execution_id = execution_id
+        self.written = True
+
+
 class CommandOutputJournal:
     """Normalize viewer output into events and one local session journal.
 
@@ -151,9 +188,7 @@ class CommandOutputJournal:
             raise ValueError("read_budget_bytes must be positive")
         self.retention_days = retention_days
         self.read_budget_bytes = read_budget_bytes
-        self.session_id = datetime.now().astimezone().strftime(
-            "%Y%m%d_%H%M%S_"
-        ) + str(os.getpid())
+        self.session_id = _new_session_id()
         self._events: deque[CommandOutputEvent] = deque(maxlen=max_events)
         self._executions: dict[str, _ExecutionState] = {}
         self._sequence = 0
@@ -161,6 +196,7 @@ class CommandOutputJournal:
         self._closed = False
         self._file_logging_enabled = False
         self._log_handle: TextIO | None = None
+        self._batch: _EventBatch | None = None
         self._warning_keys: set[str] = set()
         self._warning_messages: list[str] = []
         self._pending_warning_events: list[str] = []
@@ -262,18 +298,22 @@ class CommandOutputJournal:
                 ("stderr", state.stderr),
             )
         ]
-        for index, (state, kind, stream) in enumerate(streams):
-            if remaining <= 0:
-                break
-            fair_share = max(1, remaining // (len(streams) - index))
-            consumed = self._read_stream(
-                state,
-                kind,
-                stream,
-                fair_share,
-                final=False,
-            )
-            remaining -= consumed
+        batch = self._begin_batch()
+        try:
+            for index, (state, kind, stream) in enumerate(streams):
+                if remaining <= 0:
+                    break
+                fair_share = max(1, remaining // (len(streams) - index))
+                consumed = self._read_stream(
+                    state,
+                    kind,
+                    stream,
+                    fair_share,
+                    final=False,
+                )
+                remaining -= consumed
+        finally:
+            self._end_batch(batch)
         return tuple(event for event in self._events if event.sequence > before)
 
     def mark_stop_requested(self, execution_id: str) -> None:
@@ -305,35 +345,39 @@ class CommandOutputJournal:
                 raise ValueError("execution already finalized with another code")
             return ()
         before = self._sequence
-        for kind, stream in (
-            ("stdout", state.stdout),
-            ("stderr", state.stderr),
-        ):
-            while self._read_stream(
-                state,
-                kind,
-                stream,
-                self.read_budget_bytes,
-                final=False,
+        batch = self._begin_batch()
+        try:
+            for kind, stream in (
+                ("stdout", state.stdout),
+                ("stderr", state.stderr),
             ):
-                pass
-            self._read_stream(
-                state,
-                kind,
-                stream,
-                self.read_budget_bytes,
-                final=True,
+                while self._read_stream(
+                    state,
+                    kind,
+                    stream,
+                    self.read_budget_bytes,
+                    final=False,
+                ):
+                    pass
+                self._read_stream(
+                    state,
+                    kind,
+                    stream,
+                    self.read_budget_bytes,
+                    final=True,
+                )
+            state.finalized = True
+            state.returncode = returncode
+            stop_requested = state.stop_requested
+            self._emit(
+                execution_id,
+                "exit",
+                f"code={returncode}" + (" stopped-by-easyqc" if stop_requested else ""),
+                returncode=returncode,
+                stop_requested=bool(stop_requested),
             )
-        state.finalized = True
-        state.returncode = returncode
-        stop_requested = state.stop_requested
-        self._emit(
-            execution_id,
-            "exit",
-            f"code={returncode}" + (" stopped-by-easyqc" if stop_requested else ""),
-            returncode=returncode,
-            stop_requested=bool(stop_requested),
-        )
+        finally:
+            self._end_batch(batch)
         return tuple(event for event in self._events if event.sequence > before)
 
     def events_since(self, after_sequence: int) -> CommandOutputBatch:
@@ -459,6 +503,16 @@ class CommandOutputJournal:
             stream.pending = ""
         return len(data)
 
+    def _begin_batch(self) -> _EventBatch:
+        batch = _EventBatch(timestamp=datetime.now().astimezone())
+        self._batch = batch
+        return batch
+
+    def _end_batch(self, batch: _EventBatch) -> None:
+        self._batch = None
+        if batch.written:
+            self._flush_session_log(batch.first_execution_id)
+
     def _emit(
         self,
         execution_id: str,
@@ -470,9 +524,14 @@ class CommandOutputJournal:
     ) -> CommandOutputEvent:
         state = self._state(execution_id)
         self._sequence += 1
+        batch = self._batch
         event = CommandOutputEvent(
             sequence=self._sequence,
-            timestamp=datetime.now().astimezone(),
+            timestamp=(
+                batch.timestamp
+                if batch is not None
+                else datetime.now().astimezone()
+            ),
             execution_id=execution_id,
             kind=kind,
             text=self._sanitize(text),
@@ -503,15 +562,34 @@ class CommandOutputJournal:
     def _append_to_session_log(self, event: CommandOutputEvent) -> None:
         if self._log_handle is None:
             return
+        batch = self._batch
         try:
             self._log_handle.write(self._format_event(event) + "\n")
+            if batch is None:
+                self._log_handle.flush()
+            else:
+                batch.note_written(event.execution_id)
+        except (OSError, ValueError) as exc:
+            self._report_persistence_failure(exc, event.execution_id)
+
+    def _flush_session_log(self, execution_id: str | None) -> None:
+        if self._log_handle is None:
+            return
+        try:
             self._log_handle.flush()
         except (OSError, ValueError) as exc:
-            self._disable_file_logging(
-                "Command output persistence failed "
-                f"({type(exc).__name__}); current output remains in memory.",
-                execution_id=event.execution_id,
-            )
+            self._report_persistence_failure(exc, execution_id)
+
+    def _report_persistence_failure(
+        self,
+        exc: Exception,
+        execution_id: str | None,
+    ) -> None:
+        self._disable_file_logging(
+            "Command output persistence failed "
+            f"({type(exc).__name__}); current output remains in memory.",
+            execution_id=execution_id,
+        )
 
     @staticmethod
     def _format_event(event: CommandOutputEvent) -> str:
@@ -524,6 +602,10 @@ class CommandOutputJournal:
     @staticmethod
     def _sanitize(text: str) -> str:
         without_ansi = _ANSI_ESCAPE.sub("", text)
+        if without_ansi.isprintable():
+            return without_ansi
+        if "\t" in without_ansi and without_ansi.replace("\t", "").isprintable():
+            return without_ansi
         return "".join(
             character if character.isprintable() or character == "\t" else " "
             for character in without_ansi
@@ -552,27 +634,13 @@ class CommandOutputJournal:
         *,
         final: bool,
     ) -> tuple[list[str], str]:
-        records: list[str] = []
-        record_start = 0
-        index = 0
-        while index < len(text):
-            character = text[index]
-            if character not in {"\r", "\n"}:
-                index += 1
-                continue
-            if character == "\r" and index == len(text) - 1 and not final:
-                break
-            records.append(text[record_start:index])
-            if (
-                character == "\r"
-                and index + 1 < len(text)
-                and text[index + 1] == "\n"
-            ):
-                index += 2
-            else:
-                index += 1
-            record_start = index
-        return records, text[record_start:]
+        *records, pending = _RECORD_BREAK.split(text)
+        if not final and text.endswith("\r"):
+            # A trailing "\r" may be the first half of a "\r\n" pair that only
+            # the next read completes, so it stays pending with the record
+            # in front of it.
+            pending = records.pop() + "\r" + pending
+        return records, pending
 
     def _state(self, execution_id: str) -> _ExecutionState:
         if not isinstance(execution_id, str) or not execution_id:

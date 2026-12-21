@@ -296,12 +296,6 @@ def _open_resolved_root_regular(
             "component evidence capture requires descriptor-relative no-follow I/O"
         )
     root_metadata = _real_directory(root, f"{label} root")
-    root_flags = (
-        os.O_RDONLY
-        | os.O_DIRECTORY
-        | getattr(os, "O_CLOEXEC", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-    )
     file_flags = (
         os.O_RDONLY
         | getattr(os, "O_BINARY", 0)

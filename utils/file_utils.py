@@ -5,6 +5,7 @@
 提供文件操作相关的实用函数
 """
 
+import errno
 import json
 import os
 import shutil
@@ -54,6 +55,72 @@ def match_replacement_mode(temporary: str | os.PathLike[str], target: str | os.P
     except OSError:
         # Some network file systems refuse chmod; the write itself still counts.
         pass
+
+
+def _fsync_directory(path: Path) -> None:
+    """Make a rename inside ``path`` reach the disk.
+
+    ``os.replace`` only rewrites an entry of the parent directory, and that
+    entry stays in memory until the directory itself is fsynced; without this
+    step a crash after the write can lose the new file.
+    """
+    if os.name != "posix":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(path, flags)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as exc:
+        if exc.errno in {
+            errno.EBADF,
+            errno.EINVAL,
+            getattr(errno, "ENOTSUP", errno.EINVAL),
+            getattr(errno, "EOPNOTSUPP", errno.EINVAL),
+        }:
+            # The file system cannot fsync a directory here. The file itself is
+            # complete and in place, so the write still counts.
+            return
+        raise
+
+
+class UnparsableFileError(ValueError):
+    """A file that could not be read as data; its path and the reason are apart.
+
+    ``str()`` names the file, for callers that show the text as it is:
+    ``无法解析 <路径>：<原因>``. A caller that names the file in a sentence of
+    its own uses ``reason`` (see ``unparsable_reason``), so the path is not
+    said twice.
+    """
+
+    def __init__(self, path: object, reason: str) -> None:
+        super().__init__(f"无法解析 {os.fspath(path)}：{reason}")
+        self.path = os.fspath(path)
+        self.reason = reason
+
+
+class UnparsableJsonFileError(UnparsableFileError, json.JSONDecodeError):
+    """The JSON in a file is broken: still the parser's own error, same position."""
+
+    def __init__(self, path: object, error: json.JSONDecodeError) -> None:
+        # Same error at the same position; only the path is put in front.
+        json.JSONDecodeError.__init__(
+            self, f"无法解析 {os.fspath(path)}：{error.msg}", error.doc, error.pos
+        )
+        self.path = os.fspath(path)
+        self.reason = str(error)
+
+
+def unparsable_reason(error: BaseException) -> str:
+    """The reason alone when ``error`` comes from ``FileUtils.safe_json_load``
+    (the caller names the file itself); its text as it is otherwise."""
+
+    if isinstance(error, UnparsableFileError):
+        return error.reason
+    return str(error)
+
 
 class FileUtils:
     """文件操作工具类"""
@@ -117,6 +184,7 @@ class FileUtils:
                 os.fsync(f.fileno())
             match_replacement_mode(temp_path, path)
             os.replace(temp_path, path)
+            _fsync_directory(path.parent)
         finally:
             try:
                 if descriptor >= 0:
@@ -126,8 +194,17 @@ class FileUtils:
 
     @staticmethod
     def safe_json_load(file_path: str | os.PathLike[str]) -> Any:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            return json.load(f)
+        # A file that cannot be read is reported with its path: callers show
+        # this text as it is, and "Expecting value: line 1 column 1" alone
+        # does not say which settings, rating, module or project list is
+        # broken. Both stay ``ValueError``, which the callers catch.
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except json.JSONDecodeError as exc:
+            raise UnparsableJsonFileError(file_path, exc) from exc
+        except UnicodeDecodeError as exc:
+            raise UnparsableFileError(file_path, str(exc)) from exc
 
     @staticmethod
     def safe_json_save(file_path: str | os.PathLike[str], data: Any, indent: int = 4) -> None:

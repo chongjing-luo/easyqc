@@ -52,12 +52,15 @@ from core.configuration_service import (
 from core.module_filter import (
     ModuleFilterCompatibilityError,
     normalize_module_filter,
+    resolve_module_filter_identities,
 )
+from core.project_context_service import module_variable_table
 from core.module_repository import ModuleRecord
 from core.project_clone_service import ProjectCloneError, ProjectCloneService
 from core.table_view_service import TableViewService, filter_expression_custom_functions
 from core.project_template_service import ProjectTemplateService
 from core.template_service import TemplateService
+from gui_qt.independent_windows import show_window
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.project_clone_dialog import ProjectCloneDialog, describe_clone_issue
@@ -69,14 +72,18 @@ from gui_qt.i18n import (
     translate_ui_text,
 )
 from gui_qt.module_command_editor import (
+    CommandDebugSource,
     ModuleCommandGroupsEditor,
     confirm_command_group_syntax,
 )
 from gui_qt.module_score_table import (
+    default_score_row,
     move_score_row,
+    score_options_text,
     sync_score_table_height,
     update_score_move_actions,
 )
+from gui_qt.field_help import install_field_help
 from gui_qt.module_tag_editor import (
     ModuleTagEditor,
     normalize_stored_tag_labels,
@@ -89,7 +96,14 @@ from gui_qt.template_copy_dialogs import (
     ModuleTemplateCopyDialog,
 )
 from gui_qt.theme import CONTROL_SPACING, set_button_role
-from models.qcmodule import QCModule, Score, Tag, normalize_module_commands
+from models.qcmodule import (
+    CommandGroup,
+    QCModule,
+    Score,
+    Tag,
+    normalize_module_commands,
+    ordered_command_groups,
+)
 from models.table_view_state import FilterExpression, TableViewState
 
 
@@ -152,6 +166,11 @@ def _new_strip_toolbar(
     return toolbar
 
 
+# The one tag a new module starts with. Like the starter score row it becomes
+# rating data, so it is English whatever the interface language is.
+DEFAULT_MODULE_TAG = "Needs review"
+
+
 class QtProjectConfigWorkspace(QWidget):
     """Render typed configuration forms; Core owns every read/write action."""
 
@@ -183,14 +202,31 @@ class QtProjectConfigWorkspace(QWidget):
         self.project_templates = project_templates
         self.language = language or get_or_create_language_controller()
         self.constant_template_dialog: ConstantTemplateCopyDialog | None = None
+        self.project_clone_dialog: ProjectCloneDialog | None = None
         self.module_template_dialog: ModuleTemplateCopyDialog | None = None
+        # The open project of the snapshot rendered last ("" when none).
+        self._rendered_project_name = ""
         self._loading = False
-        self._selected_module_name: str | None = None
+        # Backing field of the ``_selected_module_name`` property; set before
+        # the footer actions exist, so it bypasses the action sync.
+        self._selected_module_value: str | None = None
         self._editing_constant_name: str | None = None
         self._constant_project_path: str | None = None
         self._module_form_baseline: tuple | None = None
+        # What the module form shows: the listed module it was loaded from
+        # (None for a new module) and the project it belongs to (name, path).
+        # Unsaved edits are kept across a refresh only while that project is
+        # still the open one.
+        self._module_form_module_name: str | None = None
+        self._module_form_project: tuple[str, str] | None = None
         self.module_start_buttons: dict[str, QPushButton] = {}
         self._module_filter_subjects = pd.DataFrame(columns=["easyqcid"])
+        # (project name, associated values) handed over by the last context refresh.
+        self._remembered_association_values: tuple[str, pd.DataFrame] | None = None
+        # What the command debug window fills in: project constants and the
+        # saved modules (for the module's own QC-list filter).
+        self._debug_constants: dict = {}
+        self._debug_modules: dict = {}
         self._module_filter_profiles = ()
         self._module_filter_expression = FilterExpression()
         self._module_filter_ready_name: str | None = None
@@ -223,6 +259,7 @@ class QtProjectConfigWorkspace(QWidget):
         self.setObjectName("qtProjectConfigWorkspace")
         self.setAccessibleName("EasyQC 项目配置")
         self._build_ui()
+        self._install_field_help()
         current = self.configuration.current_project
         self.refresh(
             ConfigurationSnapshot(
@@ -411,7 +448,9 @@ class QtProjectConfigWorkspace(QWidget):
 
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("configTabs")
-        self.subjects_tab = QtQcListImportPage(self.configuration, self.tabs)
+        self.subjects_tab = QtQcListImportPage(
+            self.configuration, self.tabs, templates=self.templates,
+        )
         self.constants_tab = QWidget(self.tabs)
         self.modules_tab = QWidget(self.tabs)
         self.tabs.addTab(self.subjects_tab, "质控名单导入")
@@ -443,6 +482,32 @@ class QtProjectConfigWorkspace(QWidget):
             self._show_project_context_menu
         )
         self.project_combo.currentTextChanged.connect(self.project_combo.setToolTip)
+
+    @property
+    def _selected_module_name(self) -> str | None:
+        return self._selected_module_value
+
+    @_selected_module_name.setter
+    def _selected_module_name(self, name: str | None) -> None:
+        self._selected_module_value = name
+        self._sync_module_selection_actions()
+
+    def _sync_module_selection_actions(self) -> None:
+        """Enable list-footer actions only while a module is selected.
+
+        Every selection change goes through the property setter, so the
+        footer can never offer Delete/Export/Move for nothing (Patterns
+        reviewer R2-10d saw Delete Module do nothing).
+        """
+
+        selected = self._selected_module_value is not None
+        for action in (
+            self.delete_module_action,
+            self.export_module_action,
+            self.module_up_action,
+            self.module_down_action,
+        ):
+            action.setEnabled(selected)
 
     def _add_toolbar_action(
         self,
@@ -487,16 +552,42 @@ class QtProjectConfigWorkspace(QWidget):
                         button.fontMetrics().horizontalAdvance(text) + 24
                     )
 
+    def _install_field_help(self) -> None:
+        """Hover help with an example on constants and module fields (R2-1)."""
+
+        for widget, key in (
+            (self.constant_name, "help.constant.name"),
+            (self.constant_value, "help.constant.value"),
+            (self.constant_from_template_button, "help.constant.template"),
+            (self.module_name, "help.module.name"),
+            (self.module_label, "help.module.label"),
+            (self.module_rater, "help.module.rater"),
+            (self.set_module_filter_button, "help.module.filter"),
+            (self.module_filter_summary, "help.module.filter"),
+            (self.clear_module_filter_button, "help.module.clear_filter"),
+            (self.view_master_list_button, "help.module.view_master"),
+            (self.view_filtered_list_button, "help.module.view_filtered"),
+            (self.score_section_label, "help.module.scores"),
+            (self.score_table.horizontalHeader().viewport(), "help.module.scores"),
+            (self.tag_editor.add_button, "help.module.add_tag"),
+            (self.save_module_template_button, "help.module.save_template"),
+            (self.save_module_as_new_button, "help.module.save_as_new"),
+            (self.import_module_button, "help.module.import"),
+            (self.export_module_button, "help.module.export"),
+            (self.module_from_template_button, "help.module.from_template"),
+        ):
+            install_field_help(widget, key, self.language)
+
     def _build_constants_tab(self) -> None:
         layout = QVBoxLayout(self.constants_tab)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         form = QHBoxLayout()
         self.constant_name = QLineEdit(self.constants_tab)
-        self.constant_name.setPlaceholderText("常量名")
+        self.constant_name.setPlaceholderText("例如 DATA_ROOT")
         self.constant_name.setAccessibleName("常量名")
         self.constant_value = QLineEdit(self.constants_tab)
-        self.constant_value.setPlaceholderText("值")
+        self.constant_value.setPlaceholderText("例如 /data/study")
         self.constant_value.setAccessibleName("常量值")
         self.constant_value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.constant_value.textChanged.connect(self.constant_value.setToolTip)
@@ -751,7 +842,8 @@ class QtProjectConfigWorkspace(QWidget):
             QHeaderView.Interactive,
         )
         self.score_table.horizontalHeader().setStretchLastSection(True)
-        editor.addWidget(QLabel("评分项", editor_widget))
+        self.score_section_label = QLabel("评分项", editor_widget)
+        editor.addWidget(self.score_section_label)
         editor.addWidget(self.score_table)
 
         self.module_row_actions_toolbar = QToolBar("模块条目操作", editor_widget)
@@ -763,7 +855,7 @@ class QtProjectConfigWorkspace(QWidget):
             self.module_row_actions_toolbar,
             "添加评分项",
             QKeySequence(),
-            lambda: self._append_score_row(("质量", "差,一般,好")),
+            lambda: self._append_score_row(default_score_row(self.language)),
         )
         (
             self.remove_score_action,
@@ -824,13 +916,26 @@ class QtProjectConfigWorkspace(QWidget):
             self.language,
             self.module_viewer_section,
         )
+        self.command_editor.set_debug_source_provider(self._command_debug_source)
+        # The debug window's "Apply and save module" saves the whole form the
+        # way the 保存模块 button does, and closes only when that saved.
+        self.command_editor.set_apply_saver(self._save_module_form)
         viewer_layout.addWidget(self.command_editor)
         self.module_control = QCheckBox(
             "重新启动前关闭由 EasyQC 管理的查看器",
             self.module_viewer_section,
         )
+        self.module_control.setToolTip(
+            "开启后，切换条目或重新打开查看器前，先关闭 EasyQC 启动的查看器窗口，避免窗口越开越多。"
+            "只能关闭 EasyQC 直接启动的程序：如果命令通过 macOS 的 open -a 或其他启动后立即退出的"
+            "包装程序打开查看器，窗口无法被关闭；请改为直接调用程序本身，例如 "
+            "/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL。"
+        )
         viewer_layout.addWidget(self.module_control)
         editor.addWidget(self.module_viewer_section)
+        # A tall (maximized) window used to spread the sections apart, since
+        # every section kept its own height; the spare height goes below.
+        editor.addStretch(1)
 
         self.module_commit_toolbar = _new_strip_toolbar(
             "模块保存操作",
@@ -920,7 +1025,20 @@ class QtProjectConfigWorkspace(QWidget):
     def error_text(self) -> str:
         return self.error_label.text()
 
-    def refresh(self, snapshot: ConfigurationSnapshot | None = None) -> None:
+    def refresh(
+        self,
+        snapshot: ConfigurationSnapshot | None = None,
+        *,
+        keep_unsaved_module_edits: bool = False,
+    ) -> None:
+        """Render a configuration snapshot.
+
+        The project, subject and constant views always follow ``snapshot``.
+        The module form is reloaded from it unless it has unsaved edits of the
+        project still open; ``_refresh_modules`` decides. Therefore
+        ``keep_unsaved_module_edits`` is accepted for its callers and has no
+        effect of its own any more.
+        """
         snapshot = self.configuration.snapshot() if snapshot is None else snapshot
         self._loading = True
         try:
@@ -929,10 +1047,13 @@ class QtProjectConfigWorkspace(QWidget):
             previous_entry = (
                 previous_item.data(Qt.UserRole) if previous_item is not None else None
             )
+            # With nothing open before, the list sat on its fallback row, not
+            # on a project the user picked to preview: it follows the project
+            # that is open now.
             previous_was_current = bool(
                 isinstance(previous_entry, ProjectListEntry)
                 and previous_entry.is_current
-            )
+            ) or not self._rendered_project_name
             entries_by_name = {
                 entry.name: entry for entry in self.configuration.project_entries()
             }
@@ -969,10 +1090,14 @@ class QtProjectConfigWorkspace(QWidget):
             elif self.project_list.count():
                 self.project_list.setCurrentRow(0)
             self.project_list.blockSignals(False)
+            self._rendered_project_name = snapshot.current_project_name
             self._preview_project_item(self.project_list.currentItem())
             self._refresh_subjects(snapshot.subjects)
             self._refresh_constants(snapshot.constants)
-            self._module_filter_subjects = snapshot.subjects
+            self._module_filter_subjects = self._module_filter_table(snapshot)
+            # The list follows the snapshot. Whether the form is reloaded or
+            # keeps its unsaved edits is decided inside _refresh_modules, by
+            # the project the form belongs to.
             self._refresh_modules(self._selected_module_name, snapshot.modules)
         finally:
             self._loading = False
@@ -1004,7 +1129,13 @@ class QtProjectConfigWorkspace(QWidget):
         state = translate_ui_text(state_source)
         self.project_state_preview.setText(state)
         self.project_state_preview.setToolTip(state)
-        self.project_combo.setCurrentText(entry.name)
+        if self.configuration.current_project is not None:
+            self.project_combo.setCurrentText(entry.name)
+        else:
+            # No project is open (for example after a failed start). Previewing
+            # a registered project must not make the selector look as if that
+            # project were the open one; the list row is what "open" acts on.
+            self.project_combo.setCurrentIndex(-1)
         self._update_project_action_state()
 
     def retranslate_ui(self) -> None:
@@ -1118,6 +1249,7 @@ class QtProjectConfigWorkspace(QWidget):
         items = list(
             (self.configuration.constants() if constants is None else constants).items()
         )
+        self._debug_constants = dict(items)
         self.constants_table.setRowCount(len(items))
         for row, (name, value) in enumerate(items):
             name_item = QTableWidgetItem(str(name))
@@ -1163,8 +1295,25 @@ class QtProjectConfigWorkspace(QWidget):
         self,
         selected_name: str | None = None,
         modules: tuple | None = None,
+        *,
+        reload_form: bool = False,
     ) -> None:
+        """Rebuild the module list from ``modules``, then show ``selected_name``.
+
+        The form is not reloaded while it has unsaved edits of the project
+        still open: it keeps them, and the module they belong to is selected
+        again (no row for a new module), whatever ``selected_name`` names.
+        Callers that must show what is stored (after a save, a delete or
+        "放弃更改") pass ``reload_form=True``.
+        """
+
         modules = self.configuration.modules() if modules is None else modules
+        keep_form = (
+            not reload_form
+            and self.has_unsaved_module_edits()
+            and self._module_form_project == self._current_project_identity()
+        )
+        self._debug_modules = {module.name: module for module in modules}
         self.module_list.blockSignals(True)
         self.module_list.clear()
         self.module_start_buttons = {}
@@ -1204,6 +1353,7 @@ class QtProjectConfigWorkspace(QWidget):
                 f"{translate_ui_text('启动质控')} {module.label}"
             )
             start_button.setEnabled(self.module_launcher is not None)
+            install_field_help(start_button, "help.module.start", self.language)
             start_button.clicked.connect(
                 lambda _checked=False, module_name=module.name: self._start_module_from_row(
                     module_name
@@ -1213,6 +1363,14 @@ class QtProjectConfigWorkspace(QWidget):
             item.setSizeHint(QSize(0, row_widget.sizeHint().height()))
             self.module_list.setItemWidget(item, row_widget)
             self.module_start_buttons[module.name] = start_button
+        if keep_form:
+            # Unsaved edits of this project outlive the rebuilt list: the
+            # form is left alone and its own module is selected again. The
+            # caller named the module it meant to show, not the one shown.
+            self.module_list.setCurrentRow(self._module_row_of(self._module_form_module_name))
+            self.module_list.blockSignals(False)
+            self._selected_module_name = self._module_form_module_name
+            return
         target = next(
             (index for index, module in enumerate(modules) if module.name == selected_name),
             0 if modules else -1,
@@ -1223,12 +1381,137 @@ class QtProjectConfigWorkspace(QWidget):
             self._load_module_form(modules[target])
         else:
             self._selected_module_name = None
+            self._module_form_module_name = None
+            self._module_form_project = self._current_project_identity()
             self._module_form_baseline = None
             self._module_filter_ready_name = None
             self._module_list_preview = None
             self.module_filter_summary.setText("未选择模块")
             self._set_module_filter_error("")
             self._update_module_filter_action_state()
+
+    def save_module_commands(
+        self,
+        module_name: str,
+        groups: tuple[tuple[str, str], ...],
+        *,
+        parent: QWidget | None = None,
+    ) -> QCModule | None:
+        """Save only a module's command groups (the debugger's Save to module).
+
+        Scores, tags, filter and the control switch stay as stored. Refused
+        while this page shows the module with unsaved edits. Direct-mode
+        Shell syntax asks once, as on this page; None means cancelled.
+        Change events are not sent: the caller refreshes the views and keeps
+        open QC windows. Raises with a message on failure. The settings state
+        is captured before the stored module is read, so a write that lands in
+        between (the background filter save) is refused, not written back.
+        """
+
+        if (
+            self._selected_module_name == module_name
+            and self._module_form_baseline is not None
+            and self._module_form_signature() != self._module_form_baseline
+        ):
+            raise ValueError(self.language.tr("debug.save.module_dirty"))
+        expected_state = self.configuration.capture_settings_state()
+        stored = next(
+            (module for module in self.configuration.modules() if module.name == module_name),
+            None,
+        )
+        if stored is None:
+            raise ValueError(self.language.tr("debug.save.unknown_module", name=module_name))
+        allow_separators = confirm_command_group_syntax(
+            parent or self, self.language, tuple(groups)
+        )
+        if allow_separators is None:
+            return None
+        module = deepcopy(stored)
+        kept = [(code, mode) for code, mode in groups if code.strip()]
+        module.commands = {
+            str(index): CommandGroup(str(index), code, mode)
+            for index, (code, mode) in enumerate(kept, start=1)
+        } or None
+        module.code = None
+        normalize_module_commands(module)
+        self.configuration.save_module(
+            module,
+            original_name=module_name,
+            allow_shell_separators=allow_separators,
+            notify=False,
+            expected_state=expected_state,
+        )
+        saved = next(
+            item for item in self.configuration.modules() if item.name == module_name
+        )
+        self._debug_modules[module_name] = saved
+        if self._selected_module_name == module_name:
+            # Clean form of this module: show what was saved.
+            self._refresh_modules(module_name)
+        return saved
+
+    def _module_filter_table(self, snapshot: ConfigurationSnapshot) -> pd.DataFrame:
+        """The table the module filter and the command debugger read.
+
+        The list's columns plus the associated columns ("结果关联"), which only
+        a context snapshot knows (``association_values``, keyed by easyqcid).
+        The page's own refreshes read settings, not ratings, and bring no
+        values: they join the last ones of the same project onto the fresh
+        list. Another project's list gets none.
+        """
+
+        values = snapshot.association_values
+        if values is None:
+            remembered = self._remembered_association_values
+            if remembered is None or remembered[0] != snapshot.current_project_name:
+                return snapshot.subjects
+            values = remembered[1]
+        else:
+            self._remembered_association_values = (
+                snapshot.current_project_name,
+                values,
+            )
+        return module_variable_table(snapshot.subjects, values)
+
+    def _command_debug_source(self) -> CommandDebugSource:
+        """List entries, constants and the module's own QC list for debugging.
+
+        The module's QC list is its saved QC-list filter applied to the
+        master list, as a QC session would build its queue. It is offered
+        only when it differs from the master list.
+        """
+
+        subjects = self._module_filter_subjects
+        module = self._debug_modules.get(self._selected_module_name)
+        identities = None
+        reason = "debug.source.module_unsaved"
+        detail = ""
+        if module is not None:
+            try:
+                expression = normalize_module_filter(module.to_legacy_dict())
+                matched = resolve_module_filter_identities(subjects, expression)
+            except Exception as exc:
+                reason = "debug.source.module_invalid"
+                detail = self.language.translate_source(str(exc).strip() or type(exc).__name__)
+            else:
+                master = tuple(str(value) for value in subjects.get("easyqcid", ()))
+                if tuple(matched) == master:
+                    reason = "debug.source.module_same"
+                else:
+                    identities = tuple(matched)
+                    reason = ""
+        return CommandDebugSource(
+            subjects=subjects,
+            constants=dict(self._debug_constants),
+            module_identities=identities,
+            module_list_reason=(
+                self.language.tr(reason, detail=detail)
+                if reason == "debug.source.module_invalid"
+                else self.language.tr(reason) if reason else ""
+            ),
+            module_name=module.name if module is not None else self.module_name.text().strip(),
+            module_label=module.label if module is not None else self.module_label.text().strip(),
+        )
 
     def _module_form_signature(self) -> tuple:
         """Return the editable module fields exactly as rendered."""
@@ -1252,6 +1535,38 @@ class QtProjectConfigWorkspace(QWidget):
             self.command_editor.groups(),
             self.module_control.isChecked(),
         )
+
+    def has_unsaved_module_edits(self) -> bool:
+        """True while the form differs from what it was loaded or started from:
+        a listed module edited since it was loaded, or a new module with input."""
+
+        return (
+            self._module_form_baseline is not None
+            and self._module_form_signature() != self._module_form_baseline
+        )
+
+    def _current_project_identity(self) -> tuple[str, str] | None:
+        """Name and path of the open project; None while none is open."""
+
+        project = self.configuration.current_project
+        if project is None:
+            return None
+        return (str(project.name), str(project.path))
+
+    def _refuse_project_switch_for_module_edits(self) -> bool:
+        """Refuse to replace the form while it has unsaved module edits.
+
+        Another project is the one case where the form cannot be kept: it
+        belongs to the project being left, and reloading it would silently
+        drop the edits. As for unsaved QC drafts (the main window's
+        ``load_project``), the action is refused with a message and the
+        person saves or drops the edits first.
+        """
+
+        if not self.has_unsaved_module_edits():
+            return False
+        self._set_error("请先保存或放弃当前模块修改，再切换项目")
+        return True
 
     def _module_filter_write_allowed(self) -> bool:
         if self._selected_module_name is None or self._module_form_baseline is None:
@@ -1377,6 +1692,8 @@ class QtProjectConfigWorkspace(QWidget):
 
         def prepare_filter():
             table_view = TableViewService(subjects)
+            # Profiles are lazy: read them here so the GUI slot never profiles the list.
+            table_view.profiles
             try:
                 expression = normalize_module_filter(payload)
             except ModuleFilterCompatibilityError as exc:
@@ -1605,7 +1922,7 @@ class QtProjectConfigWorkspace(QWidget):
         )
         self._module_list_preview_dialogs.append(dialog)
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
         return dialog
 
     def _open_module_filter_dialog(self) -> None:
@@ -1633,7 +1950,7 @@ class QtProjectConfigWorkspace(QWidget):
         )
         self._module_filter_dialog = dialog
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
 
     def _submit_module_filter_save(
         self,
@@ -1686,12 +2003,14 @@ class QtProjectConfigWorkspace(QWidget):
         )
         self._set_error("")
         description = journal_filter_description(expression)
+        subjects = self._module_filter_subjects
 
         def save_filter():
             identities = self.configuration.save_module_filter(
                 module_name,
                 expression,
                 notify=False,
+                filter_subjects=subjects,
                 expected_state=expected_state,
                 journal_description=description,
             )
@@ -1771,6 +2090,8 @@ class QtProjectConfigWorkspace(QWidget):
                 self.status_label.setText("正在加载项目…")
             return
         configuration = self.configuration
+        if self._refuse_project_switch_for_module_edits():
+            return
 
         def load_project() -> ConfigurationSnapshot:
             configuration.load_project(name, notify=False)
@@ -1779,6 +2100,8 @@ class QtProjectConfigWorkspace(QWidget):
         self._submit_io("load_project", load_project)
 
     def create_project(self, name: str, path: str) -> bool:
+        if self._refuse_project_switch_for_module_edits():
+            return False
         try:
             self.configuration.create_project(name, path)
         except Exception as exc:
@@ -1790,6 +2113,8 @@ class QtProjectConfigWorkspace(QWidget):
         return True
 
     def import_project(self, path: str) -> bool:
+        if self._refuse_project_switch_for_module_edits():
+            return False
         try:
             self.configuration.import_project(path)
         except Exception as exc:
@@ -1801,6 +2126,12 @@ class QtProjectConfigWorkspace(QWidget):
         return True
 
     def remove_project(self, name: str) -> bool:
+        # Removing the open project leaves no project, which replaces the
+        # form as surely as switching to another one does.
+        current = self.configuration.current_project
+        if current is not None and current.name == name:
+            if self._refuse_project_switch_for_module_edits():
+                return False
         try:
             self.configuration.remove_project(name)
         except Exception as exc:
@@ -1829,6 +2160,8 @@ class QtProjectConfigWorkspace(QWidget):
             self.create_project(name, directory)
 
     def _prompt_import_project(self) -> None:
+        if self._refuse_project_switch_for_module_edits():
+            return
         directory = QFileDialog.getExistingDirectory(
             self,
             translate_ui_text("选择 EasyQC 项目目录"),
@@ -1877,6 +2210,12 @@ class QtProjectConfigWorkspace(QWidget):
         entry = self._selected_project_entry()
         if entry is None:
             return
+        current = self.project_clone_dialog
+        if current is not None and current.isVisible():
+            if current.source_name == entry.name:
+                show_window(current)
+                return
+            current.reject()
         try:
             dialog = ProjectCloneDialog(
                 self._project_clone_service(),
@@ -1888,9 +2227,25 @@ class QtProjectConfigWorkspace(QWidget):
             self._set_error(str(exc))
             return
         self.project_clone_dialog = dialog
-        if dialog.exec() != QDialog.Accepted:
-            return
-        self.clone_project(entry.name, dialog.options(), open_after=dialog.open_after)
+        # Bound slots and an explicit deleteLater() (see QtQcControllerWindow
+        # .show_running_commands): no lambda keeps the dialog alive.
+        dialog.accepted.connect(self._clone_dialog_accepted)
+        dialog.finished.connect(self._clone_dialog_finished)
+        show_window(dialog)
+
+    @Slot()
+    def _clone_dialog_accepted(self) -> None:
+        dialog = self.project_clone_dialog
+        if dialog is not None:
+            self.clone_project(
+                dialog.source_name, dialog.options(), open_after=dialog.open_after
+            )
+
+    @Slot(int)
+    def _clone_dialog_finished(self, _result: int = 0) -> None:
+        dialog, self.project_clone_dialog = self.project_clone_dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
 
     def clone_project(self, source_name: str, options, *, open_after: bool = False) -> bool:
         """Run one clone in the background; refresh, select and optionally open it."""
@@ -2050,7 +2405,7 @@ class QtProjectConfigWorkspace(QWidget):
     @Slot()
     def _open_constant_template_dialog(self) -> None:
         if self.templates is None or self.project_templates is None:
-            self._set_constant_error("Template service is not available")
+            self._set_constant_error("模板服务不可用")
             return
         dialog = ConstantTemplateCopyDialog(
             self.templates,
@@ -2062,7 +2417,7 @@ class QtProjectConfigWorkspace(QWidget):
         dialog.accepted.connect(self._constant_template_copied)
         self.constant_template_dialog = dialog
         self._set_constant_error("")
-        dialog.open()
+        show_window(dialog)
 
     @Slot()
     def _constant_template_copied(self) -> None:
@@ -2076,7 +2431,7 @@ class QtProjectConfigWorkspace(QWidget):
     @Slot()
     def _open_module_template_dialog(self) -> None:
         if self.templates is None or self.project_templates is None:
-            self._set_error("Template service is not available")
+            self._set_error("模板服务不可用")
             return
         dialog = ModuleTemplateCopyDialog(
             self.templates,
@@ -2088,7 +2443,7 @@ class QtProjectConfigWorkspace(QWidget):
         dialog.accepted.connect(self._module_template_copied)
         self.module_template_dialog = dialog
         self._set_error("")
-        dialog.open()
+        show_window(dialog)
 
     @Slot()
     def _module_template_copied(self) -> None:
@@ -2103,8 +2458,49 @@ class QtProjectConfigWorkspace(QWidget):
         if self._loading or row < 0:
             return
         modules = self.configuration.modules()
-        if row < len(modules):
+        if row < len(modules) and self._confirm_leaving_module_edits():
             self._load_module_form(modules[row])
+
+    def _module_row_of(self, name: str | None) -> int:
+        """Return the list row of the module named ``name``; -1 when absent."""
+
+        return next(
+            (
+                row
+                for row in range(self.module_list.count())
+                if self.module_list.item(row).data(Qt.UserRole) == name
+            ),
+            -1,
+        )
+
+    def _confirm_leaving_module_edits(self) -> bool:
+        """Before the edited module is left: drop its edits, or stay on it.
+
+        Returns True when the row switch may go on (nothing unsaved, or the
+        edits are dropped) and False when the person keeps editing: the list
+        then selects the edited module again instead of the row just reached.
+        """
+
+        if not self.has_unsaved_module_edits():
+            return True
+        answer = QMessageBox.question(
+            self,
+            translate_ui_text("尚未保存"),
+            translate_ui_text("放弃当前未保存的模块修改并切换到所选模块？"),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer == QMessageBox.Yes:
+            return True
+        # The list selects the reached row right after this signal, so the
+        # edited module is selected again on the next pass of the event loop.
+        QTimer.singleShot(0, self._reselect_edited_module)
+        return False
+
+    def _reselect_edited_module(self) -> None:
+        self.module_list.blockSignals(True)
+        self.module_list.setCurrentRow(self._module_row_of(self._selected_module_name))
+        self.module_list.blockSignals(False)
 
     def _load_module_form(self, module) -> None:
         self._selected_module_name = module.name
@@ -2131,12 +2527,18 @@ class QtProjectConfigWorkspace(QWidget):
                 tag.label for tag in module.tags.values()
             )
         )
+        self._module_form_module_name = module.name
+        self._module_form_project = self._current_project_identity()
         self._module_form_baseline = self._module_form_signature()
         self._request_module_filter_preview(module)
 
     def _prepare_new_module(self) -> None:
         self._selected_module_name = None
-        self._module_form_baseline = None
+        # The editor no longer shows a listed module, so the list must not
+        # keep highlighting one; clicking that row afterwards selects it again.
+        self.module_list.blockSignals(True)
+        self.module_list.setCurrentRow(-1)
+        self.module_list.blockSignals(False)
         self.module_name.clear()
         self.module_name.setToolTip("")
         self.module_label.clear()
@@ -2144,13 +2546,17 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_rater.clear()
         self.module_rater.setToolTip("")
         self.command_editor.set_groups([("", "direct")])
-        self.module_control.setChecked(False)
+        # New modules close earlier viewers by default (Patterns R2-10e).
+        self.module_control.setChecked(True)
+        # Starter values become rating data, so they are English whatever the
+        # interface language is (the user asked for this on 2026-12-19).
+        score_label, score_values = default_score_row(self.language)
         self.score_table.setRowCount(1)
-        self.score_table.setItem(0, 0, QTableWidgetItem("质量"))
-        self.score_table.setItem(0, 1, QTableWidgetItem("差,一般,好"))
+        self.score_table.setItem(0, 0, QTableWidgetItem(score_label))
+        self.score_table.setItem(0, 1, QTableWidgetItem(score_values))
         sync_score_table_height(self.score_table)
         self._update_score_move_actions()
-        self.tag_editor.set_tags(("需要复核",))
+        self.tag_editor.set_tags((DEFAULT_MODULE_TAG,))
         if (
             self._pending_module_filter is not None
             and self._pending_module_filter[1] == "prepare"
@@ -2162,6 +2568,11 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_filter_summary.setText("请先保存模块")
         self._set_module_filter_error("")
         self._update_module_filter_action_state()
+        # Input into the new module is unsaved work: the empty form is the
+        # baseline it is compared with, as a loaded module is for its edits.
+        self._module_form_module_name = None
+        self._module_form_project = self._current_project_identity()
+        self._module_form_baseline = self._module_form_signature()
 
     def _discard_module_form(self) -> None:
         if self._selected_module_name is None:
@@ -2177,8 +2588,10 @@ class QtProjectConfigWorkspace(QWidget):
             None,
         )
         if module is None:
+            # "放弃更改" is explicit: the stored list replaces the form even
+            # if the form of the module that is gone still has edits.
             self._selected_module_name = None
-            self._refresh_modules()
+            self._refresh_modules(reload_form=True)
             return
         self._load_module_form(module)
         self._set_error("")
@@ -2248,11 +2661,17 @@ class QtProjectConfigWorkspace(QWidget):
             score_label = self.score_table.item(row, 0)
             score_values = self.score_table.item(row, 1)
             values = score_values.text().strip() if score_values else ""
+            # 分值按手册的三种写法展开（范围、数量、逗号选项）；畸形写法在这里拦下。
+            try:
+                num_ = score_options_text(row + 1, values)
+            except ValueError as exc:
+                self._set_error(str(exc))
+                return None
             scores[str(row + 1)] = Score(
                 key=str(row + 1),
                 label=score_label.text().strip() if score_label else "",
                 num=values,
-                num_=values,
+                num_=num_,
             )
         tags = {}
         for row, tag_label in enumerate(self.tag_editor.tags()):
@@ -2332,15 +2751,22 @@ class QtProjectConfigWorkspace(QWidget):
             return
         self._selected_module_name = module.name
         self._set_error("")
-        self._refresh_modules(module.name)
+        # Just saved: the form shows the stored module, edits included.
+        self._refresh_modules(module.name, reload_form=True)
 
-    def _save_module_form(self) -> None:
+    def _save_module_form(self) -> bool:
+        """Save the whole form; False (with the reason shown) when not saved.
+
+        The debug window's "应用并保存模块" saves through here as well and
+        closes only on True.
+        """
+
         module = self._collect_module_from_form()
         if module is None:
-            return
+            return False
         allow_separators = self._confirm_direct_shell_syntax()
         if allow_separators is None:
-            return
+            return False
         try:
             if self._selected_module_name is None:
                 self.configuration.create_module(
@@ -2355,13 +2781,16 @@ class QtProjectConfigWorkspace(QWidget):
                 )
         except Exception as exc:
             self._set_error(str(exc))
-            return
+            return False
         self._selected_module_name = module.name
         self._set_error("")
-        self._refresh_modules(module.name)
+        # Just saved: the form shows the stored module, edits included.
+        self._refresh_modules(module.name, reload_form=True)
+        return True
 
     def _delete_selected_module(self) -> None:
         if not self._selected_module_name:
+            self._set_error("请先在模块列表中选择要删除的模块")
             return
         name = self._selected_module_name
         answer = QMessageBox.question(
@@ -2378,11 +2807,49 @@ class QtProjectConfigWorkspace(QWidget):
             return
         self._selected_module_name = None
         self._set_error("")
-        self._refresh_modules()
+        # The module was deleted on confirmation, its unsaved edits with it:
+        # the form shows what is left, as before.
+        self._refresh_modules(reload_form=True)
+
+    def _confirm_module_file_shell_syntax(self, path: str) -> bool | None:
+        """Read one module file and ask about its direct-mode Shell syntax.
+
+        None 取消。读取与确认都在界面线程完成（文件很小），调用方确认之后才
+        提交写操作。逐组的划分与 Core 的保存门一致（空白组丢弃、单组按
+        code 检查）：多命令组时，弹框里的「命令组 N」与保存门拒绝消息里的
+        序号相同。
+        """
+
+        payload = self.configuration.read_module_file(path)
+        module = QCModule.from_legacy_dict(payload)
+        normalize_module_commands(module)
+        if module.commands:
+            groups = tuple(
+                (group.code, group.interper)
+                for group in ordered_command_groups(module.commands)
+            )
+        else:
+            groups = ((module.code or "", module.interper),)
+        return confirm_command_group_syntax(self, self.language, groups)
 
     def import_module(self, path: str) -> bool:
+        """Import one module file; direct-mode Shell syntax asks first.
+
+        用户取消时停下：项目不变、不报错。
+        """
+
+        self._set_error("")
         try:
-            self.configuration.import_module_file(path)
+            allow_separators = self._confirm_module_file_shell_syntax(path)
+        except Exception as exc:
+            self._set_error(str(exc))
+            return False
+        if allow_separators is None:
+            return False
+        try:
+            self.configuration.import_module_file(
+                path, allow_shell_separators=allow_separators
+            )
         except Exception as exc:
             self._set_error(str(exc))
             return False
@@ -2409,10 +2876,22 @@ class QtProjectConfigWorkspace(QWidget):
             translate_ui_text("JSON 文件 (*.json)"),
         )
         if path:
+            # 读文件与确认在界面线程完成（文件很小）；确认之后才提交写操作
+            self._set_error("")
+            try:
+                allow_separators = self._confirm_module_file_shell_syntax(path)
+            except Exception as exc:
+                self.status_label.setText("配置任务失败")
+                self._set_error(str(exc))
+                return
+            if allow_separators is None:
+                return
             configuration = self.configuration
 
             def import_module() -> tuple:
-                configuration.import_module_file(path, notify=False)
+                configuration.import_module_file(
+                    path, notify=False, allow_shell_separators=allow_separators
+                )
                 return configuration.modules()
 
             self._submit_io("import_module", import_module)
@@ -2590,6 +3069,27 @@ class QtProjectConfigWorkspace(QWidget):
         self.subjects_tab.setEnabled(enabled)
         self.constants_tab.setEnabled(enabled)
         self.modules_tab.setEnabled(enabled)
+
+    def close_project_windows(self) -> None:
+        """Close the open windows that act on the current project.
+
+        They no longer block the main window, so the project can be switched
+        while one is open; applying it afterwards would change the new project.
+        """
+
+        for dialog in (
+            self.constant_template_dialog,
+            self.module_template_dialog,
+            self._module_filter_dialog,
+        ):
+            if dialog is not None and dialog.isVisible():
+                dialog.reject()
+        self.constant_template_dialog = None
+        self.module_template_dialog = None
+        self._module_filter_dialog = None
+        for dialog in tuple(self._module_list_preview_dialogs):
+            dialog.close()
+        self._module_list_preview_dialogs.clear()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._pending_io = None

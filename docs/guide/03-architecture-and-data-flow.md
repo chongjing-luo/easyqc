@@ -47,7 +47,7 @@ GUI → Core → Models
 | 目录/入口 | 职责 |
 |---|---|
 | `easyqc.py` | 参数解析；创建唯一 Qt 入口；四参数 CLI 直达 QC |
-| `gui_qt/` | 主窗口、七个导航页、表格、对话框、QC 控制器、主题与 i18n |
+| `gui_qt/` | 主窗口、六个导航页与“设置”、表格、对话框、QC 控制器、主题与 i18n |
 | `core/` | 项目、配置、名单、表格、公式、模块、评分、查看器、平台与安装服务 |
 | `models/` | `Project`、`QCModule`、`Rating`、表格状态、公式与平台合同 |
 | `utils/` | 原子文件写入、日志、基础验证 |
@@ -168,7 +168,7 @@ sequenceDiagram
     C->>B: SUBJECTS_CHANGED after success
 ```
 
-导入草稿不是权威数据。只有明确点击“写入质控前名单”并通过冲突预览后，`easyqc_all.csv` 才会改变。
+导入草稿不是权威数据。只有明确点击“写入质控总名单”并通过冲突预览后，`easyqc_all.csv` 才会改变。
 
 ## 8. 表格视图数据流
 
@@ -242,7 +242,25 @@ sequenceDiagram
 
 这是一种响应性策略，不代表所有 pandas 运算天然常数时间。性能合同与基准见[可靠性、性能与平台](09-reliability-performance-and-platforms.md)。
 
-## 13. 权威与派生数据表
+### 12.1 窗口：不阻塞，页面可拆出
+
+- 编辑类窗口（筛选、排序、列设置、新增列、重命名列、删除行/列、导入的写入列与变化、从模板添加、模块筛选、结果关联、复制项目、调试窗口、正在运行的命令、名单代码模板）都经 `gui_qt/independent_windows.py`：`make_independent()` 设为非模态的普通窗口，并在每次显示（Show 事件，早于原生窗口映射）时清除 Qt 自动设置的 transient parent，窗口管理器因此不会把它固定在主窗口上方；Qt 父对象保留，随所有者删除。打开一律用 `show_window()`，不用 `open()`/`exec()`。
+- 保持模态的只有即答即关的问题：`QMessageBox` 确认框、文件与文件夹选择、启动质控时的“尚未填写质控员”（`QtMissingRaterDialog`）。`tests/test_gui_qt/test_detachable_pages.py::test_no_editing_window_is_opened_modally` 扫描 `gui_qt/`，新增 `open()`、`setModal(True)` 或 `exec()` 会失败，例外逐条列在测试里。
+- 窗口不再阻塞后，打开期间数据可能变化。表格类窗口在应用时按当前表格重新求值（原有设计），表格被替换时由 `QtTableWorkspace._close_open_dialogs()` 关闭；切换到另一个项目时 `QtMainWindow._close_project_windows()` 关闭只作用于当前项目的窗口（从模板添加、模块筛选、模块名单预览、结果关联）。同一项目的刷新不关闭它们。
+- 页面拆出：`gui_qt/detachable_pages.py` 的 `PageDetacher` 把 `workspace_stack` 中某一页（六个导航页和设置页，按导航键标识）移到 `DetachedPageWindow`，原位置放 `DetachedPagePlaceholder`，栈的序号与导航行一一对应不变。页面控件本身移动，状态和对主窗口刷新的响应都保留。导航项右端的按钮由 `NavigationDetachDelegate` 绘制并在 `editorEvent` 中处理（按下即被消费，不改变选中项）；选择已拆出的页（导航、收起后的图标栏、设置按钮）显示占位页并把窗口调到前面。关闭拆出窗口时 `dockRequested` 先取回页面再删除窗口；主窗口关闭时先全部放回。窗口几何保存在 Qt 设置 `detachedPages/<键>/geometry`，是否拆出不保存。
+- PySide 注意：窗口设了 `WA_DeleteOnClose` 又在信号里连接捕获自身的 lambda 时，测试中出现过段错误；这类窗口改为绑定方法槽并在 `finished` 里显式 `deleteLater()`。
+
+## 13. 界面语言与翻译
+
+- 源码里的界面文字和报错用中文写，显示时由 `gui_qt/i18n.py` 的 `LanguageController` 按当前语言翻译；`core/`、`models/`、`utils/` 不依赖 Qt，也不知道界面语言，照常抛出中文报错。
+- 没有选过语言时跟随系统语言（系统首选语言是中文就用中文，否则英文），不写入设置；用户切换一次后保存在 Qt 设置 `ui/language`，以后不再跟随系统。判断逻辑在 `utils/ui_language.py`（只用 QtCore，没有 Qt 时看 `LANGUAGE`/`LC_ALL`/`LC_MESSAGES`/`LANG`），界面与命令行共用。
+- 命令行 `easyqc.py` 的帮助、用法提示和启动报错用同一语言（`CLI_TEXT` 中英两表；英文下 EasyQC 的报错经 `translate_source` 翻译）。`--version` 不读设置。终端里同时出现的 `INFO - …` 等行是日志的回显，与日志文件一样保留记录时的原文。
+- 翻译来源三类：`MESSAGES`（按键取的界面文字）、`SOURCE_TRANSLATIONS` 与 `_SOURCE_PATTERNS`（已有界面文字）、`gui_qt/i18n_sources.py`（代码里拼出来的报错与状态文字）。后者的正则必须匹配整条文字；组名 `msg_*` 表示里面是另一条消息、会继续翻译，`*_list` 表示用“、”连接的名字、英文里改成“, ”，其余组是用户数据，原样保留。规则按固定文字从多到少排列，较长的消息先于同前缀的短消息。
+- 列表分隔符用 `list_separator()`（中文“、”、英文“, ”），不要在界面代码里写死“、”。
+- 命令输出面板只翻译 EasyQC 自己写的 `WARN` 行；程序输出和记录的上下文是数据，原样显示；日志文件保留原文。
+- 回归测试 `tests/test_gui_qt/test_english_text_coverage.py` 读取 `core/ models/ utils/ gui_qt/` 与 `easyqc.py` 的源码，检查每条中文文字在英文模式下翻译后不含中文字符或全角标点；新增一条中文报错而没有翻译，测试会列出文件和行号。不检查的只有文档字符串、日志调用（日志只写文件）、双语表中的中文一半，以及测试里 `EXEMPT` 逐条写明原因的几项（输入用的分隔符、中英两路代码里的中文一路等）。`tests/test_gui_qt/test_qt_product_shell.py` 另外在英文模式下打开七个页面、QC 窗口和相关对话框，检查实际显示的文字。
+
+## 14. 权威与派生数据表
 
 | 数据 | 权威位置 | 是否可重建 | 主要写入者 |
 |---|---|---|---|
@@ -256,7 +274,7 @@ sequenceDiagram
 | Formula 文本 | 不保存 | 不需要 | 仅对话框草稿 |
 | 日志 | 平台用户日志目录或 `EASYQC_LOG_DIR` | 否 | `utils.logger` |
 
-## 14. 失败行为与架构限制
+## 15. 失败行为与架构限制
 
 - Core 发现合同错误时抛出具体异常；GUI 显示错误，不使用空结果替代失败。
 - 本地文件锁防止同一项目并发写入，但不是网络文件系统上的分布式一致性协议。
@@ -265,7 +283,7 @@ sequenceDiagram
 - flat layout 简单稳定，但不能当作普通 PyPI 包导入。
 - `SessionState` 保留部分历史命名和内存缓冲角色；当前 Qt 主路径的权威装配是 `ProjectContextService`。
 
-## 15. 相关文档
+## 16. 相关文档
 
 - 产品取舍：[架构决策](../architecture-decisions.md)
 - 文件和 schema：[安装与项目管理](04-installation-and-project-management.md)

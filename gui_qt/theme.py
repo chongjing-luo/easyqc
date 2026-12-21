@@ -9,8 +9,10 @@ no image-format plugins.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from string import Template
@@ -162,7 +164,8 @@ QListWidget#primaryNavigation::item {
     border-left: 3px solid transparent;
     border-radius: 8px;
     margin: 1px 0;
-    padding: 8px 10px 8px 9px;
+    /* The right padding leaves room for the "own window" button. */
+    padding: 8px 32px 8px 9px;
 }
 QListWidget#primaryNavigation::item:hover {
     background: rgba(255, 255, 255, 0.06);
@@ -188,6 +191,15 @@ QLabel#projectNavigationContext {
 }
 QWidget#settingsBar {
     border-top: 1px solid $nav_rule;
+}
+QToolButton#settingsDetachButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+}
+QToolButton#settingsDetachButton:hover {
+    background: rgba(255, 255, 255, 0.12);
 }
 QPushButton#settingsButton, QPushButton#journalButton {
     background: transparent;
@@ -1260,7 +1272,11 @@ def _asset_digest() -> str:
 
 
 def _asset_directory_candidates():
-    """Yield writable-looking per-user locations for generated theme images."""
+    """Yield ``(directory, created_here)`` pairs for generated theme images.
+
+    ``created_here`` is True only for the temporary directory this generator
+    just made, which no other process relies on.
+    """
 
     digest = _asset_digest()
     try:
@@ -1269,12 +1285,13 @@ def _asset_directory_candidates():
         yield (
             Path(PlatformDirs("EasyQC", appauthor=False).user_cache_path)
             / "theme"
-            / digest
+            / digest,
+            False,
         )
     except Exception:  # pragma: no cover - platformdirs is a hard dependency
         pass
     try:
-        yield Path(tempfile.mkdtemp(prefix=f"easyqc-theme-{digest}-"))
+        yield Path(tempfile.mkdtemp(prefix=f"easyqc-theme-{digest}-")), True
     except OSError:  # pragma: no cover - no writable temporary directory
         return
 
@@ -1312,12 +1329,20 @@ def theme_asset_paths() -> dict[str, str]:
     if _ASSET_CACHE is not None:
         return _ASSET_CACHE
     paths: dict[str, str] = {}
-    for directory in _asset_directory_candidates():
+    for directory, created_here in _asset_directory_candidates():
         try:
             paths = _write_assets(directory)
-            break
         except OSError:
+            if created_here:
+                # Deliberately best effort: tidying away a rejected temporary
+                # directory is not worth failing the theme for.
+                shutil.rmtree(directory, ignore_errors=True)
             continue
+        if created_here:
+            # Deliberately best effort: a leftover temporary directory is not
+            # worth a traceback while the interpreter shuts down.
+            atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        break
     _ASSET_CACHE = paths
     return paths
 

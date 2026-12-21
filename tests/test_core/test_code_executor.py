@@ -1,7 +1,9 @@
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +12,12 @@ from core.code_executor import (
     CodeExecutor,
     CodeExecutorError,
     CommandTimeoutError,
+    ProcessTreeStopError,
+    TaskkillRefusedError,
+    TaskkillTreeStopper,
+    TaskkillUnavailableError,
+    split_multicmd_template,
+    viewer_startup_window,
 )
 
 
@@ -41,6 +49,44 @@ def test_run_command_executes_python_without_shell() -> None:
 
     assert result.returncode == 0
     assert result.stdout.strip() == "ok"
+
+
+def test_run_command_replaces_output_bytes_that_are_not_utf8() -> None:
+    """外部命令输出非法 UTF-8 字节：按替换字符解码并正常返回，不抛裸异常（L-33）。"""
+
+    executor = CodeExecutor()
+
+    result = executor.run_command(
+        [
+            sys.executable,
+            "-c",
+            "import sys; "
+            "sys.stdout.buffer.write(b'ok \\xff\\n'); "
+            "sys.stderr.buffer.write(b'bad \\xfe')",
+        ]
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == "ok \ufffd\n"
+    assert result.stderr == "bad \ufffd"
+
+
+def test_run_command_always_decodes_output_as_utf8_with_replacement(monkeypatch) -> None:
+    """解码口径与会话日志一致且不随平台区域设置变：显式 UTF-8 + 坏字节替换（L-33）。"""
+
+    observed = []
+
+    def fake_run(command, **options):
+        observed.append(options)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("core.code_executor.subprocess.run", fake_run)
+    executor = CodeExecutor()
+
+    executor.run_command([sys.executable, "-c", "print('ok')"])
+
+    assert observed[0]["encoding"] == "utf-8"
+    assert observed[0]["errors"] == "replace"
 
 
 def test_run_command_has_no_executable_name_gate(monkeypatch) -> None:
@@ -237,6 +283,26 @@ def test_split_command_handles_legacy_line_continuations() -> None:
     assert result == ["freeview", "--layout", "4", "-v", "/tmp/sub-001.nii.gz"]
 
 
+def test_split_command_reports_unbalanced_quotes_as_a_controlled_error() -> None:
+    """未闭合引号：抛受控的 CodeExecutorError 并带上原因，不是裸 ValueError（L-35）。"""
+
+    executor = CodeExecutor(system="Linux")
+
+    with pytest.raises(CodeExecutorError, match=r"^无法拆分参数：") as caught:
+        executor.split_command('echo "abc')
+
+    assert "No closing quotation" in str(caught.value)
+
+
+def test_split_command_windows_keeps_its_unbalanced_quote_error() -> None:
+    """Windows 分支有它自己的未闭合引号报错，L-35 不改它的行为。"""
+
+    executor = CodeExecutor(system="Windows")
+
+    with pytest.raises(CodeExecutorError, match="未闭合的双引号"):
+        executor.split_command('echo "abc')
+
+
 def test_split_command_windows_preserves_quoted_paths_and_unicode() -> None:
     executor = CodeExecutor(system="Windows")
 
@@ -317,6 +383,35 @@ def test_start_command_reports_missing_executable() -> None:
 
     with pytest.raises(CodeExecutorError, match="命令启动失败"):
         executor.start_command("missing_viewer /tmp/sub-001.nii.gz")
+
+
+def test_spawn_failure_closes_its_output_record_so_nothing_stays_running() -> None:
+    """A command announced to the output panel but never spawned must still
+    get its EXIT record; otherwise the panel counts it as running forever."""
+
+    executor = CodeExecutor()
+    try:
+        with pytest.raises(CodeExecutorError, match="命令启动失败"):
+            executor.start_command(["definitely_missing_viewer_xyz", "/tmp/a.nii.gz"])
+
+        events = executor.command_output_since(0).events
+        starts = {event.execution_id for event in events if event.kind == "start"}
+        exits = {
+            event.execution_id: event
+            for event in events
+            if event.kind == "exit"
+        }
+        assert starts and starts == set(exits)
+        (exit_event,) = exits.values()
+        assert exit_event.returncode == 127
+        assert exit_event.stop_requested is False
+        assert any(
+            event.kind == "warning" and "命令启动失败" in event.text
+            for event in events
+        )
+        assert executor.running_commands() == ()
+    finally:
+        executor.close()
 
 
 def test_run_command_raises_timeout() -> None:
@@ -728,11 +823,15 @@ def test_start_commands_preserves_order_control_and_per_command_context(
         lambda: calls.append(("close", None)),
     )
 
-    def fake_start(command, cwd=None, output_context=None, shell=None):
+    def fake_spawn(command, cwd=None, output_context=None, shell=None):
         calls.append((command, output_context, shell))
-        return command
+        return command, f"label {command}"
 
-    monkeypatch.setattr(executor, "start_command", fake_start)
+    def fake_confirm(started, deadline):
+        calls.append(("confirm", list(started)))
+
+    monkeypatch.setattr(executor, "_spawn_command", fake_spawn)
+    monkeypatch.setattr(executor, "_confirm_startup", fake_confirm)
 
     result = executor.start_commands(
         {
@@ -746,11 +845,286 @@ def test_start_commands_preserves_order_control_and_per_command_context(
     )
 
     assert result == ["viewer first", "viewer second"]
+    # Every command starts first; then ONE shared startup check covers all.
     assert calls == [
         ("close", None),
         ("viewer first", contexts["first"], False),
         ("viewer second", contexts["second"], False),
+        (
+            "confirm",
+            [
+                ("viewer first", "label viewer first"),
+                ("viewer second", "label viewer second"),
+            ],
+        ),
     ]
+
+
+def test_start_commands_share_one_startup_window(monkeypatch) -> None:
+    """Three slow-starting viewers wait about one window, not three."""
+
+    monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 0.6)
+    executor = CodeExecutor(system="Linux")
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    try:
+        started = time.monotonic()
+        processes = executor.start_commands({0: sleeper, 1: sleeper, 2: sleeper})
+        elapsed = time.monotonic() - started
+        assert len(processes) == 3
+        assert all(process.poll() is None for process in processes)
+        assert elapsed < 1.2
+    finally:
+        executor.close_current_processes()
+
+
+def test_deferred_start_returns_at_once_and_reports_failures_when_due(
+    monkeypatch,
+) -> None:
+    """Moving to the next QC item must not wait for the startup window."""
+
+    monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 1.5)
+    executor = CodeExecutor(system="Linux")
+    failing = [
+        sys.executable,
+        "-c",
+        "import sys; print('deferred viewer broke', file=sys.stderr); sys.exit(5)",
+    ]
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    try:
+        started = time.monotonic()
+        processes = executor.start_commands(
+            {0: failing, 1: sleeper},
+            defer_startup_check=True,
+        )
+        assert time.monotonic() - started < 1.0
+        assert len(processes) == 2
+        assert executor.startup_check_pending
+        # Not due yet: nothing is reported, nothing waits.
+        assert executor.confirm_pending_startup() == []
+        assert executor.startup_check_pending
+
+        time.sleep(1.6)
+        messages = executor.confirm_pending_startup()
+        assert len(messages) == 1 and "deferred viewer broke" in messages[0]
+        assert not executor.startup_check_pending
+        assert executor.current_processes == [processes[1]]
+        assert processes[1].poll() is None
+    finally:
+        executor.close_current_processes()
+
+
+def test_deferred_check_skips_commands_closed_meanwhile(monkeypatch) -> None:
+    monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 0.2)
+    executor = CodeExecutor(system="Linux")
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    executor.start_commands({0: sleeper}, defer_startup_check=True)
+    # The next item closes the previous viewer before its window ends.
+    executor.close_current_processes()
+    time.sleep(0.3)
+    assert executor.confirm_pending_startup() == []
+
+
+@pytest.fixture
+def startup_clock(monkeypatch):
+    """A clock for ``core.code_executor`` the test sets forward by hand.
+
+    A test moves it past a startup window instead of sleeping through one.
+    It keeps running with the real clock, so a bounded wait inside the
+    executor still ends.
+    """
+
+    real_monotonic = time.monotonic
+    offset = [0.0]
+    monkeypatch.setattr(
+        "core.code_executor.time",
+        SimpleNamespace(
+            monotonic=lambda: real_monotonic() + offset[0], sleep=time.sleep
+        ),
+    )
+    return offset
+
+
+def _viewer_failing_at_once(message: str) -> list[str]:
+    """A command that prints ``message`` to stderr and exits with code 5."""
+
+    return [
+        sys.executable,
+        "-c",
+        f"import sys; print({message!r}, file=sys.stderr); sys.exit(5)",
+    ]
+
+
+def _viewer_that_keeps_running() -> list[str]:
+    return [sys.executable, "-c", "import time; time.sleep(30)"]
+
+
+def test_confirm_pending_startup_with_an_owner_takes_only_that_owners_batch(
+    startup_clock,
+) -> None:
+    """Two windows share an executor and each starts a viewer that fails at
+    once, the second inside the first's startup window. A check that names an
+    owner reports that owner's failed start only; the other's batch stays
+    pending until its own check, which then reports it."""
+
+    first_owner, second_owner = object(), object()
+    executor = CodeExecutor(system="Linux")
+    try:
+        first = executor.start_commands(
+            {0: _viewer_failing_at_once("first-viewer-broke")},
+            defer_startup_check=True,
+            startup_owner=first_owner,
+        )
+        second = executor.start_commands(
+            {0: _viewer_failing_at_once("second-viewer-broke")},
+            defer_startup_check=True,
+            startup_owner=second_owner,
+        )
+        for process in first + second:
+            assert process.wait(timeout=10) == 5
+        # Inside the startup window nothing is due, whoever asks.
+        assert executor.confirm_pending_startup(startup_owner=first_owner) == []
+        startup_clock[0] += viewer_startup_window() + 0.01
+
+        messages = executor.confirm_pending_startup(startup_owner=first_owner)
+        assert len(messages) == 1 and "first-viewer-broke" in messages[0]
+        # The second owner's batch is still waiting for its own check.
+        assert executor.startup_check_pending
+        assert executor.current_processes == second
+
+        messages = executor.confirm_pending_startup(startup_owner=second_owner)
+        assert len(messages) == 1 and "second-viewer-broke" in messages[0]
+        assert not executor.startup_check_pending
+        assert executor.current_processes == []
+    finally:
+        executor.close()
+
+
+def test_confirm_pending_startup_without_an_owner_takes_every_due_batch(
+    startup_clock,
+) -> None:
+    """A check without an owner (a QC window, which has its executor to
+    itself) takes every due batch, whoever started it, in start order."""
+
+    executor = CodeExecutor(system="Linux")
+    started = []
+    try:
+        for owner, message in (
+            (object(), "owned-viewer-broke"),
+            (None, "unowned-viewer-broke"),
+            (object(), "another-viewer-broke"),
+        ):
+            started += executor.start_commands(
+                {0: _viewer_failing_at_once(message)},
+                defer_startup_check=True,
+                startup_owner=owner,
+            )
+        for process in started:
+            assert process.wait(timeout=10) == 5
+        assert executor.confirm_pending_startup() == []
+        startup_clock[0] += viewer_startup_window() + 0.01
+
+        messages = executor.confirm_pending_startup()
+        assert len(messages) == 3
+        assert "owned-viewer-broke" in messages[0]
+        assert "unowned-viewer-broke" in messages[1]
+        assert "another-viewer-broke" in messages[2]
+        assert not executor.startup_check_pending
+        assert executor.current_processes == []
+    finally:
+        executor.close()
+
+
+def test_startup_check_pending_for_an_owner_counts_only_that_owners_batches(
+    startup_clock,
+) -> None:
+    """``startup_check_pending_for`` answers for one owner: with A's batch
+    checked and B's not it is False for A and True for B. Without an owner it
+    is the executor-wide answer, as ``startup_check_pending``."""
+
+    first_owner, second_owner = object(), object()
+    executor = CodeExecutor(system="Linux")
+    try:
+        executor.start_commands(
+            {0: _viewer_that_keeps_running()},
+            defer_startup_check=True,
+            startup_owner=first_owner,
+        )
+        executor.start_commands(
+            {0: _viewer_that_keeps_running()},
+            defer_startup_check=True,
+            startup_owner=second_owner,
+        )
+        assert executor.startup_check_pending_for(first_owner)
+        assert executor.startup_check_pending_for(second_owner)
+        assert executor.startup_check_pending
+        assert executor.startup_check_pending_for()
+
+        startup_clock[0] += viewer_startup_window() + 0.01
+        assert executor.confirm_pending_startup(startup_owner=first_owner) == []
+        # Checked for the first owner only; both viewers are still running.
+        assert not executor.startup_check_pending_for(first_owner)
+        assert executor.startup_check_pending_for(second_owner)
+        assert executor.startup_check_pending
+        assert executor.startup_check_pending_for()
+        assert len(executor.running_commands()) == 2
+
+        assert executor.confirm_pending_startup(startup_owner=second_owner) == []
+        assert not executor.startup_check_pending_for(second_owner)
+        assert not executor.startup_check_pending_for()
+        assert not executor.startup_check_pending
+    finally:
+        executor.close()
+
+
+@pytest.mark.parametrize("owner", [None, object()], ids=["unowned", "owned"])
+def test_output_poll_leaves_deferred_starts_to_the_startup_check(
+    startup_clock, owner
+) -> None:
+    """The output poll must not finalize a failed deferred start before its
+    check reports it, whoever started it: the grace period after the startup
+    window is the executor's, not one owner's."""
+
+    executor = CodeExecutor(system="Linux")
+    try:
+        process = executor.start_commands(
+            {0: _viewer_failing_at_once("deferred-viewer-broke")},
+            defer_startup_check=True,
+            startup_owner=owner,
+        )[0]
+        assert process.wait(timeout=10) == 5
+        for _ in range(3):
+            executor.command_output_since(0)
+        # Exited, but still waiting for its check: the poll keeps it.
+        assert executor.current_processes == [process]
+
+        startup_clock[0] += viewer_startup_window() + 0.01
+        messages = executor.confirm_pending_startup()
+        assert len(messages) == 1 and "deferred-viewer-broke" in messages[0]
+        assert executor.current_processes == []
+    finally:
+        executor.close()
+
+
+def test_start_commands_reports_an_immediate_failure_after_starting_all(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 2.0)
+    executor = CodeExecutor(system="Linux")
+    failing = [
+        sys.executable,
+        "-c",
+        "import sys; print('first viewer broke', file=sys.stderr); sys.exit(3)",
+    ]
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    try:
+        with pytest.raises(CodeExecutorError, match="first viewer broke"):
+            executor.start_commands({0: failing, 1: sleeper})
+        # The accepted trade-off: the later command was already started and
+        # stays tracked, so the caller can close it.
+        assert len(executor.current_processes) == 1
+        assert executor.current_processes[0].poll() is None
+    finally:
+        executor.close_current_processes()
 
 
 def test_start_commands_rejects_missing_context_before_any_side_effect(
@@ -871,10 +1245,13 @@ def test_immediate_nonzero_diagnostic_survives_event_ring_truncation(
     journal.close()
 
 
-def test_spawn_failure_closes_capture_and_temp_file_without_false_exit(
+def test_spawn_failure_closes_capture_and_temp_file_with_shell_style_exit(
     tmp_path,
     monkeypatch,
 ) -> None:
+    """A spawn failure ends its record with code 127, the code a shell gives
+    for a program it cannot run, so direct mode matches shell mode and the
+    output panel does not keep counting the command as running."""
     journal = CommandOutputJournal(log_root=tmp_path)
     launched_args = []
 
@@ -902,8 +1279,13 @@ def test_spawn_failure_closes_capture_and_temp_file_without_false_exit(
     assert state.capture.stdout_handle.closed is True
     assert state.capture.stderr_handle.closed is True
     assert not Path(launched_args[-1]).exists()
-    assert not any(
-        event.kind == "exit" for event in journal.events_since(0).events
+    events = journal.events_since(0).events
+    exit_events = [event for event in events if event.kind == "exit"]
+    assert [event.returncode for event in exit_events] == [127]
+    assert exit_events[0].stop_requested is False
+    assert any(
+        event.kind == "warning" and "controlled spawn failure" in event.text
+        for event in events
     )
     assert executor.current_processes == []
     assert executor._process_execution_ids == {}
@@ -954,6 +1336,13 @@ def test_output_query_finalizes_exited_direct_process_once_but_defers_shell_wrap
 
     first = direct.command_output_since(0)
     second = direct.command_output_since(0)
+    # The Shell wrapper exited 0 but put the viewer in the background: its
+    # process group is still alive, so the command keeps running.
+    background_alive = {"value": True}
+    monkeypatch.setattr(
+        "core.code_executor.group_has_live_members",
+        lambda _pgid: background_alive["value"],
+    )
     shell_before_cleanup = shell.command_output_since(0)
 
     assert first.events == second.events
@@ -983,6 +1372,634 @@ def test_output_query_finalizes_exited_direct_process_once_but_defers_shell_wrap
     direct.close_current_processes()
     direct_journal.close()
     shell_journal.close()
+
+
+def test_output_query_finalizes_shell_wrapper_once_its_background_group_ends(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Closing the viewer by hand is noticed: the command stops counting."""
+
+    class ExitedShell:
+        pid = 6300
+        returncode = None
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("viewer", timeout)
+
+        def poll(self):
+            self.returncode = 0
+            return 0
+
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.Popen",
+        lambda _command, **_options: ExitedShell(),
+    )
+    background_alive = {"value": True}
+    checks = []
+
+    def probe(pgid):
+        checks.append(pgid)
+        return background_alive["value"]
+
+    monkeypatch.setattr("core.code_executor.group_has_live_members", probe)
+    clock = {"now": 100.0}
+    monkeypatch.setattr("core.code_executor.time.monotonic", lambda: clock["now"])
+    journal = _RecordingJournal(log_root=tmp_path / "shell")
+    shell = CodeExecutor(
+        system="Linux",
+        shell_enabled=True,
+        command_output_journal=journal,
+    )
+    shell.start_command("viewer shell &")
+
+    assert not any(event.kind == "exit" for event in shell.command_output_since(0).events)
+    assert len(shell.running_commands()) == 1
+
+    # The panel polls every 200 ms; the group is re-checked at most once a
+    # second, so a just-closed viewer may count for up to about a second.
+    background_alive["value"] = False
+    checks.clear()
+    clock["now"] += 0.2
+    assert not any(event.kind == "exit" for event in shell.command_output_since(0).events)
+    assert checks == []
+
+    clock["now"] += 1.0
+    exits = [
+        event for event in shell.command_output_since(0).events if event.kind == "exit"
+    ]
+    assert checks == [6300]
+
+    assert [(event.returncode, event.stop_requested) for event in exits] == [(0, False)]
+    assert shell.current_processes == []
+    assert shell.running_commands() == ()
+    journal.close()
+
+
+def test_running_commands_list_rechecks_groups_without_waiting(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Opening or refreshing the cleanup list never shows a closed viewer."""
+
+    class ExitedShell:
+        pid = 6310
+        returncode = None
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("viewer", timeout)
+
+        def poll(self):
+            self.returncode = 0
+            return 0
+
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.Popen",
+        lambda _command, **_options: ExitedShell(),
+    )
+    background_alive = {"value": True}
+    monkeypatch.setattr(
+        "core.code_executor.group_has_live_members",
+        lambda _pgid: background_alive["value"],
+    )
+    monkeypatch.setattr("core.code_executor.time.monotonic", lambda: 50.0)
+    journal = _RecordingJournal(log_root=tmp_path / "fresh")
+    shell = CodeExecutor(
+        system="Linux",
+        shell_enabled=True,
+        command_output_journal=journal,
+    )
+    shell.start_command("viewer shell &")
+    shell.command_output_since(0)
+
+    background_alive["value"] = False
+
+    assert shell.running_commands() == ()
+    journal.close()
+
+
+def test_windows_shell_wrapper_stays_listed_because_it_cannot_be_inspected(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    class ExitedShell:
+        pid = 6400
+        returncode = None
+
+        def wait(self, timeout):
+            raise subprocess.TimeoutExpired("viewer", timeout)
+
+        def poll(self):
+            self.returncode = 0
+            return 0
+
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.Popen",
+        lambda _command, **_options: ExitedShell(),
+    )
+    monkeypatch.setattr(
+        "core.code_executor.group_has_live_members",
+        lambda _pgid: pytest.fail("no process groups on Windows"),
+    )
+    journal = _RecordingJournal(log_root=tmp_path / "win")
+    shell = CodeExecutor(
+        system="Windows",
+        shell_enabled=True,
+        command_output_journal=journal,
+    )
+    shell.start_command("start viewer")
+
+    assert not any(event.kind == "exit" for event in shell.command_output_since(0).events)
+    [listed] = shell.running_commands()
+    assert listed.launcher_exited
+
+    # Manual cleanup is the way out on Windows.
+    assert shell.stop_commands([listed.execution_id]) == 1
+    assert shell.running_commands() == ()
+    journal.close()
+
+
+class _LiveLauncher:
+    """A command that stays up until something ends it (fake ``Popen``)."""
+
+    pid = 6501
+
+    def __init__(self, *, ends_on_terminate: bool = False) -> None:
+        self.returncode: int | None = None
+        self.startup_checked = False
+        self.ends_on_terminate = ends_on_terminate
+        self.terminate_calls = 0
+        self.kill_calls = 0
+        # The timeout of every wait(), so a needless wait can be seen.
+        self.waits: list[float | None] = []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if not self.startup_checked:
+            # The startup window: still running counts as started.
+            self.startup_checked = True
+            raise subprocess.TimeoutExpired("viewer", timeout)
+        if self.returncode is None:
+            assert timeout is not None, (
+                "wait() without a timeout would block: nothing ended the command"
+            )
+            raise subprocess.TimeoutExpired("viewer", timeout)
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminate_calls += 1
+        if self.ends_on_terminate:
+            self.returncode = 1
+
+    def kill(self) -> None:
+        self.kill_calls += 1
+        self.returncode = 1
+
+
+class _RecordingTreeStopper:
+    """Stands in for ``taskkill``: notes every call and ends nothing."""
+
+    def __init__(self, error: ProcessTreeStopError | None = None) -> None:
+        self.calls: list[tuple[int, bool]] = []
+        self.error = error
+
+    def stop_tree(self, pid: int, *, force: bool) -> None:
+        self.calls.append((pid, force))
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.fixture
+def no_process_groups(monkeypatch) -> None:
+    """Any use of POSIX process groups fails the test, as on Windows."""
+
+    monkeypatch.setattr(
+        "core.code_executor.os.getpgid",
+        lambda _pid: pytest.fail("no process groups on Windows"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "core.code_executor.os.killpg",
+        lambda *_args: pytest.fail("no process groups on Windows"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "core.code_executor.group_has_live_members",
+        lambda _pgid: pytest.fail("no process groups on Windows"),
+    )
+
+
+@pytest.fixture
+def logged_errors(monkeypatch) -> list[str]:
+    logged: list[str] = []
+
+    monkeypatch.setattr(
+        "core.code_executor.log_error",
+        lambda message, *_args, **_kwargs: logged.append(message),
+    )
+    return logged
+
+
+def _windows_executor_running(
+    tmp_path,
+    monkeypatch,
+    command,
+    *,
+    shell_enabled: bool,
+    tree_stopper=None,
+) -> tuple[CodeExecutor, _RecordingJournal]:
+    """A Windows executor that started ``command`` through a fake ``Popen``."""
+
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.Popen",
+        lambda *_args, **_kwargs: command,
+    )
+    journal = _RecordingJournal(log_root=tmp_path / "win")
+    executor = CodeExecutor(
+        system="Windows",
+        shell_enabled=shell_enabled,
+        command_output_journal=journal,
+        tree_stopper=tree_stopper,
+    )
+    executor.start_command("viewer image.nii.gz")
+    return executor, journal
+
+
+def _exit_events(journal: _RecordingJournal) -> list[object]:
+    return [event for event in journal.events_since(0).events if event.kind == "exit"]
+
+
+def _stop_a_live_shell_command(
+    tmp_path,
+    monkeypatch,
+    launcher,
+    stopper,
+) -> tuple[CodeExecutor, _RecordingJournal]:
+    """Start ``launcher`` through the Shell for Windows, then stop it."""
+
+    executor, journal = _windows_executor_running(
+        tmp_path,
+        monkeypatch,
+        launcher,
+        shell_enabled=True,
+        tree_stopper=stopper,
+    )
+    original_forget = executor._forget_process
+
+    def recording_forget(current):
+        journal.lifecycle.append(("forget", current.pid))
+        return original_forget(current)
+
+    monkeypatch.setattr(executor, "_forget_process", recording_forget)
+    executor.close_current_processes(timeout=0.01)
+    return executor, journal
+
+
+def _tree_lines(logged_errors: list[str]) -> list[str]:
+    return [message for message in logged_errors if "无法结束进程树" in message]
+
+
+def test_windows_stop_ends_the_whole_tree_gently_then_by_force(
+    tmp_path,
+    monkeypatch,
+    no_process_groups,
+) -> None:
+    """The Shell launcher and the viewer it started are one tree: end it
+    once politely, and once more by force if the launcher is still up."""
+
+    launcher = _LiveLauncher()
+
+    class TreeStopper(_RecordingTreeStopper):
+        def stop_tree(self, pid: int, *, force: bool) -> None:
+            super().stop_tree(pid, force=force)
+            if force:
+                launcher.returncode = 1
+
+    stopper = TreeStopper()
+    executor, journal = _windows_executor_running(
+        tmp_path,
+        monkeypatch,
+        launcher,
+        shell_enabled=True,
+        tree_stopper=stopper,
+    )
+    [running] = executor.running_commands()
+
+    assert executor.stop_commands([running.execution_id], timeout=0.01) == 1
+
+    assert stopper.calls == [(launcher.pid, False), (launcher.pid, True)]
+    assert (launcher.terminate_calls, launcher.kill_calls) == (0, 0)
+    # After the startup check: the polite request is given the timeout.
+    assert launcher.waits[1:] == [0.01, None]
+    action_names = [name for name, _value in journal.lifecycle]
+    assert action_names.count("finalize") == 1
+    [exit_event] = _exit_events(journal)
+    assert (exit_event.returncode, exit_event.stop_requested) == (1, True)
+    assert executor.current_processes == []
+    assert executor._process_execution_ids == {}
+    journal.close()
+
+
+@pytest.mark.parametrize(
+    ("ends_on_terminate", "expected_calls", "expected_stops", "expected_waits"),
+    [
+        (False, (1, 1), [(6501, False), (6501, True)], [0.01, None]),
+        (True, (1, 0), [(6501, False)], [0.01]),
+    ],
+    ids=["launcher-survives-terminate", "launcher-ends-on-terminate"],
+)
+def test_windows_stop_without_taskkill_ends_the_launcher_alone_and_says_so(
+    tmp_path,
+    monkeypatch,
+    no_process_groups,
+    logged_errors,
+    ends_on_terminate,
+    expected_calls,
+    expected_stops,
+    expected_waits,
+) -> None:
+    """No ``taskkill``: the launcher alone is ended, as before, and the log
+    says that whatever it started may still be running."""
+
+    launcher = _LiveLauncher(ends_on_terminate=ends_on_terminate)
+    stopper = _RecordingTreeStopper(
+        error=TaskkillUnavailableError("taskkill could not run for PID 6501"),
+    )
+    executor, journal = _stop_a_live_shell_command(
+        tmp_path,
+        monkeypatch,
+        launcher,
+        stopper,
+    )
+
+    assert stopper.calls == expected_stops
+    assert (launcher.terminate_calls, launcher.kill_calls) == expected_calls
+    # An unavailable tool leaves the launcher its timeout before forcing.
+    assert launcher.waits[1:] == expected_waits
+    tree_lines = _tree_lines(logged_errors)
+    assert len(tree_lines) == 1
+    assert str(launcher.pid) in tree_lines[0] and "could not run" in tree_lines[0]
+    action_names = [name for name, _value in journal.lifecycle]
+    assert action_names.count("finalize") == 1
+    assert action_names.count("forget") == 1
+    assert executor.current_processes == []
+    journal.close()
+
+
+def test_windows_stop_forces_the_tree_at_once_when_taskkill_refuses_the_polite_request(
+    tmp_path,
+    monkeypatch,
+    no_process_groups,
+    logged_errors,
+) -> None:
+    """A refused polite request is not "no ``taskkill``": the launcher must
+    stay alive for the forced request, which ends the whole tree, and no
+    timeout is waited in between."""
+
+    launcher = _LiveLauncher()
+
+    class RefusingThePoliteRequest(_RecordingTreeStopper):
+        def stop_tree(self, pid: int, *, force: bool) -> None:
+            self.calls.append((pid, force))
+            if not force:
+                raise TaskkillRefusedError(
+                    "taskkill ended with status 128 for PID 6501: use /F"
+                )
+            launcher.returncode = 1
+
+    stopper = RefusingThePoliteRequest()
+    executor, journal = _stop_a_live_shell_command(
+        tmp_path,
+        monkeypatch,
+        launcher,
+        stopper,
+    )
+
+    assert stopper.calls == [(launcher.pid, False), (launcher.pid, True)]
+    assert (launcher.terminate_calls, launcher.kill_calls) == (0, 0)
+    # After the startup check: only the final wait, without a timeout.
+    assert launcher.waits[1:] == [None]
+    assert _tree_lines(logged_errors) == []
+    action_names = [name for name, _value in journal.lifecycle]
+    assert action_names.count("finalize") == 1
+    assert action_names.count("forget") == 1
+    assert executor.current_processes == []
+    journal.close()
+
+
+def test_windows_stop_ends_the_launcher_alone_when_taskkill_refuses_both_requests(
+    tmp_path,
+    monkeypatch,
+    no_process_groups,
+    logged_errors,
+) -> None:
+    """The forced request was refused as well: the launcher alone is ended
+    and the log says so, once."""
+
+    launcher = _LiveLauncher()
+    stopper = _RecordingTreeStopper(
+        error=TaskkillRefusedError("taskkill ended with status 128: denied"),
+    )
+    executor, journal = _stop_a_live_shell_command(
+        tmp_path,
+        monkeypatch,
+        launcher,
+        stopper,
+    )
+
+    assert stopper.calls == [(launcher.pid, False), (launcher.pid, True)]
+    assert (launcher.terminate_calls, launcher.kill_calls) == (0, 1)
+    assert launcher.waits[1:] == [None]
+    tree_lines = _tree_lines(logged_errors)
+    assert len(tree_lines) == 1
+    assert str(launcher.pid) in tree_lines[0] and "status 128" in tree_lines[0]
+    action_names = [name for name, _value in journal.lifecycle]
+    assert action_names.count("finalize") == 1
+    assert action_names.count("forget") == 1
+    assert executor.current_processes == []
+    journal.close()
+
+
+def test_windows_stop_of_an_ended_direct_command_needs_no_tree_stop(
+    tmp_path,
+    monkeypatch,
+    no_process_groups,
+) -> None:
+    """A command that ended by itself is only finalized, as before."""
+
+    class EndedViewer:
+        pid = 6502
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            pytest.fail("an ended command is not terminated")
+
+        def kill(self):
+            pytest.fail("an ended command is not killed")
+
+    viewer = EndedViewer()
+    stopper = _RecordingTreeStopper()
+    executor, journal = _windows_executor_running(
+        tmp_path,
+        monkeypatch,
+        viewer,
+        shell_enabled=False,
+        tree_stopper=stopper,
+    )
+    assert executor.current_processes == [viewer]
+
+    executor.close_current_processes(timeout=0.01)
+
+    assert stopper.calls == []
+    action_names = [name for name, _value in journal.lifecycle]
+    assert action_names.count("finalize") == 1
+    assert executor.current_processes == []
+    journal.close()
+
+
+def test_windows_executor_ends_trees_with_the_system_taskkill_by_default(
+    tmp_path,
+    monkeypatch,
+    no_process_groups,
+) -> None:
+    """Without an injected stopper a Windows executor uses ``taskkill``."""
+
+    launcher = _LiveLauncher()
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    started = []
+
+    def fake_run(command, **_options):
+        started.append(command)
+        if "/F" in command:
+            launcher.returncode = 1
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr("core.code_executor.subprocess.run", fake_run)
+    executor, journal = _windows_executor_running(
+        tmp_path,
+        monkeypatch,
+        launcher,
+        shell_enabled=True,
+    )
+
+    executor.close_current_processes(timeout=0.01)
+
+    taskkill = r"C:\Windows\System32\taskkill.exe"
+    assert started == [
+        [taskkill, "/PID", str(launcher.pid), "/T"],
+        [taskkill, "/PID", str(launcher.pid), "/T", "/F"],
+    ]
+    assert executor.current_processes == []
+    journal.close()
+
+
+@pytest.mark.parametrize(
+    ("force", "expected_arguments"),
+    [(False, ["/PID", "4242", "/T"]), (True, ["/PID", "4242", "/T", "/F"])],
+    ids=["gentle", "forced"],
+)
+def test_taskkill_tree_stopper_runs_the_system_taskkill_with_fixed_arguments(
+    monkeypatch,
+    force,
+    expected_arguments,
+) -> None:
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    started = []
+
+    def fake_run(command, **options):
+        started.append((command, options))
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr("core.code_executor.subprocess.run", fake_run)
+
+    TaskkillTreeStopper().stop_tree(4242, force=force)
+
+    assert len(started) == 1
+    command, options = started[0]
+    assert command == [r"C:\Windows\System32\taskkill.exe", *expected_arguments]
+    assert options["capture_output"] is True
+    assert options["timeout"] > 0
+
+
+@pytest.mark.parametrize("system_root", [None, ""], ids=["unset", "empty"])
+def test_taskkill_tree_stopper_needs_system_root_and_never_searches_the_path(
+    monkeypatch,
+    system_root,
+) -> None:
+    # Both kinds of failure stay CodeExecutorErrors for the caller.
+    for error_type in (TaskkillUnavailableError, TaskkillRefusedError):
+        assert issubclass(error_type, ProcessTreeStopError)
+        assert issubclass(error_type, CodeExecutorError)
+    monkeypatch.delenv("SystemRoot", raising=False)
+    if system_root is not None:
+        monkeypatch.setenv("SystemRoot", system_root)
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.run",
+        lambda *_args, **_kwargs: pytest.fail(
+            "nothing may start without SystemRoot: taskkill is not looked "
+            "up on the PATH"
+        ),
+    )
+
+    # No taskkill at all: "unavailable", which the executor answers by
+    # ending the launcher alone.
+    with pytest.raises(TaskkillUnavailableError, match="SystemRoot"):
+        TaskkillTreeStopper().stop_tree(4242, force=False)
+
+
+def test_taskkill_tree_stopper_reports_a_nonzero_status_with_its_output(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.run",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=128,
+            stdout=b"",
+            stderr=b"could not be terminated\r\n\tforcefully",
+        ),
+    )
+
+    # taskkill ran and said no: a refusal, not "unavailable".
+    with pytest.raises(TaskkillRefusedError) as raised:
+        TaskkillTreeStopper().stop_tree(4242, force=False)
+
+    assert "128" in str(raised.value)
+    assert "could not be terminated forcefully" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FileNotFoundError(2, "No such file or directory", "taskkill.exe"),
+        subprocess.TimeoutExpired(["taskkill.exe"], 10.0),
+    ],
+    ids=["missing", "timed-out"],
+)
+def test_taskkill_tree_stopper_reports_a_taskkill_that_cannot_run(
+    monkeypatch,
+    failure,
+) -> None:
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+
+    def failing_run(command, **_options):
+        raise failure
+
+    monkeypatch.setattr("core.code_executor.subprocess.run", failing_run)
+
+    with pytest.raises(TaskkillUnavailableError, match="taskkill.exe") as raised:
+        TaskkillTreeStopper().stop_tree(4242, force=True)
+
+    assert isinstance(raised.value.__cause__, type(failure))
 
 
 def test_output_query_finalizes_and_forgets_nonzero_shell_wrapper(
@@ -1577,6 +2594,60 @@ def test_validate_allows_shell_separators_after_user_acknowledgement() -> None:
     assert direct_mode_shell_syntax_warning("MULTICMD a;|b", "direct") is None
     message = direct_mode_shell_syntax_warning("freeview a; b", "direct")
     assert message is not None and "MULTICMD" in message
+
+
+# ---- MULTICMD keyword: a whole word only, never part of a longer token ----
+
+
+@pytest.mark.parametrize(
+    "template",
+    (
+        "MULTICMD=1 viewer {image}",
+        "xMULTICMD a;|b",
+        "MULTICMDa {image}",
+        "viewer /opt/MULTICMD_tools/bin {image}",
+        "cd /tmp;MULTICMD a;|b",
+    ),
+    ids=("assignment", "glued-prefix", "glued-word", "inside-path", "glued-separator"),
+)
+def test_multicmd_keyword_touching_a_non_blank_character_is_plain_text(
+    template: str,
+) -> None:
+    """关键字两侧必须不是非空白字符，否则整条模板按普通命令处理（L-34）。"""
+
+    assert split_multicmd_template(template) is None
+
+
+def test_multicmd_keyword_inside_a_word_does_not_cut_the_command() -> None:
+    executor = CodeExecutor()
+
+    rendered, commands = executor.render_command_plan(
+        "MULTICMD=1 viewer {image}", {"image": "scan.nii"}
+    )
+
+    assert rendered == "MULTICMD=1 viewer scan.nii"
+    assert commands == {0: "MULTICMD=1 viewer scan.nii"}
+
+
+@pytest.mark.parametrize(
+    "template, expected",
+    (
+        ("MULTICMD a; b", ("", " a; b")),
+        ("cd /tmp && MULTICMD a; b", ("cd /tmp && ", " a; b")),
+        (
+            "source env.sh\tMULTICMD\nfreeview {image}",
+            ("source env.sh\t", "\nfreeview {image}"),
+        ),
+    ),
+    ids=("leading", "inline", "tab-and-newline-delimited"),
+)
+def test_multicmd_keyword_as_a_whole_word_still_splits_the_template(
+    template: str,
+    expected: tuple[str, str],
+) -> None:
+    """行首或空白（含制表符、换行）围住的关键字照旧拆分，结果与修复前相同。"""
+
+    assert split_multicmd_template(template) == expected
 
 
 # ---- SCRIPT template form: script-driven viewers without shell plumbing ----

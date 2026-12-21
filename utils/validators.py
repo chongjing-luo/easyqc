@@ -20,7 +20,7 @@ def validate_filename(name: str) -> bool:
     path = PurePath(name)
     if len(path.parts) != 1:
         return False
-    return bool(_SAFE_NAME_PATTERN.match(name))
+    return bool(_SAFE_NAME_PATTERN.fullmatch(name))
 
 
 def validate_project_name(name: str) -> bool:

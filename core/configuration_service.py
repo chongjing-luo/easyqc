@@ -4,18 +4,29 @@ from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 import re
+import threading
 from typing import Any
 
 import pandas as pd
 
-from core.assignment import add_group_column, assign_raters
+from core.assignment import assign_rater_column, check_rater_names, count_assigned
 from core.code_executor import CodeExecutorError, validate_module_command_template
 from core.event_bus import Event, EventType
 from core.journal_service import JournalService
+from core.list_generator import (
+    DEFAULT_SINGLE_COLUMN,
+    ListGeneratorError,
+    ListGeneratorResult,
+    ListGeneratorScript,
+    remove_template,
+    run_list_generator,
+    templates_from_list,
+    upsert_template,
+)
 from core.module_filter import resolve_module_filter_identities
 from core.project_service import (
     ProjectDiskStateConflictError,
@@ -23,6 +34,7 @@ from core.project_service import (
     ProjectSettingsState,
     ProjectStateConflictError,
 )
+from core.row_scope import merge_column, row_mask
 from core.rating_identity import (
     RatingIdentityError,
     validate_easyqcid,
@@ -36,6 +48,11 @@ from core.table_service import (
     TableStateConflictError,
 )
 from core.table_transform import TableTransformEngine, TableTransformError
+from core.table_type_metadata import (
+    decode_table_text,
+    leading_zero_text_columns,
+    table_text_encoding,
+)
 from core.subject_import import (
     ImportChanges,
     ImportMatchOptions,
@@ -60,7 +77,6 @@ from models.table_view_state import (
 )
 from utils.file_utils import FileUtils
 
-RATER_ASSIGNMENT_TABLE: str = "ezqc_rater_assignment"
 
 
 class ConfigurationError(ValueError):
@@ -73,6 +89,10 @@ class ConfigurationDiskConflictError(ConfigurationError):
 
 _CAPTURE_CURRENT_TABLE_REVISION = object()
 
+# Project settings key holding the saved list-generating code (a list of
+# {"name", "language", "code", "description"?} objects).
+LIST_GENERATORS_KEY = "list_generators"
+
 
 @dataclass(frozen=True)
 class ConfigurationSnapshot:
@@ -83,6 +103,10 @@ class ConfigurationSnapshot:
     subjects: pd.DataFrame
     constants: dict[str, Any]
     modules: tuple[QCModule, ...]
+    # The associated columns ("结果关联") keyed by ``easyqcid``, which only a
+    # context snapshot knows (``ProjectContextSnapshot.association_values``);
+    # None when the view was read from settings alone.
+    association_values: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +135,16 @@ class SubjectImportSummary:
     ignored_rows: int = 0
     # The data columns written when only some were chosen; None means all.
     written_columns: tuple[str, ...] | None = None
+
+
+def _file_text_encoding(path: Path) -> str:
+    """The encoding that the byte order mark at the start of ``path`` names.
+
+    Only the first four bytes, the longest mark, are read.
+    """
+
+    with path.open("rb") as handle:
+        return table_text_encoding(handle.read(4))
 
 
 class ConfigurationService:
@@ -173,7 +207,10 @@ class ConfigurationService:
     def _import_column_name(value: str) -> str:
         name = str(value).strip()
         if not name or not name.isidentifier():
-            raise ConfigurationError(f"单列字段名不合法: {name!r}")
+            raise ConfigurationError(
+                f"单列字段名不合法: {name!r}"
+                "（只能包含字母、数字和下划线，且不能以数字开头）"
+            )
         return name
 
     @classmethod
@@ -331,12 +368,19 @@ class ConfigurationService:
             if suffix == ".csv":
                 frame = self.table_service.read_csv(source)
             elif suffix == ".tsv":
-                frame = pd.read_csv(
-                    source,
-                    sep="\t",
-                    encoding="utf-8",
-                    converters={"easyqcid": lambda value: value},
-                )
+                encoding = _file_text_encoding(source)
+                try:
+                    frame = pd.read_csv(
+                        source,
+                        sep="\t",
+                        encoding=encoding,
+                        converters={"easyqcid": lambda value: value},
+                    )
+                except UnicodeDecodeError:
+                    # Name the first byte that does not decode: pandas reports
+                    # a position relative to its chunk, or 0.
+                    decode_table_text(source.read_bytes())
+                    raise
             elif suffix in {".xlsx", ".xls"}:
                 frame = pd.read_excel(
                     source,
@@ -344,9 +388,17 @@ class ConfigurationService:
                 )
             elif suffix in {".txt", ".list"}:
                 name = self._import_column_name(single_column_name or "")
+                _encoding, text = decode_table_text(source.read_bytes())
+                if "\t" in text:
+                    # A tab means a table saved as text (Excel's “Unicode
+                    # text”); it would be read as one column, silently.
+                    raise ConfigurationError(
+                        "这个文本文件里有制表符，像是一张表；"
+                        "请把扩展名改成 .tsv，或另存为 CSV"
+                    )
                 values = [
                     line.strip()
-                    for line in source.read_text(encoding="utf-8").splitlines()
+                    for line in text.splitlines()
                     if line.strip()
                 ]
                 frame = pd.DataFrame({name: values})
@@ -355,6 +407,8 @@ class ConfigurationService:
                 raise ConfigurationError(
                     f"不支持的导入文件格式: {suffix or '<none>'}"
                 )
+            if suffix in {".csv", ".tsv", ".xlsx", ".xls"}:
+                frame = self._keep_leading_zero_text(frame, source, suffix)
         except ConfigurationError:
             raise
         except Exception as exc:
@@ -368,12 +422,147 @@ class ConfigurationService:
             ),
         )
 
+    @staticmethod
+    def _keep_leading_zero_text(
+        frame: pd.DataFrame,
+        source: Path,
+        suffix: str,
+    ) -> pd.DataFrame:
+        """Swap number columns written as ``0055``/``007`` for their text.
+
+        Wherever pandas infers a number column it turns ``0055`` into 55. The
+        file is read a second time as text to see the written cells: a number
+        column with any leading-zero integer in it (an optional sign, ``0``
+        and more digits, ``-007`` and ``+007`` included) is replaced whole by
+        that text. Missing cells take no part in the decision. Columns pandas
+        kept as text or mixed (``1,007,x``) already hold the written zeros
+        and are left alone, like every other column.
+        """
+
+        numeric = [
+            name for name in frame.columns
+            if pd.api.types.is_numeric_dtype(frame[name].dtype)
+        ]
+        if not numeric:
+            return frame
+        # The first read settled the encoding from the byte order mark; the
+        # same mark decides here.
+        encoding = _file_text_encoding(source)
+        if suffix == ".csv":
+            text = pd.read_csv(source, encoding=encoding, dtype=str)
+        elif suffix == ".tsv":
+            text = pd.read_csv(source, sep="\t", encoding=encoding, dtype=str)
+        else:
+            # A converter is applied instead of read_excel's own inference,
+            # so text cells arrive as written.
+            text = pd.read_excel(
+                source,
+                converters={name: lambda value: value for name in frame.columns},
+            )
+        for name in leading_zero_text_columns(text.loc[:, numeric]):
+            frame[name] = text[name].to_numpy()
+        return frame
+
     def draft_from_text(self, text: str, column_name: str) -> pd.DataFrame:
         """Split direct comma/whitespace text into one detached draft column."""
 
         name = self._import_column_name(column_name)
         values = [value for value in re.split(r"[,\s]+", str(text).strip()) if value]
         return self._normalize_import_frame(pd.DataFrame({name: values}))
+
+    def draft_from_code(
+        self,
+        script: ListGeneratorScript,
+        single_column_name: str = DEFAULT_SINGLE_COLUMN,
+        *,
+        constants: dict[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> ListGeneratorResult:
+        """Run list-generating code and return its result with a checked draft.
+
+        Input: a Python or Shell script, the column name for one-value-per-line
+        Shell output and optionally the constants to pass (default: the current
+        project's). The code runs in the project folder. Output: the run result;
+        when it produced a table, ``result.frame`` is the normalized draft,
+        otherwise ``result.error`` says why. Nothing in the project changes.
+        """
+
+        if not isinstance(script, ListGeneratorScript):
+            raise TypeError("script must be a ListGeneratorScript")
+        column = self._import_column_name(single_column_name)
+        project = self.current_project
+        result = run_list_generator(
+            script,
+            self.constants() if constants is None else constants,
+            cwd=project.path if project is not None else None,
+            single_column=column,
+            cancel_event=cancel_event,
+        )
+        if not result.ok:
+            return result
+        try:
+            frame = self._normalize_import_frame(result.frame)
+        except ConfigurationError as exc:
+            return replace(result, error=str(exc), frame=None)
+        return replace(result, frame=frame)
+
+    def list_generator_templates(self) -> tuple[ListGeneratorScript, ...]:
+        """The current project's saved list-generating code (may be empty)."""
+
+        if self.current_project is None:
+            return ()
+        try:
+            return templates_from_list(
+                self.project_service.settings.get(LIST_GENERATORS_KEY)
+            )
+        except ListGeneratorError as exc:
+            raise ConfigurationError(f"项目代码模板无效: {exc}") from exc
+
+    def save_list_generator_template(
+        self,
+        script: ListGeneratorScript,
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        """Store ``script`` (named) in project settings; replaces only with ``overwrite``."""
+
+        if not script.name:
+            raise ConfigurationError("模板名称不能为空")
+        expected, candidate = self._settings_candidate_with_state()
+        try:
+            stored = upsert_template(
+                templates_from_list(candidate.get(LIST_GENERATORS_KEY)),
+                script,
+                overwrite=overwrite,
+            )
+        except ListGeneratorError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        candidate[LIST_GENERATORS_KEY] = stored
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved"
+        )
+
+    def delete_list_generator_template(self, name: str) -> bool:
+        """Remove one project template by name; ``False`` when it is not there."""
+
+        expected, candidate = self._settings_candidate_with_state()
+        try:
+            stored = remove_template(
+                templates_from_list(candidate.get(LIST_GENERATORS_KEY)),
+                name,
+            )
+        except ListGeneratorError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        if stored is None:
+            return False
+        if stored:
+            candidate[LIST_GENERATORS_KEY] = stored
+        else:
+            candidate.pop(LIST_GENERATORS_KEY, None)
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved"
+        )
+        return True
 
     def _require_project(self) -> Project:
         project = self.current_project
@@ -521,12 +710,15 @@ class ConfigurationService:
         modified: tuple[str, ...],
         expected_revision: str | None,
         notify: bool = True,
+        scoped_rows: int | None = None,
     ) -> tuple[pd.DataFrame, str | None]:
         """Persist one Python-window candidate and journal the code.
 
         The caller (PythonTableSession) has already limited the candidate to
         added and changed columns; this boundary re-validates identities and
         names and refuses to write over a table that changed since the run.
+        ``scoped_rows`` is how many rows the script saw when it ran on the
+        filtered rows only; it is written to the journal.
         """
 
         if not isinstance(frame, pd.DataFrame):
@@ -559,6 +751,7 @@ class ConfigurationService:
                 code,
                 added=tuple(added),
                 modified=tuple(modified),
+                scope=None if scoped_rows is None else (int(scoped_rows), len(validated)),
             )
         if notify:
             self.publish_subjects_changed()
@@ -741,6 +934,7 @@ class ConfigurationService:
         *,
         overwrite: bool = False,
         notify: bool = True,
+        rows: tuple[str, ...] | None = None,
     ) -> str:
         """Persist one derived column whose formula may reference result columns.
 
@@ -748,7 +942,10 @@ class ConfigurationService:
         ``aggregated`` is the wide results frame (one row per subject) rebuilt
         by Core, and only the new column is written back, keyed by ``easyqcid``.
         Input contract: DerivedColumnFormula + aggregated DataFrame containing
-        a unique ``easyqcid`` and at least one rating column.
+        a unique ``easyqcid`` and at least one rating column. ``rows`` (the
+        easyqcids a table filter showed) limits the calculation to those
+        rows: the formula is evaluated on them only, and the other rows are
+        blank in a new column or keep their values in an overwritten one.
         Output contract: the persisted column name.
         Side effects: revision-checked write of ``Table/easyqc_all.csv``.
         Errors: dotted column names, missing rating columns, an existing
@@ -790,7 +987,11 @@ class ConfigurationService:
         )
         if column_name in merged.columns:
             merged = merged.drop(columns=[column_name])
+        mask = None
         try:
+            if rows is not None:
+                mask = row_mask(merged, rows)
+                merged = merged.loc[mask]
             derived = TableTransformEngine().derive_column_from_formula(
                 merged,
                 request,
@@ -799,9 +1000,17 @@ class ConfigurationService:
             raise ConfigurationError(str(exc)) from exc
         replaced_existing = column_name in frame.columns
         candidate = frame.copy()
+        if mask is None:
+            values = derived[column_name].to_numpy()
+        else:
+            values = merge_column(
+                derived[column_name],
+                mask,
+                base=frame[column_name] if replaced_existing else None,
+            ).array
         if column_name in candidate.columns:
             candidate = candidate.drop(columns=[column_name])
-        candidate[column_name] = derived[column_name].to_numpy()
+        candidate[column_name] = values
         try:
             candidate = self.validate_subjects(candidate)
             self._validate_association_list_candidate(candidate)
@@ -820,44 +1029,94 @@ class ConfigurationService:
                 request.expression,
                 uses_results=True,
                 overwrite=replaced_existing,
+                scope=None if mask is None else (int(mask.sum()), len(frame)),
             )
         if notify:
             self.publish_subjects_changed()
         return column_name
 
-    def add_subject_group_column(
+    def add_rater_assignment_column(
         self,
         column: str,
+        raters: list[str],
         *,
-        size: int,
-        order: str = "sequential",
+        per_item: int,
         seed: int | None = None,
+        strata: str | None = None,
+        overwrite: bool = False,
         notify: bool = True,
+        rows: tuple[str, ...] | None = None,
     ) -> str:
-        """Add a group-number column following the CURRENT row order.
+        """Write one column that names the raters of every list row.
 
-        Groups are numbered over consecutive rows (0..size-1 -> 1, ...), so the
-        caller should sort the table first. Persisted through the standard
-        subjects chain (validate + revision-checked save).
+        Each row gets ``per_item`` distinct raters, drawn at random with the
+        totals balanced across raters (``core.assignment.assign_rater_column``);
+        the cell lists them in rater-list order, e.g. "甲; 乙". Raters then
+        filter the list on this column. ``strata`` balances within each value
+        of that column as well.
+
+        ``rows`` (the easyqcids a table filter showed) assigns only those
+        rows: in a new column the other rows are blank; when ``overwrite``
+        replaces an existing column, the other rows keep their raters and
+        what they were given counts towards the balance. Persisted through
+        the standard subjects chain (validate + revision-checked save) and
+        journalled with the settings needed to repeat it.
         """
-        if not isinstance(size, int) or isinstance(size, bool) or size < 1:
-            raise ConfigurationError(f"每组行数必须为不小于1的整数: {size!r}")
-        if isinstance(column, str) and "." in column:
+        name = column.strip() if isinstance(column, str) else ""
+        if not name:
+            raise ConfigurationError("请输入非空列名")
+        if "." in name:
             raise ConfigurationError(
-                f"列名不能包含点号「.」（与评分结果列 模块.评分者.字段 命名冲突）: {column}"
+                f"列名不能包含点号「.」（与评分结果列 模块.评分者.字段 命名冲突）: {name}"
+            )
+        if name == "easyqcid":
+            raise ConfigurationError("不能把评分者分配写进 easyqcid")
+        try:
+            names = check_rater_names(raters)
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        if not isinstance(per_item, int) or isinstance(per_item, bool) or per_item < 1:
+            raise ConfigurationError(f"每条的评分人数必须为不小于1的整数: {per_item!r}")
+        if per_item > len(names):
+            raise ConfigurationError(
+                f"每条的评分人数({per_item})不能超过评分者数({len(names)})"
             )
         snapshot = self._subjects_snapshot()
-        assert snapshot.dataframe is not None
         frame = snapshot.dataframe
-        if column in frame.columns:
-            raise ConfigurationError(f"列已存在: {column}")
-        try:
-            candidate = add_group_column(
-                frame, size=size, column=column, order=order, seed=seed
+        if frame is None or len(frame) == 0:
+            raise ConfigurationError("质控前名单为空，无法分配评分者")
+        replaced = name in frame.columns
+        if replaced and not overwrite:
+            raise ConfigurationError(
+                f"列已存在: {name}(勾选“覆盖同名列”可重新分配)"
             )
+        mask = None
+        try:
+            if rows is None:
+                values = assign_rater_column(
+                    frame, names, per_item, seed=seed, strata=strata
+                ).array
+            else:
+                mask = row_mask(frame, rows)
+                prior = (
+                    count_assigned(frame.loc[~mask, name], names) if replaced else None
+                )
+                scoped = assign_rater_column(
+                    frame.loc[mask], names, per_item,
+                    seed=seed, strata=strata, prior_counts=prior,
+                )
+                values = merge_column(
+                    scoped, mask, base=frame[name] if replaced else None
+                ).array
+            candidate = frame.copy()
+            if replaced:
+                candidate = candidate.drop(columns=[name])
+            candidate[name] = values
             candidate = self.validate_subjects(candidate)
             self._validate_association_list_candidate(candidate)
         except (ArithmeticError, TypeError, ValueError) as exc:
+            if isinstance(exc, ConfigurationError):
+                raise
             raise ConfigurationError(str(exc)) from exc
         self.table_service.save_table(
             self._require_project(),
@@ -866,61 +1125,19 @@ class ConfigurationService:
             expected_revision=snapshot.revision,
         )
         if self.journal is not None:
-            self.journal.record_column_group(
+            self.journal.record_rater_assignment(
                 self.current_project,
-                column,
-                size=size,
-                order=order,
+                name,
+                names,
+                per_item=per_item,
                 seed=seed,
+                strata=strata,
+                overwrite=replaced,
+                scope=None if mask is None else (int(mask.sum()), len(frame)),
             )
         if notify:
             self.publish_subjects_changed()
-        return column
-
-    def export_rater_assignment(
-        self,
-        raters: list[str],
-        *,
-        per_image: int,
-        seed: int | None = None,
-        column: str = "rater",
-        strata: str | None = None,
-    ) -> Path:
-        """Randomly assign raters to every subject row, balanced across raters.
-
-        The result duplicates easyqcid (per_image rows per subject) BY DESIGN,
-        so it is written to the dedicated ``ezqc_rater_assignment`` table —
-        never back into TABLE_ALL (validate_subjects enforces unique easyqcid).
-        ``strata`` optionally balances the assignment within each stratum of
-        that subject column (blank stratum values fail loud).
-        """
-        names = [str(r).strip() for r in raters or [] if str(r).strip()]
-        if not names:
-            raise ConfigurationError("评分者名单不能为空")
-        if not isinstance(per_image, int) or isinstance(per_image, bool) or per_image < 1:
-            raise ConfigurationError(f"每图评分人数必须为不小于1的整数: {per_image!r}")
-        if per_image > len(names):
-            raise ConfigurationError(
-                f"每图人数({per_image})不能超过评分者数({len(names)})"
-            )
-        snapshot = self._subjects_snapshot()
-        frame = snapshot.dataframe
-        if frame is None or len(frame) == 0:
-            raise ConfigurationError("质控前名单为空，无法分配评分者")
-        try:
-            assigned = assign_raters(
-                frame,
-                raters=names,
-                per_image=per_image,
-                seed=seed,
-                column=column,
-                strata=strata,
-            )
-        except ValueError as exc:
-            raise ConfigurationError(str(exc)) from exc
-        project = self._require_project()
-        self.table_service.save_table(project, RATER_ASSIGNMENT_TABLE, assigned)
-        return self.table_service.table_path(project, RATER_ASSIGNMENT_TABLE)
+        return name
 
     def import_subject_csv(
         self,
@@ -1036,6 +1253,7 @@ class ConfigurationService:
                 ),
                 steps=tuple(journal_steps),
                 key_column=options.key_column if options is not None else None,
+                join=options.join if options is not None else (),
                 trim=options.trim if options is not None else False,
                 ignore_case=options.ignore_case if options is not None else False,
                 ignored_rows=summary.ignored_rows,
@@ -1080,10 +1298,15 @@ class ConfigurationService:
                     current["easyqcid"].tolist(),
                     options,
                     mode=mode,
+                    list_table=current,
                 )
             except SubjectImportError as exc:
                 raise ConfigurationError(str(exc)) from exc
-            if ignores_unmatched(options, mode):
+            if options.joins_columns:
+                # Like a left join: draft rows without a match (or with a
+                # blank key) are left out; one row may fill several entries.
+                ignored_rows = len(match.skipped)
+            elif ignores_unmatched(options, mode):
                 ignored_rows = len(match.new)
             if options.columns is not None:
                 written_columns = tuple(
@@ -1288,24 +1511,24 @@ class ConfigurationService:
         return parse_association_rules(self.project_service.settings.get("result_associations", []))
 
     def _validate_association_list_candidate(self, frame: pd.DataFrame) -> None:
-        """Protect rule dependencies before a list write, without reading ratings."""
-        from core.table_view_service import filter_condition_columns
-        from models.table_view_state import filter_expression_from_json_object
+        """Protect rule dependencies before a list write, without reading ratings.
+
+        Result columns (``Module.rater.field``) come from ratings, not the
+        list, so only the list columns a rule reads must stay.
+        """
+        from core.result_association import RESULT_COLUMN, rule_columns
 
         columns = set(frame.columns)
         for rule in self.result_associations():
-            required = {rule.source_key, rule.target_key}
-            for payload in (rule.source_filter, rule.target_filter):
-                expression = filter_expression_from_json_object(payload)
-                required.update(
-                    column
-                    for group in expression.groups
-                    for condition in group.conditions
-                    if condition.enabled
-                    for column in (filter_condition_columns(condition) or ())
-                )
+            required = {
+                column for column in rule_columns(rule) if RESULT_COLUMN.fullmatch(column) is None
+            }
             missing = required - columns
-            collisions = {name for _, name in rule.fields} & columns
+            # A discriminated rule makes output + suffix, never the bare name.
+            collisions = (
+                {name for _, name in rule.fields} & columns
+                if not rule.discriminator else set()
+            )
             if missing or collisions:
                 raise ConfigurationError(
                     f"请先修改结果关联 {rule.name!r}；缺少关联列 {sorted(missing)}，重名列 {sorted(collisions)}"
@@ -1319,7 +1542,11 @@ class ConfigurationService:
         raise and preserve previous settings.
         """
         from core.rating_service import RatingService
-        from core.result_association import parse_association_rules, project_associations
+        from core.result_association import (
+            association_table,
+            parse_association_rules,
+            project_associations,
+        )
 
         self._require_project()
         expected = expected_state or self.capture_settings_state()
@@ -1331,37 +1558,70 @@ class ConfigurationService:
             raise ConfigurationError("Project context changed before association save")
         subjects = self.subjects()
         state = RatingService(project).load_state(subjects)
-        modules = {
-            item["name"]: QCModule.from_legacy_dict(item)
-            for item in candidate["qcmodule"].values()
-        }
-        for rule in rules:
-            module = modules.get(rule.source_module)
-            historical = [r for r in state.ratings if r.module_name == rule.source_module]
-            if module is None and not historical:
-                raise ConfigurationError(f"Unknown association module: {rule.source_module}")
-            fields = {"notes"}
-            if module is not None:
-                fields.update(f"score{key}" for key in module.scores)
-                fields.update(f"tag{key}" for key in module.tags)
-            for rating in historical:
-                fields.update(f"score{key}" for key in rating.scores)
-                fields.update(f"tag{key}" for key in rating.tags)
-            if any(name not in fields for name, _ in rule.fields):
-                raise ConfigurationError(f"Unknown association field in {rule.name}")
-        projection = project_associations(subjects, state.ratings, rules)
+        # Unknown list columns, filters, output collisions and targets that
+        # would take several sources (many-to-one) fail here.
+        try:
+            projection = project_associations(
+                association_table(subjects, state.qctable), state.ratings, rules, strict=True,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(str(exc)) from exc
         reserved = set(state.qctable.columns) | {"module_name", "rater", "notes", "time"}
         collision = (set(projection.columns.columns) - {"easyqcid"}) & reserved
         if collision:
             raise ConfigurationError(f"关联列与现有结果列重名: {sorted(collision)}")
+        # Module code reads associated columns and constants as one set of
+        # names: a name on both sides would stop every viewer launch.
+        with_constants = (set(projection.columns.columns) - {"easyqcid"}) & set(
+            expected.settings.get("constants") or {}
+        )
+        if with_constants:
+            raise ConfigurationError(f"关联列与常量重名: {sorted(with_constants)}")
         candidate["result_associations"] = [rule.to_dict() for rule in rules]
         self.project_service.commit_settings(
             candidate, expected_state=expected, change_event="settings_saved", notify=notify,
         )
 
-    def _settings_candidate(self) -> dict[str, Any]:
+    def _settings_candidate_with_state(
+        self,
+    ) -> tuple[ProjectSettingsState, dict[str, Any]]:
+        """One settings candidate together with the state it was copied from.
+
+        候选与状态取自同一时刻。提交时把这份状态作为 ``expected_state`` 传给
+        ``commit_settings``：候选构建之后才在内存里落地的别的写入，不会被这次
+        提交写回旧值，而是报错，由用户重试。
+        """
+
         self._require_project()
-        return deepcopy(dict(self.project_service.settings))
+        expected = self.capture_settings_state()
+        return expected, deepcopy(expected.settings)
+
+    def _commit_settings_candidate(
+        self,
+        candidate: dict[str, Any],
+        expected: ProjectSettingsState,
+        *,
+        change_event: str = "modules_changed",
+        notify: bool = True,
+    ) -> None:
+        """Commit ``candidate`` against the ``expected`` state it was copied from.
+
+        内存里的设置在候选构建之后变过时报 ``ConfigurationError``，与
+        ``save_module_filter`` 一致；磁盘冲突原样抛出，由各调用方按自己的
+        重试约定处理。
+        """
+
+        try:
+            self.project_service.commit_settings(
+                candidate,
+                change_event=change_event,
+                notify=notify,
+                expected_state=expected,
+            )
+        except ProjectDiskStateConflictError:
+            raise
+        except ProjectStateConflictError as exc:
+            raise ConfigurationError(str(exc)) from exc
 
     def capture_settings_state(self) -> ProjectSettingsState:
         """Capture the project/settings authority for one background write."""
@@ -1389,7 +1649,7 @@ class ConfigurationService:
 
         normalized = self._constant_name(name)
         for retried in (False, True):
-            candidate = self._settings_candidate()
+            expected, candidate = self._settings_candidate_with_state()
             constants = candidate.setdefault("constants", {})
             if normalized in constants:
                 raise ConfigurationError(
@@ -1401,7 +1661,7 @@ class ConfigurationService:
                 )
             constants[normalized] = value
             try:
-                self.project_service.commit_settings(candidate)
+                self._commit_settings_candidate(candidate, expected)
             except ProjectDiskStateConflictError as exc:
                 if retried:
                     raise ConfigurationDiskConflictError(str(exc)) from exc
@@ -1421,7 +1681,7 @@ class ConfigurationService:
 
         source_name = old_name.strip()
         normalized = self._constant_name(name)
-        candidate = self._settings_candidate()
+        expected, candidate = self._settings_candidate_with_state()
         constants = candidate.setdefault("constants", {})
         if source_name not in constants:
             raise ConfigurationError(f"Constant does not exist: {source_name}")
@@ -1437,7 +1697,7 @@ class ConfigurationService:
                 )
             del constants[source_name]
         constants[normalized] = value
-        self.project_service.commit_settings(candidate)
+        self._commit_settings_candidate(candidate, expected)
         if self.journal is not None:
             self.journal.record_constant_change(
                 self.current_project, source_name, normalized, old_value, value
@@ -1460,12 +1720,12 @@ class ConfigurationService:
             self.add_constant(normalized, value)
 
     def delete_constant(self, name: str) -> bool:
-        candidate = self._settings_candidate()
+        expected, candidate = self._settings_candidate_with_state()
         constants = candidate.setdefault("constants", {})
         if name not in constants:
             return False
         old_value = constants.pop(name)
-        self.project_service.commit_settings(candidate)
+        self._commit_settings_candidate(candidate, expected)
         if self.journal is not None:
             self.journal.record_constant_delete(self.current_project, name, old_value)
         return True
@@ -1548,19 +1808,26 @@ class ConfigurationService:
         payloads: list[dict[str, Any]],
         *,
         notify: bool = True,
+        expected_state: ProjectSettingsState,
     ) -> None:
-        if not payloads:
-            raise ConfigurationError("At least one QC module is required")
+        """Replace the module catalog in a candidate copied from ``expected_state``.
+
+        调用方必须在读取模块列表之前抓这份状态：候选是在它的基础上构建的，
+        提交时内存比对才会发现“读完列表之后才落地的别的写入”。
+        """
+
         names = [str(payload.get("name", "")) for payload in payloads]
         if len({name.casefold() for name in names}) != len(names):
             raise ConfigurationError("Module name already exists")
-        candidate = self._settings_candidate()
+        candidate = deepcopy(expected_state.settings)
         candidate["qcmodule"] = {
             str(index): deepcopy(payload)
             for index, payload in enumerate(payloads, start=1)
         }
         try:
-            self.project_service.commit_settings(candidate, notify=notify)
+            self.project_service.commit_settings(
+                candidate, notify=notify, expected_state=expected_state
+            )
         except ProjectDiskStateConflictError as exc:
             raise ConfigurationDiskConflictError(str(exc)) from exc
         except ValueError as exc:
@@ -1582,6 +1849,7 @@ class ConfigurationService:
         """
 
         for retried in (False, True):
+            expected = self.capture_settings_state()
             modules = self.modules()
             name = str(normalized["name"])
             if any(
@@ -1597,7 +1865,9 @@ class ConfigurationService:
             )
             payloads.insert(position, normalized)
             try:
-                self._commit_module_payloads(payloads, notify=notify)
+                self._commit_module_payloads(
+                    payloads, notify=notify, expected_state=expected
+                )
             except ConfigurationDiskConflictError:
                 if retried:
                     raise
@@ -1652,10 +1922,26 @@ class ConfigurationService:
         *,
         original_name: str,
         allow_shell_separators: bool = False,
+        notify: bool = True,
+        expected_state: ProjectSettingsState | None = None,
     ) -> None:
+        """Replace one module. ``notify=False`` skips the change events, for a
+        caller that refreshes the views itself (keeping open QC windows).
+
+        调用方若先用 ``self.modules()`` 读过模块、再把读到的那份（或它的改写）
+        提交回来，必须把读取之前用 ``capture_settings_state()`` 抓到的状态传成
+        ``expected_state``。不传时这里在被调用时才抓状态，读取之后才落地的别的
+        写入（例如后台的模块筛选保存）会被这次提交写回旧值。
+        """
+
         payload = self._normalized_module_payload(
             module,
             allow_shell_separators=allow_shell_separators,
+        )
+        expected = (
+            expected_state
+            if expected_state is not None
+            else self.capture_settings_state()
         )
         payloads = [item.to_legacy_dict() for item in self.modules()]
         index = next(
@@ -1666,7 +1952,7 @@ class ConfigurationService:
             raise ConfigurationError(f"Unknown module: {original_name}")
         before = payloads[index]
         payloads[index] = payload
-        self._commit_module_payloads(payloads)
+        self._commit_module_payloads(payloads, notify=notify, expected_state=expected)
         if self.journal is not None:
             self.journal.record_module_change(self.current_project, before, payload)
 
@@ -1676,12 +1962,18 @@ class ConfigurationService:
         expression: FilterExpression,
         *,
         notify: bool = True,
+        filter_subjects: pd.DataFrame | None = None,
         expected_identities: tuple[str, ...] | None = None,
         expected_state: ProjectSettingsState | None = None,
         journal_description: str = "",
     ) -> tuple[str, ...]:
         """Validate and atomically save only one module's structured filter.
 
+        ``filter_subjects`` is the table the rule is resolved against: the
+        complete list plus the project's associated columns
+        (``ProjectContextSnapshot.module_table``). The complete list alone when
+        omitted, so a rule on an associated column is then refused like any
+        unknown column.
         When ``expected_identities`` is supplied, the current complete list
         must still resolve to that exact ordered tuple before settings commit.
         ``journal_description`` is the readable filter text written to the
@@ -1712,7 +2004,7 @@ class ConfigurationService:
 
         try:
             identities = resolve_module_filter_identities(
-                self.subjects(),
+                self.subjects() if filter_subjects is None else filter_subjects,
                 expression,
             )
             serialized = filter_expression_to_json_object(expression)
@@ -1752,14 +2044,16 @@ class ConfigurationService:
         return identities
 
     def remove_module(self, name: str) -> None:
+        expected = self.capture_settings_state()
         payloads = [module.to_legacy_dict() for module in self.modules() if module.name != name]
         if len(payloads) == len(self.modules()):
             raise ConfigurationError(f"Unknown module: {name}")
-        self._commit_module_payloads(payloads)
+        self._commit_module_payloads(payloads, expected_state=expected)
         if self.journal is not None:
             self.journal.record_module_delete(self.current_project, name)
 
     def move_module(self, name: str, delta: int) -> bool:
+        expected = self.capture_settings_state()
         payloads = [module.to_legacy_dict() for module in self.modules()]
         index = next((i for i, payload in enumerate(payloads) if payload.get("name") == name), None)
         if index is None:
@@ -1768,7 +2062,7 @@ class ConfigurationService:
         if target == index:
             return False
         payloads.insert(target, payloads.pop(index))
-        self._commit_module_payloads(payloads)
+        self._commit_module_payloads(payloads, expected_state=expected)
         return True
 
     def import_module_payload(
@@ -1778,8 +2072,12 @@ class ConfigurationService:
         index: int | None = None,
         notify: bool = True,
         journal_source: str = "",
+        allow_shell_separators: bool = False,
     ) -> None:
-        normalized = self._normalized_module_payload(payload)
+        normalized = self._normalized_module_payload(
+            payload,
+            allow_shell_separators=allow_shell_separators,
+        )
         self._append_module_with_disk_reload(
             normalized,
             index=index,
@@ -1793,16 +2091,28 @@ class ConfigurationService:
         *,
         index: int | None = None,
         notify: bool = True,
+        allow_shell_separators: bool = False,
     ) -> None:
-        payload = FileUtils.safe_json_load(path)
-        if not isinstance(payload, dict):
-            raise ConfigurationError("Module file must contain one object")
+        payload = self.read_module_file(path)
         self.import_module_payload(
             payload,
             index=index,
             notify=notify,
             journal_source=str(path),
+            allow_shell_separators=allow_shell_separators,
         )
+
+    def read_module_file(self, path: str | Path) -> dict[str, Any]:
+        """Read one module file for import; nothing is validated or written.
+
+        界面导入前先用它读出文件、确认直接模式的 Shell 语法；读取失败的报错
+        与导入相同。确认之后的写入仍走 import_module_file（会再读一次文件）。
+        """
+
+        payload = FileUtils.safe_json_load(path)
+        if not isinstance(payload, dict):
+            raise ConfigurationError("Module file must contain one object")
+        return payload
 
     def export_module(self, name: str, path: str | Path) -> None:
         self.project_service.export_module(name, path)

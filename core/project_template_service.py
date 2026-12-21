@@ -103,6 +103,7 @@ class ProjectTemplateService:
         configuration: ConfigurationService,
         *,
         candidate: QCModule | None = None,
+        allow_shell_separators: bool = False,
     ) -> str:
         """Copy one module through the authoritative project transaction."""
 
@@ -113,7 +114,10 @@ class ProjectTemplateService:
         if not isinstance(module, QCModule):
             raise TypeError("candidate must be QCModule or None")
         try:
-            configuration.import_module_payload(module.to_legacy_dict())
+            configuration.import_module_payload(
+                module.to_legacy_dict(),
+                allow_shell_separators=allow_shell_separators,
+            )
         except ValueError as exc:
             raise TemplateServiceError(str(exc)) from exc
         return module.name

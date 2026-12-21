@@ -21,9 +21,16 @@ from core.custom_functions import (
     custom_function_registry,
     normalize_function_note,
 )
+from core.list_generator import (
+    ListGeneratorError,
+    ListGeneratorScript,
+    remove_template,
+    templates_from_list,
+    upsert_template,
+)
 from models.formula_function import FORMULA_FUNCTION_NAMES
 from models.qcmodule import QCModule
-from utils.file_utils import FileUtils
+from utils.file_utils import FileUtils, UnparsableFileError
 
 
 TEMPLATE_SCHEMA_VERSION = 1
@@ -75,6 +82,13 @@ class TemplateServiceError(ValueError):
     """Raised when installation template state is invalid or conflicts."""
 
 
+def _load_error_text(path: Path, error: BaseException) -> str:
+    """The text of a read that failed: a file that cannot be parsed says so
+    with its path already; anything else gets the path in front."""
+
+    return str(error) if isinstance(error, UnparsableFileError) else f"{path}: {error}"
+
+
 class TemplateService:
     """Own reusable templates for exactly one EasyQC installation root."""
 
@@ -83,6 +97,7 @@ class TemplateService:
         self.constant_path = self.application_root / "constant_templates.json"
         self.settings_path = self.application_root / "app_settings.json"
         self.function_path = self.application_root / "custom_functions.json"
+        self.list_generator_path = self.application_root / "list_generators.json"
         self.module_repository = ModuleRepository(
             self.application_root / "modules",
             scope="template",
@@ -163,6 +178,55 @@ class TemplateService:
             },
         )
         return True
+
+    # ---- list-generating code (Python / Shell) ---------------------------
+
+    def list_generators(self) -> tuple[ListGeneratorScript, ...]:
+        """Return the installation's saved list-generating code."""
+
+        if not self.list_generator_path.exists():
+            return ()
+        payload = self._load_object(self.list_generator_path)
+        try:
+            return templates_from_list(payload.get("list_generators", []))
+        except ListGeneratorError as exc:
+            raise TemplateServiceError(
+                f"{self.list_generator_path}: {exc}"
+            ) from exc
+
+    def save_list_generator(
+        self,
+        script: ListGeneratorScript,
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        """Add one named script, or replace the same name with ``overwrite``."""
+
+        try:
+            stored = upsert_template(
+                self.list_generators(), script, overwrite=overwrite,
+            )
+        except ListGeneratorError as exc:
+            raise TemplateServiceError(str(exc)) from exc
+        self._write_list_generators(stored)
+
+    def delete_list_generator(self, name: str) -> bool:
+        """Delete one saved script by name; ``False`` when it is not there."""
+
+        stored = remove_template(self.list_generators(), name)
+        if stored is None:
+            return False
+        self._write_list_generators(stored)
+        return True
+
+    def _write_list_generators(self, stored: list[dict[str, str]]) -> None:
+        FileUtils.safe_json_save(
+            self.list_generator_path,
+            {
+                "schema_version": TEMPLATE_SCHEMA_VERSION,
+                "list_generators": stored,
+            },
+        )
 
     # ---- custom formula functions (Python) ------------------------------
 
@@ -446,7 +510,7 @@ class TemplateService:
         try:
             payload = FileUtils.safe_json_load(source_path)
         except (OSError, ValueError, TypeError) as exc:
-            raise TemplateServiceError(f"{source_path}: {exc}") from exc
+            raise TemplateServiceError(_load_error_text(source_path, exc)) from exc
         if not isinstance(payload, dict):
             raise TemplateServiceError(
                 f"module import must contain one object: {source_path}"
@@ -520,7 +584,7 @@ class TemplateService:
         try:
             payload = FileUtils.safe_json_load(path)
         except (OSError, ValueError, TypeError) as exc:
-            raise TemplateServiceError(f"{path}: {exc}") from exc
+            raise TemplateServiceError(_load_error_text(path, exc)) from exc
         if not isinstance(payload, dict):
             raise TemplateServiceError(f"template file must be an object: {path}")
         if payload.get("schema_version") != TEMPLATE_SCHEMA_VERSION:

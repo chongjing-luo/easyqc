@@ -14,11 +14,14 @@ from pandas.testing import assert_frame_equal
 from PySide6.QtCore import (
     QCoreApplication,
     QEvent,
+    QItemSelection,
+    QItemSelectionModel,
     QPoint,
     QSettings,
     QTimer,
     Qt,
 )
+from PySide6.QtGui import QResizeEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialogButtonBox,
@@ -31,12 +34,26 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QToolBar,
     QToolButton,
+    QWidget,
 )
+from shiboken6 import isValid
 
 from core.table_view_service import TableViewError, TableViewService
 from core.table_export_service import TableExportCancelled, TableExportError
 from gui_qt.i18n import LanguageController
-from gui_qt.table_workspace import QtTableWorkspace
+from gui_qt.table_model import (
+    FIT_MAX_WIDTH,
+    FIT_MIN_WIDTH,
+    FIT_PADDING,
+    FIT_SAMPLE_ROWS,
+    content_column_width,
+)
+from gui_qt.table_workspace import (
+    LEGACY_DEFAULT_COLUMN_WIDTH,
+    QtTableWorkspace,
+    _BackgroundQuery,
+    _run_query,
+)
 from models.qc_row_context import QcRowContext
 from models.table_view_state import (
     ColumnViewState,
@@ -1697,6 +1714,660 @@ def test_workspace_captures_width_aware_state_and_updates_row_key_contract(qtbot
         workspace.set_row_key_columns(("site",))
 
 
+# ---- The column fit: the first screen at once, the rest between frames (H-4) ----
+
+WIDE_ROWS = 200  # more than the 120 rows the fit samples
+WIDE_COLUMNS = 301
+
+
+def _pre_fix_column_width(view, section: int) -> int:
+    """``content_column_width`` as it was before the fix, on the view it is given.
+
+    Copied from the baseline snapshot (audit_fix_baseline_20261217): every
+    sampled cell is read on its own through ``model.data()``. It is computed
+    here and now on the same view, so it follows the platform's font, and no
+    test below asserts a pixel count. For the record only: on Linux/offscreen
+    ("Sans Serif" 9pt, horizontalAdvance("0123456789") == 67) the baseline
+    gave 108 for easyqcid and then 337, 340, 119, 117, 107, 181 repeating
+    for ``_wide_source``.
+    """
+
+    model = view.model()
+    if model is None or not 0 <= section < model.columnCount():
+        return FIT_MIN_WIDTH
+    header_metrics = view.horizontalHeader().fontMetrics()
+    header_text = str(model.headerData(section, Qt.Horizontal, Qt.DisplayRole) or "")
+    # Header text is semibold and may carry a sort arrow.
+    widest = int(header_metrics.horizontalAdvance(header_text) * 1.08) + 18
+    metrics = view.fontMetrics()
+    for row in range(min(FIT_SAMPLE_ROWS, model.rowCount())):
+        text = model.data(model.index(row, section), Qt.DisplayRole)
+        if text:
+            widest = max(widest, metrics.horizontalAdvance(str(text)))
+            if widest >= FIT_MAX_WIDTH:
+                break
+    return max(FIT_MIN_WIDTH, min(FIT_MAX_WIDTH, widest + FIT_PADDING))
+
+
+def _pre_fix_widths(workspace: QtTableWorkspace) -> list[int]:
+    """What the pre-fix fit gives every column of the table, computed here and now."""
+
+    return [
+        _pre_fix_column_width(workspace.table_view, section)
+        for section in range(workspace.table_model.columnCount())
+    ]
+
+
+def _wide_source(columns: int = WIDE_COLUMNS, rows: int = WIDE_ROWS) -> pd.DataFrame:
+    """A table wide enough to run off any screen, with every kind of content the fit must tell apart."""
+
+    data = {"easyqcid": [f"SUB{index:04d}" for index in range(rows)]}
+    for column in range(1, columns):
+        kind = column % 6
+        if kind == 0:  # short cells: the header decides
+            data[f"header_decides_{column:03d}"] = [
+                "x" if index % 2 else "" for index in range(rows)
+            ]
+        elif kind == 1:  # the widest text is in row 99; rows 120+ are wider but never sampled
+            data[f"text_{column:03d}"] = [
+                "v" + "x" * (index % 50 + (50 if index >= 120 else 0))
+                for index in range(rows)
+            ]
+        elif kind == 2:  # longer than the maximum: clamped
+            data[f"long_{column:03d}"] = ["W" * (100 + column)] * rows
+        elif kind == 3:  # whole numbers
+            data[f"count_{column:03d}"] = [index * column for index in range(rows)]
+        elif kind == 4:  # numbers with gaps
+            data[f"score_{column:03d}"] = [
+                index / 4 if index % 3 else float("nan") for index in range(rows)
+            ]
+        else:  # True / False
+            data[f"flag_{column:03d}"] = [index % 2 == 0 for index in range(rows)]
+    return pd.DataFrame(data)
+
+
+def _shown_workspace(qtbot, source, *, size=(1200, 760), initial_state=None):
+    workspace = QtTableWorkspace(source, initial_state=initial_state)
+    qtbot.addWidget(workspace)
+    workspace.resize(*size)
+    workspace.show()
+    return workspace
+
+
+def _column_widths(workspace: QtTableWorkspace) -> list[int]:
+    """Every column's width, read from the view that shows it."""
+
+    pinned = set(workspace.applied_state.columns.pinned)
+    return [
+        (workspace.pinned_view if str(column) in pinned else workspace.table_view).columnWidth(
+            section
+        )
+        for section, column in enumerate(workspace.table_model.column_names())
+    ]
+
+
+def _off_screen_sections(workspace: QtTableWorkspace) -> list[int]:
+    """Table columns that are not inside the viewport: scrolled past, or right of its edge."""
+
+    view = workspace.table_view
+    pinned = set(workspace.applied_state.columns.pinned)
+    header = view.horizontalHeader()
+    width = view.viewport().width()
+    return [
+        section
+        for section, column in enumerate(workspace.table_model.column_names())
+        if str(column) not in pinned
+        and not 0 <= header.sectionViewportPosition(section) < width
+    ]
+
+
+def _waiting_sections(workspace: QtTableWorkspace) -> list[int]:
+    """Off-screen columns that have not been fitted yet: still at the placeholder."""
+
+    view = workspace.table_view
+    return [
+        section
+        for section in _off_screen_sections(workspace)
+        if view.columnWidth(section) == LEGACY_DEFAULT_COLUMN_WIDTH
+    ]
+
+
+def _let_the_fit_finish(qtbot, workspace: QtTableWorkspace) -> None:
+    """Run the event loop until every column has its fitted width."""
+
+    qtbot.waitUntil(
+        lambda: not workspace._column_fit_timer.isActive(), timeout=15000
+    )
+
+
+def _slow_column_reads(
+    monkeypatch, workspace: QtTableWorkspace, seconds: float = 0.004
+) -> list[int]:
+    """Make every column the fit reads from now on cost ``seconds`` of real time.
+
+    Returns the columns read so far, so a test can count the fit's work.
+    """
+
+    read: list[int] = []
+    real = workspace.table_model.display_texts
+
+    def slow(column: int, rows: int) -> list[str]:
+        read.append(column)
+        time.sleep(seconds)
+        return real(column, rows)
+
+    monkeypatch.setattr(workspace.table_model, "display_texts", slow)
+    return read
+
+
+def test_wide_table_shows_the_first_screen_at_its_pre_fix_widths(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source())
+    off_screen = _off_screen_sections(workspace)
+    assert off_screen, "the table has to run off the screen"
+
+    widths = _column_widths(workspace)
+    on_screen = [section for section in range(WIDE_COLUMNS) if section not in off_screen]
+    assert [widths[section] for section in on_screen] == [
+        _pre_fix_column_width(workspace.table_view, section) for section in on_screen
+    ]
+    # The render did not measure the whole table: off-screen columns wait.
+    assert _waiting_sections(workspace)
+
+
+def test_narrow_table_fits_every_column_in_the_render(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=7), size=(1600, 760))
+    assert not _off_screen_sections(workspace)
+    assert not workspace._column_fit_timer.isActive()
+    # The last column stretches to the table's edge; the others are as before.
+    widths = _column_widths(workspace)
+    expected = _pre_fix_widths(workspace)
+    assert widths[:-1] == expected[:-1]
+    assert widths[-1] >= expected[-1]
+
+
+def test_off_screen_columns_arrive_in_bounded_frames_after_the_render(
+    qtbot,
+    monkeypatch,
+):
+    from gui_qt.table_workspace import COLUMN_FIT_FRAME_BUDGET_MS
+
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    # Hold the fit while the first layout settles, then count from a steady screen.
+    workspace._column_fit_timer.stop()
+    QCoreApplication.processEvents()
+    waiting = _waiting_sections(workspace)
+    limit = COLUMN_FIT_FRAME_BUDGET_MS // 4 + 1  # what one frame can hold at 4 ms a column
+    assert len(waiting) > limit
+    read = _slow_column_reads(monkeypatch, workspace)
+    fitted_after_frame: list[int] = []
+    workspace._column_fit_timer.timeout.connect(lambda: fitted_after_frame.append(len(read)))
+    workspace._column_fit_timer.start(0)
+
+    _let_the_fit_finish(qtbot, workspace)
+
+    per_frame = [
+        after - before
+        for before, after in zip([0] + fitted_after_frame[:-1], fitted_after_frame)
+    ]
+    assert sum(per_frame) == len(read) == len(waiting)  # every read happened in a frame
+    assert max(per_frame) <= limit  # no frame holds the GUI thread for long
+    assert len(per_frame) >= -(-len(waiting) // limit)  # so the work spans several frames
+    assert _column_widths(workspace) == _pre_fix_widths(workspace)
+
+
+def test_column_fit_reads_whole_columns_and_never_cell_by_cell(qtbot, monkeypatch):
+    from gui_qt.table_model import QtTableModel
+
+    columns = 40
+    column_reads: list[tuple[int, int]] = []
+    cell_reads: list[object] = []
+    real_texts = QtTableModel.display_texts
+    real_data = QtTableModel.data
+
+    def recording_texts(self, column: int, rows: int) -> list[str]:
+        column_reads.append((column, rows))
+        return real_texts(self, column, rows)
+
+    def recording_data(self, index, role=Qt.DisplayRole):
+        cell_reads.append(index)
+        return real_data(self, index, role)
+
+    monkeypatch.setattr(QtTableModel, "display_texts", recording_texts)
+    monkeypatch.setattr(QtTableModel, "data", recording_data)
+
+    # Never shown, so nothing paints: only the fit can ask the model for text.
+    workspace = QtTableWorkspace(_wide_source(columns=columns))
+    qtbot.addWidget(workspace)
+    assert cell_reads == []
+
+    _let_the_fit_finish(qtbot, workspace)
+    assert sorted(column_reads) == [(column, FIT_SAMPLE_ROWS) for column in range(columns)]
+    monkeypatch.undo()  # the reference below reads cell by cell itself
+    assert _column_widths(workspace) == _pre_fix_widths(workspace)
+
+
+def test_column_fit_samples_the_first_rows_and_no_more(qtbot):
+    # No pixel is asserted: every comparison is between widths of one view.
+    # The fit's constants are a contract, not a setting: the widths people see
+    # depend on them, so a change must be a deliberate one.
+    assert (FIT_SAMPLE_ROWS, FIT_MIN_WIDTH, FIT_MAX_WIDTH, FIT_PADDING) == (120, 56, 340, 38)
+    rows = WIDE_ROWS
+    source = pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{index:04d}" for index in range(rows)],
+            # From row 60 on the text widens by one dot per row, so the width
+            # grows with every row sampled between 61 and about 160.
+            "growing": [
+                "v" + "." * (index - 59) if index >= 60 else "v" for index in range(rows)
+            ],
+        }
+    )
+    workspace = _shown_workspace(qtbot, source, size=(1600, 760))
+    view = workspace.table_view
+    section = 1
+
+    assert content_column_width(view, section) == _pre_fix_column_width(view, section)
+    # The fit samples exactly the first 120 rows (FIT_SAMPLE_ROWS), whichever
+    # font measures them: one row less of them is narrower, one row more wider.
+    sampled = [
+        content_column_width(view, section, sample_rows=count) for count in (119, 120, 121)
+    ]
+    assert sampled[0] < sampled[1] < sampled[2]
+    assert content_column_width(view, section) == sampled[1]
+
+    # The same over every kind of column of the wide table: sampling more rows
+    # never narrows a column, and the wider text past row 120 does not count.
+    wide = _shown_workspace(qtbot, _wide_source(columns=13), size=(1600, 760))
+    view = wide.table_view
+    for section in range(1, 13):
+        widths = [
+            content_column_width(view, section, sample_rows=count)
+            for count in (5, 60, 120, 180)
+        ]
+        assert widths == sorted(widths)
+    text = list(wide.table_model.column_names()).index("text_001")
+    fitted = content_column_width(view, text)
+    assert fitted == content_column_width(view, text, sample_rows=FIT_SAMPLE_ROWS)
+    # With a wide font the sampled rows alone already reach the maximum, and
+    # nothing can be wider; the "growing" column above shows the cut at row
+    # 120 whatever the font. Below the maximum the wider rows past 120 would
+    # widen this column too, had they been sampled.
+    if fitted < FIT_MAX_WIDTH:
+        assert fitted < content_column_width(view, text, sample_rows=150)
+
+
+def test_placeholder_width_is_not_kept_as_a_persons_width(qtbot):
+    source = _wide_source(columns=61)
+    workspace = _shown_workspace(qtbot, source)
+    waiting = _waiting_sections(workspace)
+    assert len(waiting) > 1
+    resized = waiting[0]
+    names = [str(column) for column in workspace.table_model.column_names()]
+    workspace.table_view.setColumnWidth(resized, 211)  # resized while its fit is still waiting
+    captured = workspace.capture_state()
+
+    assert captured.columns.width_for(names[resized]) == 211
+    assert captured.columns.width_for(names[waiting[1]]) == LEGACY_DEFAULT_COLUMN_WIDTH
+
+    _let_the_fit_finish(qtbot, workspace)
+    assert _column_widths(workspace) == [
+        211 if section == resized else width
+        for section, width in enumerate(_pre_fix_widths(workspace))
+    ]
+
+    # A workspace built from the state captured mid-fit fits those columns too.
+    second = _shown_workspace(qtbot, source, initial_state=captured)
+    _let_the_fit_finish(qtbot, second)
+    assert _column_widths(second) == _column_widths(workspace)
+
+
+def test_a_resized_column_is_kept_when_a_wider_viewport_uncovers_it(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    resized = _waiting_sections(workspace)[0]
+    workspace.table_view.setColumnWidth(resized, 211)  # resized while its fit is still waiting
+
+    workspace.resize(1700, 760)  # no event loop runs: the column is uncovered at once
+    assert resized not in _off_screen_sections(workspace)
+    _let_the_fit_finish(qtbot, workspace)
+    assert _column_widths(workspace) == [
+        211 if section == resized else width
+        for section, width in enumerate(_pre_fix_widths(workspace))
+    ]
+
+
+def test_replacing_the_service_drops_the_interrupted_off_screen_fit(
+    qtbot,
+    monkeypatch,
+):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    waiting = _waiting_sections(workspace)
+    read = _slow_column_reads(monkeypatch, workspace)
+    with qtbot.waitSignal(workspace._column_fit_timer.timeout, timeout=5000):
+        pass
+    assert 0 < len(read) < len(waiting)  # the fit is under way
+
+    read.clear()
+    workspace.replace_service(
+        TableViewService(_wide_source(columns=31)), preserve_state=False
+    )
+    # What the new table shows is fitted at once.
+    on_screen = [
+        section for section in range(31) if section not in _off_screen_sections(workspace)
+    ]
+    widths = _column_widths(workspace)
+    expected = _pre_fix_widths(workspace)
+    assert [widths[section] for section in on_screen] == [
+        expected[section] for section in on_screen
+    ]
+
+    _let_the_fit_finish(qtbot, workspace)
+    assert sorted(read) == list(range(31))  # every column of the new table once, none twice
+    assert _column_widths(workspace) == expected
+
+
+def test_re_rendering_drops_the_interrupted_off_screen_fit(qtbot, monkeypatch):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    read = _slow_column_reads(monkeypatch, workspace)
+    with qtbot.waitSignal(workspace._column_fit_timer.timeout, timeout=5000):
+        pass
+    assert read
+    still_waiting = _waiting_sections(workspace)
+    assert still_waiting
+
+    read.clear()
+    workspace._render_result()
+
+    _let_the_fit_finish(qtbot, workspace)
+    assert sorted(read) == still_waiting  # only what was still waiting: none twice
+    assert _column_widths(workspace) == _pre_fix_widths(workspace)
+
+
+def test_a_viewport_resize_inside_a_re_render_never_meets_the_old_fit(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    old_fit = _waiting_sections(workspace)
+    assert old_fit[-1] >= 31  # section numbers a 31-column table does not have
+    viewport = workspace.table_view.viewport()
+    size = viewport.size()
+
+    # The model is swapped inside the render. A viewport resize that arrives at
+    # that moment must not act on the fit the render is replacing.
+    workspace.table_model.modelReset.connect(
+        lambda: QCoreApplication.sendEvent(viewport, QResizeEvent(size, size))
+    )
+    workspace.replace_service(
+        TableViewService(_wide_source(columns=31)), preserve_state=False
+    )
+
+    _let_the_fit_finish(qtbot, workspace)
+    assert _column_widths(workspace) == _pre_fix_widths(workspace)
+
+
+def test_closing_the_workspace_stops_the_off_screen_fit(qtbot, monkeypatch):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    assert _waiting_sections(workspace)
+    read = _slow_column_reads(monkeypatch, workspace)
+    before = _column_widths(workspace)
+
+    workspace.close()
+
+    assert not workspace._column_fit_timer.isActive()
+    for _ in range(5):
+        QCoreApplication.processEvents()
+    assert read == []
+    assert _column_widths(workspace) == before
+
+
+def test_off_screen_columns_end_at_their_pre_fix_widths(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source())
+    assert _waiting_sections(workspace)
+
+    _let_the_fit_finish(qtbot, workspace)
+
+    assert _column_widths(workspace) == _pre_fix_widths(workspace)
+
+
+def test_first_screen_widths_hold_right_after_replacing_the_service(qtbot):
+    source = _wide_source(columns=61)
+    workspace = _shown_workspace(qtbot, source)
+    _let_the_fit_finish(qtbot, workspace)
+    view = workspace.table_view
+    header = view.horizontalHeader()
+
+    # Scrolled well past a screen's worth: what is in the viewport there is the
+    # first screen, and nothing to its left may shrink under it later.
+    view.horizontalScrollBar().setValue(3000)
+    workspace.replace_service(TableViewService(source), preserve_state=False)
+    on_screen = [section for section in range(61) if section not in _off_screen_sections(workspace)]
+    assert on_screen and on_screen[1] > 5  # several table columns are scrolled past
+    widths = _column_widths(workspace)
+    expected = _pre_fix_widths(workspace)
+    assert [widths[section] for section in on_screen] == [
+        expected[section] for section in on_screen
+    ]
+    assert _waiting_sections(workspace)  # the rest still waits for its frames
+
+    # Finishing the fit does not move what the person is looking at.
+    positions = {section: header.sectionViewportPosition(section) for section in on_screen}
+    _let_the_fit_finish(qtbot, workspace)
+    assert {section: header.sectionViewportPosition(section) for section in on_screen} == positions
+    assert _column_widths(workspace) == expected
+
+
+def test_columns_a_wider_viewport_uncovers_are_fitted_before_the_paint(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61), size=(420, 760))
+    assert _waiting_sections(workspace)
+
+    workspace.resize(1600, 760)  # no event loop runs before the next paint
+
+    on_screen = [section for section in range(61) if section not in _off_screen_sections(workspace)]
+    widths = _column_widths(workspace)
+    expected = _pre_fix_widths(workspace)
+    assert [widths[section] for section in on_screen] == [
+        expected[section] for section in on_screen
+    ]
+    assert _waiting_sections(workspace)  # what is still off-screen still waits
+
+
+def test_revealed_column_scrolls_into_view_and_stays_there(qtbot):
+    workspace = _shown_workspace(qtbot, _wide_source(columns=61))
+    # Hold the fit while the first layout settles: only the reveal widens the table.
+    workspace._column_fit_timer.stop()
+    for _ in range(3):
+        QCoreApplication.processEvents()
+    names = [str(column) for column in workspace.table_model.column_names()]
+    target = 50
+    assert target in _waiting_sections(workspace)
+    view = workspace.table_view
+    header = view.horizontalHeader()
+
+    workspace.reveal_column(names[target])
+
+    widths = _column_widths(workspace)
+    expected = _pre_fix_widths(workspace)
+    assert widths[: target + 1] == expected[: target + 1]  # what places it is final
+    left = header.sectionViewportPosition(target)
+    assert 0 <= left and left + view.columnWidth(target) <= view.viewport().width()
+    workspace._column_fit_timer.start(0)
+    _let_the_fit_finish(qtbot, workspace)
+    assert header.sectionViewportPosition(target) == left
+    assert _column_widths(workspace) == expected
+
+
+def test_the_stretched_last_column_is_fitted_in_the_render(qtbot):
+    # The table stretches its last column to the viewport's edge as soon as
+    # the table fits: a placeholder there would no longer read as one.
+    workspace = QtTableWorkspace(_wide_source(columns=61))
+    qtbot.addWidget(workspace)
+
+    last = workspace.table_model.columnCount() - 1
+    assert _column_widths(workspace)[-1] == _pre_fix_column_width(
+        workspace.table_view, last
+    )
+    assert _waiting_sections(workspace)  # the columns in between still wait
+
+
+def test_columns_of_an_empty_result_are_fitted_again_once_it_has_rows(qtbot):
+    # A width measured while the table had no rows only knows the header, so
+    # the fit must not remember it: once rows come, the column is fitted again.
+    workspace = _shown_workspace(qtbot, _wide_source(columns=31))
+    expected = _pre_fix_widths(workspace)
+    # A view that stores no width at all: what the fit remembered is all there is.
+    columns = ColumnViewState(
+        order=tuple(workspace.table_model.column_names()),
+        hidden=(),
+        widths=(),
+        pinned=("easyqcid",),
+    )
+    nothing = FilterExpression(
+        "all",
+        (
+            FilterGroup(
+                "none",
+                "all",
+                (FilterCondition("header_decides_006", "==", "no such value", "nothing"),),
+            ),
+        ),
+    )
+    workspace.open_filter_inspector()
+    workspace.inspector_columns_panel.set_state(columns)
+    workspace.inspector_filter_panel.set_expression(nothing)
+    assert workspace.apply_view_inspector()
+    _let_the_fit_finish(qtbot, workspace)
+    assert workspace.table_model.rowCount() == 0
+    assert _column_widths(workspace) != expected  # headers only, or not remembered yet
+
+    workspace.close_view_inspector()
+    workspace.open_filter_inspector()
+    workspace.inspector_columns_panel.set_state(columns)
+    workspace.inspector_filter_panel.set_expression(FilterExpression("all", ()))
+    assert workspace.apply_view_inspector()
+    _let_the_fit_finish(qtbot, workspace)
+    assert _column_widths(workspace) == expected
+
+
+def _no_match_filter(column: str) -> FilterExpression:
+    """A filter no row satisfies: the table opens with nothing but its headers."""
+
+    return FilterExpression(
+        "all",
+        (
+            FilterGroup(
+                "none",
+                "all",
+                (FilterCondition(column, "==", "no such value", "nothing"),),
+            ),
+        ),
+    )
+
+
+def _opened_on_no_match(qtbot, source) -> QtTableWorkspace:
+    """A shown workspace opened on a filter no row satisfies; every column fits on the first screen."""
+
+    service = TableViewService(source)
+    return _shown_workspace(
+        qtbot,
+        source,
+        size=(1600, 760),
+        initial_state=service.default_state().with_filter(_no_match_filter("text_001")),
+    )
+
+
+def _clear_the_filter(workspace: QtTableWorkspace, how: str) -> None:
+    """Clear the one applied condition the way a person does: its chip, or the view inspector."""
+
+    if how == "chip":
+        assert workspace.remove_applied_condition("nothing")
+    else:
+        workspace.open_filter_inspector()
+        workspace.inspector_filter_panel.set_expression(FilterExpression("all", ()))
+        assert workspace.apply_view_inspector()
+
+
+@pytest.mark.parametrize("how", ["chip", "inspector"])
+def test_columns_fitted_to_headers_alone_are_fitted_again_once_rows_come(qtbot, how):
+    # Opened on a filter nothing matches, a column is as wide as its header
+    # alone. That is the fit's doing, not the person's: stored as their width it
+    # would stay that narrow once rows come.
+    workspace = _opened_on_no_match(qtbot, _wide_source(columns=7))
+    names = [str(column) for column in workspace.table_model.column_names()]
+    text = names.index("text_001")
+    view = workspace.table_view
+    assert workspace.table_model.rowCount() == 0
+    headers_only = _column_widths(workspace)
+
+    _clear_the_filter(workspace, how)
+    _let_the_fit_finish(qtbot, workspace)
+
+    assert workspace.table_model.rowCount() == WIDE_ROWS
+    fitted = [content_column_width(view, section) for section in range(len(names))]
+    assert fitted[text] > headers_only[text]  # the rows are wider than the header
+    # The last column stretches to the table's edge; the others are as fitted.
+    assert _column_widths(workspace)[:-1] == fitted[:-1]
+    assert _column_widths(workspace)[-1] >= fitted[-1]
+    assert "text_001" not in dict(workspace.applied_state.columns.widths)
+
+
+def test_a_column_resized_while_the_table_is_empty_keeps_its_width(qtbot):
+    workspace = _opened_on_no_match(qtbot, _wide_source(columns=7))
+    names = [str(column) for column in workspace.table_model.column_names()]
+    resized = names.index("text_001")
+    workspace.table_view.setColumnWidth(resized, 211)  # resized while no row is shown
+
+    # The person's width is captured; the header-only widths of the others are not.
+    captured = workspace.capture_state()
+    assert captured.columns.width_for("text_001") == 211
+    assert [column for column, _width in captured.columns.widths] == ["text_001"]
+
+    _clear_the_filter(workspace, "chip")
+    _let_the_fit_finish(qtbot, workspace)
+    view = workspace.table_view
+    widths = _column_widths(workspace)
+    # The last column stretches to the table's edge; the others are as fitted.
+    assert widths[:-1] == [
+        211 if section == resized else content_column_width(view, section)
+        for section in range(len(names) - 1)
+    ]
+    assert widths[-1] >= content_column_width(view, len(names) - 1)
+
+
+def test_a_column_fitted_again_once_rows_came_is_captured_like_any_other(qtbot):
+    # A column whose header is wider than any of its cells ("count_003") gets
+    # the same width from the second fit. Rows are shown now, so it is a width
+    # to capture again.
+    workspace = _opened_on_no_match(qtbot, _wide_source(columns=7))
+    names = [str(column) for column in workspace.table_model.column_names()]
+    decided = names.index("count_003")
+    assert "count_003" not in dict(workspace.capture_state().columns.widths)
+    headers_only = workspace.table_view.columnWidth(decided)
+
+    _clear_the_filter(workspace, "chip")
+
+    assert workspace.table_model.rowCount() == WIDE_ROWS
+    assert content_column_width(workspace.table_view, decided) == headers_only
+    assert workspace.capture_state().columns.width_for("count_003") == headers_only
+
+
+def test_off_screen_columns_fitted_to_headers_alone_are_fitted_again_too(qtbot):
+    # The columns past the first screen are fitted between frames while the
+    # table is empty. Their header-only widths are not the person's either.
+    source = _wide_source(columns=61)
+    service = TableViewService(source)
+    workspace = _shown_workspace(
+        qtbot,
+        source,
+        initial_state=service.default_state().with_filter(_no_match_filter("text_001")),
+    )
+    _let_the_fit_finish(qtbot, workspace)
+    assert workspace.table_model.rowCount() == 0
+    assert not _waiting_sections(workspace)
+
+    _clear_the_filter(workspace, "chip")
+    _let_the_fit_finish(qtbot, workspace)
+
+    assert workspace.table_model.rowCount() == WIDE_ROWS
+    assert _column_widths(workspace) == _pre_fix_widths(workspace)
+
+
 def test_workspace_service_replacement_cancels_active_export(
     qtbot,
     monkeypatch,
@@ -2087,3 +2758,698 @@ def test_formula_sort_applies_and_follows_columns(qtbot):
         preserve_state=True,
     )
     assert workspace.applied_state.sort_rules == (SortRule("easyqcid", False),)
+
+
+class _NoIndexExpansionSelectionModel(QItemSelectionModel):
+    """Selection model that fails loudly if anything expands the selection per cell."""
+
+    def selectedIndexes(self):  # noqa: N802
+        raise AssertionError("selectedIndexes() expands every selected cell")
+
+
+def _click(workspace: QtTableWorkspace, row: int, column: int, *, ctrl: bool = False) -> None:
+    """Click one cell (Ctrl+click toggles it); it becomes the current cell."""
+
+    flags = QItemSelectionModel.Toggle if ctrl else QItemSelectionModel.ClearAndSelect
+    workspace.table_view.selectionModel().setCurrentIndex(
+        workspace.table_model.index(row, column),
+        flags,
+    )
+
+
+def _drag(workspace: QtTableWorkspace, top: int, left: int, bottom: int, right: int) -> None:
+    """Drag-select a rectangle; the pressed top-left cell stays the current cell."""
+
+    model = workspace.table_model
+    selection_model = workspace.table_view.selectionModel()
+    selection_model.setCurrentIndex(
+        model.index(top, left),
+        QItemSelectionModel.ClearAndSelect,
+    )
+    selection_model.select(
+        QItemSelection(model.index(top, left), model.index(bottom, right)),
+        QItemSelectionModel.ClearAndSelect,
+    )
+
+
+def _ctrl_drag(workspace: QtTableWorkspace, top: int, left: int, bottom: int, right: int) -> None:
+    """Ctrl+drag adds a rectangle without moving the current cell."""
+
+    model = workspace.table_model
+    workspace.table_view.selectionModel().select(
+        QItemSelection(model.index(top, left), model.index(bottom, right)),
+        QItemSelectionModel.Select,
+    )
+
+
+def _large_workspace(qtbot) -> QtTableWorkspace:
+    """A 10,000 x 20 table over the production model."""
+
+    rows = 10_000
+    source = pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{index:05d}" for index in range(rows)],
+            **{f"column{index}": list(range(rows)) for index in range(19)},
+        }
+    )
+    workspace = QtTableWorkspace(source)
+    qtbot.addWidget(workspace)
+    assert (workspace.table_model.rowCount(), workspace.table_model.columnCount()) == (10_000, 20)
+    return workspace
+
+
+def _install_no_expansion_model(workspace: QtTableWorkspace) -> _NoIndexExpansionSelectionModel:
+    """Share one guarded selection model between the frozen and the main view."""
+
+    selection_model = _NoIndexExpansionSelectionModel(
+        workspace.table_model,
+        workspace,
+    )
+    workspace.table_view.setSelectionModel(selection_model)
+    workspace.pinned_view.setSelectionModel(selection_model)
+    return selection_model
+
+
+def test_select_all_on_large_table_updates_the_selection_without_expanding_it(
+    qtbot,
+    qapp,
+):
+    workspace = _large_workspace(qtbot)
+    selection_model = _install_no_expansion_model(workspace)
+    # The workspace wires this slot to the selection model it was built with;
+    # the replacement model gets the same production slot, timed.
+    durations: list[float] = []
+
+    def timed_selection_changed(*_args) -> None:
+        started = time.perf_counter()
+        workspace._selection_changed(*_args)
+        durations.append(time.perf_counter() - started)
+
+    selection_model.selectionChanged.connect(timed_selection_changed)
+
+    with qtbot.captureExceptions() as exceptions:
+        workspace.table_view.selectAll()
+        qapp.processEvents()
+
+    assert exceptions == []
+    assert selection_model.hasSelection()
+    assert durations
+    assert max(durations) < 0.1
+    assert workspace.selected_source_position == 0
+    assert workspace.selection_status_label.text() == "已选原始第 1 行"
+
+
+def test_row_queries_answer_from_selection_ranges_without_expanding_them(qtbot):
+    opened: list[str] = []
+    workspace = QtTableWorkspace(_source(), on_open_qc=opened.append)
+    qtbot.addWidget(workspace)
+    _install_no_expansion_model(workspace)
+
+    with qtbot.captureExceptions() as exceptions:
+        assert workspace.select_source_position(2)
+        assert workspace.open_selected_qc()
+
+    assert exceptions == []
+    assert opened == ["SUB003"]
+
+
+def test_row_context_menu_answers_from_selection_ranges_without_expanding_them(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    _install_no_expansion_model(workspace)
+    workspace.resize(1000, 700)
+    workspace.show()
+    view = workspace.table_view
+    view.selectAll()
+
+    with qtbot.captureExceptions() as exceptions:
+        point = view.visualRect(workspace.table_model.index(0, 1)).center()
+        workspace._open_row_context_menu(view, point)
+
+    assert exceptions == []
+    menu_actions = workspace.active_row_context_menu.actions()
+    # Every cell is selected: the menu can only offer Copy, enabled.
+    assert [action.text() for action in menu_actions] == ["复制"]
+    assert menu_actions[0].isEnabled()
+
+
+def test_selection_status_follows_the_current_cell_else_the_first_selected_cell(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+
+    assert workspace.selected_source_position is None
+    assert workspace.selection_status_label.text() == "未选择记录"
+
+    _click(workspace, 2, 1)
+    assert workspace.selected_source_position == 2
+    assert workspace.selection_status_label.text() == "已选原始第 3 行"
+
+    _drag(workspace, 1, 1, 3, 2)
+    assert workspace.selected_source_position == 1
+
+    _click(workspace, 4, 3, ctrl=True)
+    assert workspace.selected_source_position == 4
+
+    # Ctrl+click again toggles the current cell off: the first selected cell
+    # of the rectangle, (1, 1), is the reference again.
+    _click(workspace, 4, 3, ctrl=True)
+    assert workspace.selected_source_position == 1
+    assert workspace.selection_status_label.text() == "已选原始第 2 行"
+
+
+def test_ctrl_areas_reference_the_current_area_else_the_first_one(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+
+    _click(workspace, 4, 1)
+    _ctrl_drag(workspace, 0, 2, 1, 3)
+    assert workspace.selected_source_position == 4
+
+    _click(workspace, 2, 0, ctrl=True)
+    assert workspace.selected_source_position == 2
+
+    _click(workspace, 2, 0, ctrl=True)
+    assert workspace.selected_source_position == 4
+
+
+def test_open_selected_qc_without_a_selection_says_why(qtbot):
+    opened: list[str] = []
+    workspace = QtTableWorkspace(_source(), on_open_qc=opened.append)
+    qtbot.addWidget(workspace)
+
+    assert not workspace.open_selected_qc()
+    assert workspace.error_text == "请先选择一行"
+
+    assert workspace.select_source_position(2)
+    workspace.table_view.clearSelection()
+    assert not workspace.open_selected_qc()
+    assert workspace.error_text == "所选记录不在当前视图中"
+    assert opened == []
+
+
+@pytest.mark.parametrize(
+    ("select", "expected"),
+    [
+        (lambda workspace: _click(workspace, 2, 1), (True, ["SUB003"], "")),
+        (
+            lambda workspace: (_click(workspace, 2, 0), _click(workspace, 2, 3, ctrl=True)),
+            (True, ["SUB003"], ""),
+        ),
+        (
+            lambda workspace: _drag(workspace, 0, 0, 1, 1),
+            (False, [], "请先选择一行"),
+        ),
+        (
+            lambda workspace: (_click(workspace, 4, 1), _ctrl_drag(workspace, 0, 0, 1, 3)),
+            (False, [], "请先选择一行"),
+        ),
+    ],
+    ids=["single-cell", "two-areas-on-one-row", "rectangle-over-two-rows", "areas-across-rows"],
+)
+def test_open_selected_qc_needs_exactly_one_selected_row(qtbot, select, expected):
+    opened: list[str] = []
+    workspace = QtTableWorkspace(_source(), on_open_qc=opened.append)
+    qtbot.addWidget(workspace)
+
+    select(workspace)
+    assert workspace.open_selected_qc() is expected[0]
+    assert (opened, workspace.error_text) == (expected[1], expected[2])
+
+
+def test_row_context_menu_targets_the_clicked_row_for_each_selection_shape(qtbot):
+    asked: list[str] = []
+
+    def provider(identity: str) -> QcRowContext:
+        asked.append(identity)
+        return QcRowContext(identity, modules=(), records=())
+
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    workspace.resize(1000, 700)
+    workspace.show()
+    workspace.set_row_context_actions(provider, lambda *_args: None, lambda *_args: None)
+    view = workspace.table_view
+    model = workspace.table_model
+
+    def right_click(row: int, column: int) -> list[str]:
+        point = view.visualRect(model.index(row, column)).center()
+        workspace._open_row_context_menu(view, point)
+        return [action.text() for action in workspace.active_row_context_menu.actions()]
+
+    # One selected cell: the menu is about that row.
+    _click(workspace, 1, 1)
+    row_menu = right_click(1, 1)
+    assert row_menu != ["复制"]
+    assert asked == ["SUB002"]
+
+    # Several cells: only Copy, and no row is resolved.
+    _drag(workspace, 1, 1, 3, 2)
+    assert right_click(2, 2) == ["复制"]
+    assert asked == ["SUB002"]
+
+    # A right-click outside the selection selects that cell instead.
+    assert right_click(4, 2) == row_menu
+    assert asked == ["SUB002", "SUB005"]
+
+    # Ctrl areas are a multi-cell selection too.
+    _click(workspace, 4, 1)
+    _ctrl_drag(workspace, 0, 2, 1, 3)
+    assert right_click(0, 3) == ["复制"]
+    assert asked == ["SUB002", "SUB005"]
+
+    # Without a row provider a single cell still offers Copy, enabled.
+    workspace.set_row_context_actions(None, None, None)
+    _click(workspace, 3, 1)
+    assert right_click(3, 1) == ["复制"]
+    assert workspace.active_row_context_menu.actions()[0].isEnabled()
+
+
+def test_inspector_applies_two_formula_sort_rules(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    workspace.show()
+    initial_revision = workspace.applied_state.revision
+
+    qtbot.mouseClick(workspace.sort_button, Qt.MouseButton.LeftButton)
+    # The second key breaks the tie of the first against table order.
+    rules = (SortRule("", True, "ABS([age] - 30)"), SortRule("", False, "[age]"))
+    workspace.inspector_sort_panel.set_rules(rules)
+
+    qtbot.mouseClick(workspace.inspector_apply_button, Qt.MouseButton.LeftButton)
+
+    assert workspace.inspector_sort_panel.error_text == ""
+    assert workspace.view_inspector.isHidden()
+    assert workspace.error_text == ""
+    assert workspace.applied_state.revision == initial_revision + 1
+    assert workspace.applied_state.sort_rules == rules
+    assert workspace.sort_status_label.text() == "1 ABS([age] - 30) ↑ · 2 [age] ↓"
+    assert _full_result_frame(workspace)["easyqcid"].tolist() == [
+        "SUB004",
+        "SUB002",
+        "SUB001",
+        "SUB003",
+        "SUB005",
+    ]
+
+
+def test_inspector_still_reports_one_column_in_two_sort_rules(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    workspace.show()
+    initial_state = workspace.applied_state
+    initial_result = workspace.result
+
+    # Opened on the Filter tab, so a switch to the sort tab is visible.
+    qtbot.mouseClick(workspace.filter_button, Qt.MouseButton.LeftButton)
+    workspace.inspector_sort_panel.set_rules(
+        (SortRule("site", True), SortRule("site", False))
+    )
+
+    qtbot.mouseClick(workspace.inspector_apply_button, Qt.MouseButton.LeftButton)
+
+    assert workspace.inspector_sort_panel.error_text == "每一列只能用于一条排序规则：site"
+    assert workspace.view_inspector.isVisible()
+    assert workspace.inspector_tabs.currentWidget() is workspace.inspector_sort_panel
+    assert workspace.applied_state is initial_state
+    assert workspace.result is initial_result
+
+
+def test_inspector_applies_a_formula_and_a_column_sort_rule(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    workspace.show()
+    initial_revision = workspace.applied_state.revision
+
+    qtbot.mouseClick(workspace.sort_button, Qt.MouseButton.LeftButton)
+    rules = (SortRule("", True, "ABS([age] - 30)"), SortRule("easyqcid", False))
+    workspace.inspector_sort_panel.set_rules(rules)
+
+    qtbot.mouseClick(workspace.inspector_apply_button, Qt.MouseButton.LeftButton)
+
+    assert workspace.inspector_sort_panel.error_text == ""
+    assert workspace.view_inspector.isHidden()
+    assert workspace.error_text == ""
+    assert workspace.applied_state.revision == initial_revision + 1
+    assert workspace.applied_state.sort_rules == rules
+    assert workspace.sort_status_label.text() == "1 ABS([age] - 30) ↑ · 2 easyqcid ↓"
+    assert _full_result_frame(workspace)["easyqcid"].tolist() == [
+        "SUB004",
+        "SUB002",
+        "SUB001",
+        "SUB003",
+        "SUB005",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rules", "message"),
+    [
+        (
+            (SortRule("", True, "LEN([site])"), SortRule("", False, "LEN([site])")),
+            "多列排序不能重复使用同一个公式",
+        ),
+        (
+            (SortRule("", True, ""), SortRule("", False, "")),
+            "排序公式不能为空",
+        ),
+    ],
+    ids=["same-formula-twice", "two-unfinished-formula-rows"],
+)
+def test_inspector_reports_formula_sort_rules_like_the_sort_dialog(
+    qtbot,
+    rules,
+    message,
+):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    workspace.show()
+
+    dialog = workspace.open_sort_dialog()
+    dialog.editor.set_rules(rules)
+    qtbot.mouseClick(dialog.apply_button, Qt.MouseButton.LeftButton)
+    assert dialog.editor.error_text == message
+    dialog.reject()
+
+    qtbot.mouseClick(workspace.sort_button, Qt.MouseButton.LeftButton)
+    initial_state = workspace.applied_state
+    initial_result = workspace.result
+    workspace.inspector_sort_panel.set_rules(rules)
+
+    qtbot.mouseClick(workspace.inspector_apply_button, Qt.MouseButton.LeftButton)
+
+    assert workspace.inspector_sort_panel.error_text == ""
+    assert workspace.inspector_error_label.text() == message
+    assert workspace.view_inspector.isVisible()
+    assert workspace.applied_state is initial_state
+    assert workspace.result is initial_result
+
+
+def _blank_scan_source() -> pd.DataFrame:
+    """score2 is blank in every row; notes only in the rest rows."""
+
+    return pd.DataFrame(
+        {
+            "easyqcid": ["a1", "a2", "b1", "b2"],
+            "modality": ["anat", "anat", "rest", "rest"],
+            "score1": [1, 2, 3, 4],
+            "score2": [None, None, None, None],
+            "site": ["A", "A", "B", "B"],
+            "notes": ["x", "", " ", None],
+        }
+    )
+
+
+def _apply_modality(workspace: QtTableWorkspace, value: str) -> None:
+    workspace.set_filter_draft(
+        (FilterCondition("modality", "==", value, condition_id="c1"),)
+    )
+    assert workspace.apply_filter_draft()
+
+
+def _hold_first_column(monkeypatch, workspace: QtTableWorkspace):
+    """Park the background query inside its first column scan.
+
+    Returns ``(reached, release, scanned)``. ``reached`` is set once the
+    query has asked the service for ``scanned[0]``, and that scan returns only
+    when ``release`` is set. ``scanned`` lists every column the service was
+    asked about, in order.
+    """
+
+    reached, release = Event(), Event()
+    scanned: list[str] = []
+    blank_columns = workspace.service.blank_columns
+
+    def held_blank_columns(result, columns):
+        blank: list[str] = []
+        for column in columns:
+            scanned.append(column)
+            if len(scanned) == 1:
+                reached.set()
+                release.wait(60)
+            blank.extend(blank_columns(result, (column,)))
+        return tuple(blank)
+
+    monkeypatch.setattr(workspace.service, "blank_columns", held_blank_columns)
+    return reached, release, scanned
+
+
+def _wait_for_the_pool(qtbot, workspace: QtTableWorkspace) -> None:
+    """Return once every query queued before now has left the pool's one thread."""
+
+    answered = []
+    workspace.task_controller.resultReady.connect(
+        lambda revision, result: answered.append(revision)
+    )
+    workspace.task_controller.submit(-1, lambda: None)
+    qtbot.waitUntil(lambda: bool(answered), timeout=5000)
+
+
+def test_closing_the_workspace_stops_a_running_query_at_its_next_column(
+    qtbot,
+    monkeypatch,
+):
+    workspace = QtTableWorkspace(_blank_scan_source(), background_row_threshold=1)
+    qtbot.addWidget(workspace)
+    errors = []
+    workspace.task_controller.errorRaised.connect(
+        lambda revision, error: errors.append(error)
+    )
+    reached, release, scanned = _hold_first_column(monkeypatch, workspace)
+    before_state = workspace.applied_state
+    before_result = workspace.result
+    try:
+        _apply_modality(workspace, "anat")
+        qtbot.waitUntil(reached.is_set, timeout=5000)
+        assert workspace.task_controller.busy
+
+        assert workspace.close()
+        release.set()
+        _wait_for_the_pool(qtbot, workspace)
+    finally:
+        release.set()
+        _wait_for_the_pool(qtbot, workspace)
+
+    # It left after the column it was in: the other three were never scanned.
+    assert scanned == ["score1"]
+    assert workspace.applied_state is before_state
+    assert workspace.result is before_result
+    assert workspace.error_text == ""
+    assert errors == []
+    assert not workspace.task_controller.busy
+
+
+def test_destroying_the_window_tree_does_not_wait_for_the_rest_of_a_cancelled_query(
+    qtbot,
+    monkeypatch,
+):
+    """Once the event loop has returned, the application closes the window
+    and deletes the window tree (gui_qt/application.py:140-144). The query's
+    task controller and the pool's one thread go away with it."""
+    # A plain parent, as the main window is: no Python event() override.
+    holder = QWidget()
+    workspace = QtTableWorkspace(
+        _blank_scan_source(),
+        background_row_threshold=1,
+        parent=holder,
+    )
+    reached, release, scanned = _hold_first_column(monkeypatch, workspace)
+    destroying = Event()
+
+    def release_once_destroying():
+        destroying.wait(10)
+        release.set()
+
+    releaser = threading.Thread(target=release_once_destroying, daemon=True)
+    try:
+        with qtbot.captureExceptions() as exceptions:
+            _apply_modality(workspace, "anat")
+            qtbot.waitUntil(reached.is_set, timeout=5000)
+            assert workspace.close()
+            releaser.start()
+            holder.deleteLater()
+            destroying.set()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    finally:
+        release.set()
+        if releaser.is_alive():
+            releaser.join(5000)
+        if isValid(holder):
+            holder.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert exceptions == []
+    assert not isValid(holder)
+    # The tree is gone while three columns of the cancelled query are unscanned.
+    assert scanned == ["score1"]
+
+
+def test_a_query_superseded_before_the_window_closes_stops_before_the_next_one_starts(
+    qtbot,
+    monkeypatch,
+):
+    workspace = QtTableWorkspace(_blank_scan_source(), background_row_threshold=1)
+    qtbot.addWidget(workspace)
+    applied = []
+    apply_state = workspace.service.apply_state
+
+    def counting_apply_state(state):
+        applied.append(state.conditions[0].value)
+        return apply_state(state)
+
+    monkeypatch.setattr(workspace.service, "apply_state", counting_apply_state)
+    reached, release, scanned = _hold_first_column(monkeypatch, workspace)
+    errors = []
+    workspace.task_controller.errorRaised.connect(
+        lambda revision, error: errors.append(error)
+    )
+    try:
+        _apply_modality(workspace, "anat")
+        qtbot.waitUntil(reached.is_set, timeout=5000)
+        # The pool has one thread: the second query waits for the first to go.
+        _apply_modality(workspace, "rest")
+        assert workspace.task_controller.busy
+
+        assert workspace.close()
+        release.set()
+        _wait_for_the_pool(qtbot, workspace)
+    finally:
+        release.set()
+        _wait_for_the_pool(qtbot, workspace)
+
+    assert scanned == ["score1"]  # the first query left after its first column
+    assert applied == ["anat"]  # the second saw the close before it began
+    assert workspace.applied_state.conditions == ()
+    assert workspace.error_text == ""
+    assert errors == []
+    assert not workspace.task_controller.busy
+
+
+def test_a_superseded_query_leaves_at_its_next_column_and_the_new_one_applies(
+    qtbot,
+    monkeypatch,
+):
+    workspace = QtTableWorkspace(_blank_scan_source(), background_row_threshold=1)
+    qtbot.addWidget(workspace)
+    before_revision = workspace.applied_state.revision
+    reached, release, scanned = _hold_first_column(monkeypatch, workspace)
+    errors = []
+    workspace.task_controller.errorRaised.connect(
+        lambda revision, error: errors.append(error)
+    )
+    try:
+        _apply_modality(workspace, "anat")
+        qtbot.waitUntil(reached.is_set, timeout=5000)
+        _apply_modality(workspace, "rest")
+        release.set()
+        qtbot.waitUntil(
+            lambda: bool(
+                workspace.applied_state.conditions
+                and workspace.applied_state.conditions[0].value == "rest"
+            ),
+            timeout=5000,
+        )
+        qtbot.waitUntil(lambda: not workspace.task_controller.busy, timeout=5000)
+    finally:
+        release.set()
+        _wait_for_the_pool(qtbot, workspace)
+
+    # The first query scanned one column; the second, which nobody cancelled,
+    # scanned all four and is the only one that decided the view.
+    assert scanned == ["score1", "score1", "score2", "site", "notes"]
+    # Both were numbered from the state applied before them, as they always were.
+    assert workspace.applied_state.revision == before_revision + 1
+    assert workspace.hidden_empty_columns() == {"score2", "notes"}
+    assert workspace.error_text == ""
+    assert errors == []
+
+
+def test_a_query_nobody_cancels_applies_what_a_synchronous_commit_does(qtbot):
+    source = _blank_scan_source()
+    background = QtTableWorkspace(source, background_row_threshold=1)
+    synchronous = QtTableWorkspace(source, background_row_threshold=len(source) + 1)
+    qtbot.addWidget(background)
+    qtbot.addWidget(synchronous)
+
+    for workspace in (background, synchronous):
+        _apply_modality(workspace, "anat")
+    qtbot.waitUntil(lambda: not background.task_controller.busy, timeout=5000)
+
+    assert background.applied_state.conditions == synchronous.applied_state.conditions
+    assert background.applied_state.revision == synchronous.applied_state.revision
+    assert background.hidden_empty_columns() == synchronous.hidden_empty_columns()
+    assert background.hidden_empty_columns() == {"score2"}
+    assert background.result.matched_total == synchronous.result.matched_total == 2
+    assert background.error_text == synchronous.error_text == ""
+
+
+def _anat_state(service: TableViewService):
+    return replace(
+        service.default_state(),
+        conditions=(FilterCondition("modality", "==", "anat", condition_id="c1"),),
+    )
+
+
+def test_a_query_cancelled_before_it_starts_asks_the_service_for_nothing(monkeypatch):
+    service = TableViewService(_blank_scan_source())
+    asked = []
+    monkeypatch.setattr(service, "apply_state", lambda state: asked.append("apply"))
+    monkeypatch.setattr(
+        service, "blank_columns", lambda result, columns: asked.append(columns)
+    )
+    cancel_event = Event()
+    cancel_event.set()
+
+    assert _run_query(service, _anat_state(service), cancel_event) is None
+    assert asked == []
+
+
+def test_a_query_cancelled_while_it_applies_the_state_scans_no_column(monkeypatch):
+    service = TableViewService(_blank_scan_source())
+    cancel_event = Event()
+    apply_state = service.apply_state
+    columns_asked = []
+    blank_columns = service.blank_columns
+
+    def apply_state_then_cancel(state):
+        cancel_event.set()
+        return apply_state(state)
+
+    def record_columns(result, columns):
+        columns_asked.extend(columns)
+        return blank_columns(result, columns)
+
+    monkeypatch.setattr(service, "apply_state", apply_state_then_cancel)
+    monkeypatch.setattr(service, "blank_columns", record_columns)
+
+    assert _run_query(service, _anat_state(service), cancel_event) is None
+    assert columns_asked == []
+
+
+def test_a_query_cancelled_between_two_columns_answers_nothing_and_goes_no_further(
+    monkeypatch,
+):
+    service = TableViewService(_blank_scan_source())
+    cancel_event = Event()
+    scanned = []
+    blank_columns = service.blank_columns
+
+    def cancel_during_the_second_column(result, columns):
+        scanned.extend(columns)
+        if len(scanned) >= 2:
+            cancel_event.set()
+        return blank_columns(result, columns)
+
+    monkeypatch.setattr(service, "blank_columns", cancel_during_the_second_column)
+
+    assert _run_query(service, _anat_state(service), cancel_event) is None
+    assert scanned == ["score1", "score2"]
+
+
+def test_a_query_nobody_cancels_answers_what_the_query_found():
+    service = TableViewService(_blank_scan_source())
+
+    answer = _run_query(service, _anat_state(service), Event())
+
+    assert isinstance(answer, _BackgroundQuery)
+    assert answer.result.source_positions.tolist() == [0, 1]
+    assert answer.blank_columns == frozenset({"score2"})

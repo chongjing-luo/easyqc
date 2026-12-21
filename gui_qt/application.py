@@ -14,6 +14,7 @@ from shiboken6 import isValid
 
 from core.app_services import AppServices, build_app_services
 from core.cli_service import resolve_qcpage_launch
+from gui_qt.error_hooks import install_error_hooks
 from gui_qt.main_window import QtMainWindow
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
 from gui_qt.qc_workspace import QtQcControllerWindow
@@ -151,6 +152,7 @@ def launch_qt(
 ) -> int:
     """Compose Core services and run the routed Qt product shell."""
 
+    install_error_hooks()
     services = build_app_services(registry_path)
     return run_qt_application(argv, services)
 
@@ -212,6 +214,7 @@ def launch_qt_qc(
 ) -> int:
     """Compose Core services and launch one direct Qt QC session."""
 
+    install_error_hooks()
     resolved_registry_path = (
         Path(registry_path)
         if registry_path is not None

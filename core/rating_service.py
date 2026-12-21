@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import errno
+import hashlib
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -9,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 
+from core.module_repository import is_system_stray_file
 from core.rating_identity import (
     RatingFilenameError,
     RatingIdentity,
@@ -21,7 +24,7 @@ from core.rating_write_lock import rating_write_lock
 from models.project import Project
 from models.qcmodule import QCModule, Score
 from models.rating import Rating
-from utils.file_utils import FileUtils
+from utils.file_utils import FileUtils, unparsable_reason
 
 
 def _fsync_directory(path: Path) -> None:
@@ -61,8 +64,32 @@ def _validate_score_domains(payload: dict[str, Any]) -> None:
             )
 
 
+# What this process last read or wrote for each rating file, by absolute path:
+# a digest of the JSON content (formatting and key order do not count). A save
+# refuses to overwrite a file whose content on disk no longer matches.
+_LAST_SEEN_RATING_CONTENT: dict[str, str] = {}
+# Project folders this process has seen on disk. A save into one that is gone
+# would rebuild it at its old path.
+_SEEN_PROJECT_FOLDERS: set[str] = set()
+
+
+def _state_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _rating_content_digest(payload: Any) -> str:
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _load_rating_file(path: Path) -> Rating:
     payload = FileUtils.safe_json_load(path)
+    _LAST_SEEN_RATING_CONTENT[_state_key(path)] = _rating_content_digest(payload)
     if not isinstance(payload, dict):
         raise ValueError("rating JSON must contain one object")
     if payload.get("schema_version") != 3:
@@ -99,7 +126,27 @@ class RatingIdentityConflictError(RatingServiceError):
         self.requested = requested
         self.actual = actual
         self.reason = reason
-        super().__init__(f"Refusing to overwrite rating {path}: {reason}")
+        super().__init__(f"没有覆盖评分文件 {path}：{reason}")
+
+
+class RatingWriteRefusedError(RatingIdentityConflictError):
+    """A save was refused and nothing was written; the message says why.
+
+    Of the identity conflict's family, so every caller that already shows that
+    refusal shows this one too. Its message stands alone, though.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        requested: RatingIdentity,
+        message: str,
+    ) -> None:
+        self.path = path
+        self.requested = requested
+        self.actual = None
+        self.reason = message
+        RuntimeError.__init__(self, message)
 
 
 @dataclass(frozen=True)
@@ -127,13 +174,18 @@ class RatingScanError(RatingServiceError):
 
     def __init__(self, result: RatingScanResult) -> None:
         self.result = result
-        details = "; ".join(
-            f"{issue.path}: {issue.code}: {issue.message}"
+        # Each issue is one "File <path> (<code>): <cause>" line. The path,
+        # the code and the cause stay as they were; the wording is what lets
+        # English mode translate a line inside the whole message. One issue
+        # per line, because English mode translates each line of a
+        # multi-line message on its own.
+        details = "\n".join(
+            f"文件 {issue.path}（{issue.code}）：{issue.message}"
             for issue in result.errors
         )
-        message = "Rating scan failed"
+        message = "评分文件扫描失败"
         if details:
-            message = f"{message}: {details}"
+            message = f"评分文件扫描失败：{details}"
         super().__init__(message)
 
 
@@ -214,6 +266,9 @@ class RatingService:
 
     def scan_rating_files(self) -> list[Path]:
         rating_dir = self.project.rating_dir
+        project_folder = rating_dir.parent
+        if project_folder.is_dir():
+            _SEEN_PROJECT_FOLDERS.add(_state_key(project_folder))
         if rating_dir.is_symlink():
             return [rating_dir]
         if not rating_dir.exists():
@@ -235,10 +290,17 @@ class RatingService:
                 for name in directory_names
                 if not (root_path / name).is_symlink()
             ]
+            # The system's own scratch files (.DS_Store, Thumbs.db, ~$a.json,
+            # ._a.json) are not ratings and are skipped unread. A symlink is
+            # still reported, whatever its name.
             candidates.extend(
                 path
                 for path in (root_path / name for name in file_names)
-                if path.is_symlink() or path.suffix.casefold() == ".json"
+                if path.is_symlink()
+                or (
+                    path.suffix.casefold() == ".json"
+                    and not (path.is_file() and is_system_stray_file(path))
+                )
             )
         return sorted(candidates)
 
@@ -255,7 +317,7 @@ class RatingService:
             return RatingScanIssue(
                 path,
                 "path_escape",
-                "rating path is outside RatingFiles",
+                "评分路径不在 RatingFiles 目录里",
             )
 
         current = absolute_root
@@ -266,7 +328,7 @@ class RatingService:
                 return RatingScanIssue(
                     path,
                     "symlink",
-                    f"rating path contains symlink component: {current}",
+                    f"评分路径里有符号链接：{current}",
                 )
         return None
 
@@ -288,24 +350,32 @@ class RatingService:
                 return None, RatingScanIssue(
                     path,
                     "path_depth",
-                    "rating path must be exactly module/rater/file below RatingFiles",
+                    f"评分目录里有不认识的文件：{path}。请把它移出 RatingFiles（备份请放到别处）",
                 )
         elif path.is_symlink():
             return None, RatingScanIssue(
                 path,
                 "symlink",
-                f"rating path is a symlink: {path}",
+                f"评分路径是符号链接：{path}",
             )
 
         try:
             canonical_identity = parse_rating_filename(path.name)
         except RatingFilenameError as exc:
-            return None, RatingScanIssue(path, "filename", str(exc))
+            # The codec's own reason is kept, after the sentence that says
+            # what to do.
+            return None, RatingScanIssue(
+                path,
+                "filename",
+                "评分目录里有不认识的文件："
+                f"{path}。请把它移出 RatingFiles（备份请放到别处）。原因：{exc}",
+            )
 
         try:
             rating = _load_rating_file(path)
         except Exception as exc:
-            return None, RatingScanIssue(path, "json_load", str(exc))
+            # The line this issue becomes names the file already.
+            return None, RatingScanIssue(path, "json_load", unparsable_reason(exc))
 
         try:
             body_identity = _rating_identity(rating)
@@ -321,13 +391,13 @@ class RatingService:
             return None, RatingScanIssue(
                 path,
                 "path_identity_mismatch",
-                "directory identity does not match the filename identity",
+                "目录里的模块或评分者与文件名不一致",
             )
         if body_identity != path_identity:
             return None, RatingScanIssue(
                 path,
                 "path_identity_mismatch",
-                "JSON body identity does not match directory and filename identity",
+                "JSON 内容里的模块、评分者、easyqcid 与目录和文件名不一致",
             )
 
         return (
@@ -446,7 +516,7 @@ class RatingService:
                 target_path,
                 identity,
                 None,
-                f"case-insensitive module_name conflicts with {module_conflict}",
+                f"模块名与已有的 {module_conflict} 只差大小写",
             )
 
         module_dir = rating_root / identity.module_name
@@ -459,31 +529,36 @@ class RatingService:
                 target_path,
                 identity,
                 None,
-                f"case-insensitive rater conflicts with {rater_conflict}",
+                f"评分者与已有的 {rater_conflict} 只差大小写",
             )
 
         if not target_path.parent.exists():
             return
+        # Runs inside the project write lock on every save, so compare names
+        # only: one stat per directory entry made this linear in the number of
+        # ratings a rater has saved. A name that differs from the target by
+        # case alone is the only kind that can collide, and is inspected as
+        # before (regular file, .json suffix) to keep the verdict unchanged.
         try:
-            entries = tuple(target_path.parent.iterdir())
+            names = os.listdir(target_path.parent)
         except OSError as exc:
             raise RatingServiceError(
                 f"cannot inspect rating files in {target_path.parent}: {exc}"
             ) from exc
-        for candidate in entries:
+        target_name = target_path.name
+        target_casefold = target_name.casefold()
+        for name in names:
+            if name == target_name or name.casefold() != target_casefold:
+                continue
+            candidate = target_path.parent / name
             if not candidate.is_file() or candidate.suffix.casefold() != ".json":
                 continue
-            collision = (
-                candidate.name != target_path.name
-                and candidate.name.casefold() == target_path.name.casefold()
+            raise RatingIdentityConflictError(
+                target_path,
+                identity,
+                None,
+                f"评分身份与已有文件 {candidate} 只差大小写",
             )
-            if collision:
-                raise RatingIdentityConflictError(
-                    target_path,
-                    identity,
-                    None,
-                    f"case-insensitive rating identity conflicts with {candidate}",
-                )
 
     def save_rating(
         self,
@@ -509,7 +584,7 @@ class RatingService:
                 target_path,
                 identity,
                 None,
-                "target directory does not match the requested module and rater",
+                "目标文件夹与所请求的模块和评分者对不上",
             )
         return RatingService._save_rating_to_path(
             target_path,
@@ -541,6 +616,20 @@ class RatingService:
         if safety_issue is not None:
             raise RatingServiceError(safety_issue.message)
 
+        # The writer lock and the save below would rebuild RatingFiles under a
+        # project folder that moved away; refuse before anything is created.
+        project_folder = rating_root.parent
+        if (
+            not project_folder.is_dir()
+            and _state_key(project_folder) in _SEEN_PROJECT_FOLDERS
+        ):
+            raise RatingWriteRefusedError(
+                target_path,
+                identity,
+                f"项目文件夹不在原来的位置：{project_folder}。"
+                "请在“项目管理”里重新导入，或把文件夹改回去",
+            )
+
         directory_parents_to_sync: list[Path] = []
         current = target_path.parent
         while not current.exists():
@@ -561,10 +650,12 @@ class RatingService:
                         target_path,
                         identity,
                         None,
-                        "rating directory index does not own the target identity",
+                        "评分文件夹的归属索引不认这个评分身份",
                     )
 
             if target_path.exists():
+                state_key = _state_key(target_path)
+                seen_content = _LAST_SEEN_RATING_CONTENT.get(state_key)
                 try:
                     actual = _rating_identity(_load_rating_file(target_path))
                 except Exception as exc:
@@ -572,18 +663,37 @@ class RatingService:
                         target_path,
                         identity,
                         None,
-                        f"existing target cannot be validated: {exc}",
+                        f"现有的评分文件无法校验：{exc}",
                     ) from exc
                 if actual != identity:
                     raise RatingIdentityConflictError(
                         target_path,
                         identity,
                         actual,
-                        "existing JSON body declares another identity",
+                        "现有评分文件的内容声明的是另一个评分身份",
+                    )
+                # The load above recorded what is on disk now. If this process
+                # last saw something else, the file was changed outside; put
+                # that back, so the next attempt is refused the same way until
+                # the file is read again.
+                if (
+                    seen_content is not None
+                    and _LAST_SEEN_RATING_CONTENT.get(state_key) != seen_content
+                ):
+                    _LAST_SEEN_RATING_CONTENT[state_key] = seen_content
+                    raise RatingWriteRefusedError(
+                        target_path,
+                        identity,
+                        "这个评分文件在打开之后被改过（可能是在外部编辑，或另一个窗口保存的），"
+                        f"这次没有保存：{target_path}。请关闭并重新打开质控窗口，或先刷新项目。",
                     )
 
             target_path.parent.mkdir(parents=True, exist_ok=True)
+            # JSON turns any other key type into text on the way to disk.
+            written_content = _rating_content_digest(json.loads(json.dumps(payload)))
             FileUtils.safe_json_save(target_path, payload)
+            _LAST_SEEN_RATING_CONTENT[_state_key(target_path)] = written_content
+            _SEEN_PROJECT_FOLDERS.add(_state_key(project_folder))
             for directory in dict.fromkeys(
                 [target_path.parent, *directory_parents_to_sync]
             ):
@@ -642,8 +752,7 @@ class RatingService:
                         record.path,
                         "casefold_identity_collision",
                         (
-                            "case-insensitive identity collision in "
-                            f"{', '.join(collision_fields)}: "
+                            f"只差大小写的评分身份冲突（{', '.join(collision_fields)}）："
                             + ", ".join(str(item) for item in all_paths)
                         ),
                     )
@@ -656,8 +765,8 @@ class RatingService:
                         duplicate_records[1].path,
                         "duplicate_identity",
                         (
-                            "duplicate rating identity "
-                            f"{identity.module_name}/{identity.rater}/{identity.easyqcid}: "
+                            "评分身份重复 "
+                            f"{identity.module_name}/{identity.rater}/{identity.easyqcid}："
                             + ", ".join(str(item.path) for item in duplicate_records)
                         ),
                     )
@@ -952,7 +1061,17 @@ class RatingService:
             rating_wide["easyqcid"] = rating_wide["easyqcid"].astype(str)
 
         result = pd.merge(subjects, rating_wide, on="easyqcid", how="left")
-        result = result.drop(columns=[col for col in result.columns if ".code" in col or ".code_exe" in col])
+        # 只丢评分宽表带来的查看器命令列，按列名最后一段判断；名单里名字带 .code 的列
+        # （如 visit.code）不再被误删。
+        rating_columns = set(rating_wide.columns) - {"easyqcid"}
+        result = result.drop(
+            columns=[
+                col
+                for col in result.columns
+                if col in rating_columns
+                and col.rsplit(".", 1)[-1] in ("code", "code_exe")
+            ]
+        )
 
         score_cols = [col for col in result.columns if re.search(r"\.score\d+$", col) and col != "easyqcid"]
         tag_cols = [col for col in result.columns if re.search(r"\.tag\d+$", col) and col != "easyqcid"]
@@ -1027,4 +1146,5 @@ __all__ = [
     "RatingScanResult",
     "RatingService",
     "RatingServiceError",
+    "RatingWriteRefusedError",
 ]

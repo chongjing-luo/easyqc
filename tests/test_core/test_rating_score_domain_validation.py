@@ -10,6 +10,7 @@ import pytest
 from core.rating_identity import RatingIdentity, canonical_rating_path
 from core.rating_service import RatingScanError, RatingService
 from models.project import Project
+from models.qcmodule import QCModule
 from models.rating import Rating
 
 
@@ -114,3 +115,29 @@ def test_schema_v3_save_and_load_accept_values_from_the_saved_score_domain(
     path = service.save_rating(_rating(score_value, allowed_values))
 
     assert service.load_rating(path).scores["1"] == score_value
+
+
+def test_save_still_rejects_an_integer_score_outside_its_saved_domain(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path)
+    service = RatingService(project)
+    target = service.save_rating(_rating("Good"))
+    original_bytes = target.read_bytes()
+
+    with pytest.raises(ValueError, match="score.*1"):
+        service.save_rating(_rating(9, "1,2,3"))
+
+    assert target.read_bytes() == original_bytes
+
+
+def test_integer_score_value_in_a_saved_file_reads_as_text_in_the_module(
+    tmp_path: Path,
+) -> None:
+    service = RatingService(_project(tmp_path))
+
+    path = service.save_rating(_rating(2, "1,2,3"))
+
+    module = QCModule.from_legacy_dict(service.load_rating_payload(path))
+
+    assert module.scores["1"].value == "2"

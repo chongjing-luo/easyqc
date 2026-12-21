@@ -89,6 +89,16 @@ source .venv/bin/activate      # Linux / macOS
 pip install -r requirements.txt
 ```
 
+### 可选：Docker 应用镜像（Linux，X11 转发）
+
+Docker 镜像是可选的构建产物，不是日常桌面交付方式；原生安装包与源码虚拟环境仍是主路径。它只面向 Linux x86_64 宿主机上的 X11 转发显示，不带外部查看器，也没有推送或 CI 流程。在仓库根目录构建：
+
+```bash
+python build.py --docker-image      # 产出本地标签 easyqc:<EASYQC_VERSION>，从不推送
+```
+
+构建上下文由 `.dockerignore` 白名单限制为运行时文件，仓库里的 `projects/`、`projects.json` 等真实数据不会进入镜像；脚本构建后会在一次性容器里验证这一点并做 offscreen 冒烟。`docker run` 的启动命令、已验证与**未验证**的范围（真实 X11 会话中的启动尚未验证）见[安装与项目管理](docs/guide/04-installation-and-project-management.md)的 1.2 节。
+
 ### Windows 特别说明
 
 - 推荐使用 [Python 官方安装包](https://www.python.org/downloads/)（勾选 "Add Python to PATH"）
@@ -126,15 +136,19 @@ Table、QC 与项目配置现已通过同一个共享 Core 上下文接通真实
 query/load/export 已移出 GUI 线程。GUI 读取现有 JSON/CSV 权威事实，不会另建
 数据库。
 
-Qt GUI 的七个导航页依次为：跨项目设置、项目选择、质控名单导入、
-质控前名单、常量设置、质控模块和质控结果。首个页面集中管理当前 EasyQC
-安装的常量模板、质控模块模板和命令执行模式；它不会把模板隐式注入项目。
+左侧导航栏有六个页面：项目管理、常量设置、质控名单导入、质控总名单、
+质控模块和质控结果；左下角是"设置"和"工作日志"。"设置"管理当前 EasyQC
+安装的常量模板、质控模块模板、函数库、名单代码模板、质控窗口选项和界面语言；
+模板不会被隐式注入项目。
+
+完整的使用说明见[用户手册](docs/manual/README.md)：第 1、2 章为安装与一次完整流程，
+第 3–17 章按界面顺序说明每项功能和设置。
 
 ### CLI 模式（直接打开指定 QC 页面）
 
 ```bash
 ./start.sh <project> <module> <rater> <easyqcid>
-# 例：./start.sh DEMO FreeSurferQC rater1 sub-001
+# 例：./start.sh demo T1_QC rater1 sub-01_ses-01
 ```
 
 CLI 模式绕过主窗口，适合：
@@ -186,13 +200,13 @@ easyqc_<project>/
 
 | 常量名 | 示例值 | 用途 |
 |---|---|---|
-| `SUBJECTS_DIR` | `/data/DEMO/Freesurfer` | FreeSurfer 输出目录 |
+| `SUBJECTS_DIR` | `/data/study/freesurfer` | FreeSurfer 输出目录 |
 | `TEMPLATE_DIR` | `/data/templates` | 模板文件目录 |
 | `WB_VIEW` | `/usr/bin/wb_view` | wb_view 可执行文件路径 |
 
 常量在命令模板中通过占位符 `$变量名` / `${变量名}` / `{变量名}` 引用。
 
-Qt GUI 还可在 **跨项目设置 → 常量模板** 中保存常用起点，再在
+Qt GUI 还可在 **设置 → 常量模板** 中保存常用起点，再在
 **常量设置 → 从模板添加** 中复制到当前项目。复制前可以修改名称和值；
 复制成功后它就是普通的项目常量，与原模板完全脱离。模板不会自动应用、
 同步或参与 View 命令的变量解析。
@@ -212,7 +226,7 @@ Qt GUI 还可在 **跨项目设置 → 常量模板** 中保存常用起点，�
 | **名单筛选** | 限定哪些质控条目进入此模块 | `batch == "baseline"` |
 | **进程控制** | 切换质控条目时自动关闭上一进程 | `true` / `false` |
 
-常用模块可在 **跨项目设置 → 质控模块模板** 中创建、导入、编辑、导出和
+常用模块可在 **设置 → 质控模块模板** 中创建、导入、编辑、导出和
 删除，再从项目的 **质控模块 → 从模板添加** 复制。每次复制都会生成新的
 项目模块 ID；项目副本可独立编辑，后续模板修改不会回写项目。
 
@@ -334,15 +348,14 @@ freeview -v $SUBJECTS_DIR/{easyqcid}/mri/T1.mgz \
 | `${变量名}` | `${easyqcid}` | 质控总名单当前行 |
 | `{变量名}` | `{easyqcid}` | 同上 |
 
-每个模块保存一个命令模板；需要有序启动多个命令时，使用受支持的
-`MULTICMD` 形式表达一个命令计划。
+每个模块可以有多个命令组，质控时按顺序启动；每个命令组各自选择执行方式
+（见[用户手册第 9、10 章](docs/manual/09-modules.md)）。
 
 **执行边界**：
 
 - 不设置命令名称白名单或黑名单；
-- 新安装默认直接执行（`shell=False`）；
-- 用户可在 **跨项目设置 → 命令执行** 中明确选择 `shell=True`，以使用
-  管道、重定向、变量展开或命令串联；
+- 每个命令组各自选择执行方式：默认"直接执行"（`shell=False`）；需要管道、
+  重定向、变量展开或命令串联的命令组选"Shell"（`shell=True`）；
 - 该执行器负责命令解析、启动错误和进程生命周期，不是权限控制或沙箱。
   两种模式都以当前操作系统用户权限运行；Shell 模式还会让操作系统解释
   整条命令及替换后的值，因此命令模板应由本地用户审核。
@@ -393,12 +406,14 @@ ROUND(([age] - [baseline_age]) / 12, 1)
 ```
 
 - **运算符**：算术、比较、`AND`/`OR`/`NOT` 与文本连接 `&`；
-- **23 个封闭函数**：控制/空值、文本提取、数值和路径文本函数；
-- **安全边界**：不是完整 VBA，不接受 Python、SQL、正则、语句、对象、循环、
-  用户函数、文件、网络、Shell、`eval` 或 `exec`；
+- **41 个内置函数**：文本（含正则表达式）、路径、数值、统计、条件与空值，
+  函数表见[用户手册第 8 章](docs/manual/08-formula.md)；
+- **自定义函数**：可在"设置 → 函数库"中用 Python 编写，所有项目的公式都能调用；
+  它以 EasyQC 的权限在本机运行，不是沙箱；
+- **公式本身**不是完整 VBA，不接受语句、对象、循环、文件、网络、Shell、`eval` 或 `exec`；
 - **保存语义**：预览成功后只生成普通的新列；公式、AST、快捷模板状态和
   中间结果均不保存；
-- **数据范围**：导入页使用当前完整导入草稿；质控前名单和质控结果使用
+- **数据范围**：导入页使用当前完整导入草稿；质控总名单和质控结果使用
   权威质控总名单。只有尚无 `easyqcid` 的导入草稿可以创建该列，已有列不能覆盖。
 
 ---
@@ -563,7 +578,7 @@ PySide6/Qt、PyInstaller 等第三方组件保留各自许可证；公开发布�
 
 如果在研究中使用了 EasyQC，请引用：
 
-> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.2.0, 2026).
+> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.0, 2026).
 
 BibTeX：
 
@@ -573,7 +588,7 @@ BibTeX：
   title   = {EasyQC: A Configurable Workstation for Manual Visual Quality Control of MRI Data},
   year    = {2026},
   url     = {https://github.com/chongjing-luo/easyqc},
-  version = {1.2.0},
+  version = {1.4.0},
   license = {MIT}
 }
 ```

@@ -204,6 +204,8 @@ def install_candidate(
     and ``state`` below the requested root.  Any pre-activation failure leaves
     the previous activation bytes unchanged and retains staging evidence.
     Stable/system/PATH/network behavior is a separate Stage 6 contract.
+    The caller holds the transaction lease itself (see
+    ``RuntimeTransactionController``); this function does not acquire one.
     """
 
     manifest = request.manifest

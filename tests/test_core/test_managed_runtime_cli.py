@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+import core.managed_runtime_cli as managed_runtime_cli
 from core.managed_runtime import (
     ManagedRuntimeError,
     MaterializationRequest,
@@ -18,9 +19,14 @@ from core.managed_runtime import (
 )
 from core.managed_runtime_cli import (
     InstallerContext,
+    _acquire_verified_artifacts,
     load_trusted_manifest,
     main,
     parse_installer_arguments,
+)
+from core.managed_runtime_lock import (
+    TransactionLeaseContention,
+    acquire_transaction_lease,
 )
 from core.managed_runtime_platform import (
     HostPreflightSnapshot,
@@ -328,6 +334,85 @@ def _mutation_args(
     ]
 
 
+class FakeTransport:
+    """Serve canned artifact bytes and record every requested URL."""
+
+    def __init__(self, responses: dict[str, bytes]) -> None:
+        self.responses = responses
+        self.calls: list[str] = []
+
+    def stream(
+        self,
+        url: str,
+        *,
+        allowed_hosts: tuple[str, ...],
+        timeout_seconds: float,
+        maximum_bytes: int,
+    ):
+        self.calls.append(url)
+        data = self.responses[url]
+        midpoint = max(1, len(data) // 2)
+        yield data[:midpoint]
+        yield data[midpoint:]
+
+
+def _physical_filenames(manifest: ReleaseManifestV1) -> list[str]:
+    return [
+        manifest.uv.filename,
+        manifest.python.filename,
+        *(item.filename for item in manifest.artifacts),
+    ]
+
+
+def _online_payload(
+    root: Path,
+    version: str,
+) -> tuple[ReleaseManifestV1, FakeTransport]:
+    """Rewrite the offline payload as a stable manifest with HTTPS sources."""
+    offline = _payload(root, version)
+    filenames = _physical_filenames(offline)
+
+    def url(filename: str) -> str:
+        return f"https://files.example.org/{filename}"
+
+    record = offline.to_json_object()
+    record["sources"] = [
+        {
+            "artifact_filename": filename,
+            "https_urls": [url(filename)],
+            "allowed_hosts": ["files.example.org"],
+        }
+        for filename in filenames
+    ]
+    served = {url(filename): (root / filename).read_bytes() for filename in filenames}
+    record["required_free_bytes"] += sum(len(data) for data in served.values())
+    manifest = ReleaseManifestV1.from_json_object(record)
+    (root / "release-manifest.json").write_bytes(manifest.canonical_bytes)
+    return manifest, FakeTransport(served)
+
+
+def _online_args(payload: Path, manifest: ReleaseManifestV1) -> list[str]:
+    return [
+        "install",
+        "--manifest",
+        str(payload / "release-manifest.json"),
+        "--manifest-sha256",
+        manifest.sha256,
+    ]
+
+
+def _online_context(
+    install_root: Path,
+    tmp_path: Path,
+    transport: FakeTransport,
+    smoke: QueueSmoke,
+) -> InstallerContext:
+    return replace(
+        _context(install_root, tmp_path / "bin", smoke),
+        transport=transport,
+    )
+
+
 def test_trusted_stable_install_and_status_json_are_receipt_backed(
     tmp_path: Path,
 ) -> None:
@@ -413,6 +498,77 @@ def test_failed_update_preserves_pointer_then_repair_update_and_rollback_work(
     assert status["previous_release_id"] == manifest_v3.release_id
     assert status["generation"] == 4
     assert status["retained_failure_names"]
+
+
+class LeftoverStableAdapter(FakeStableAdapter):
+    """Leave one partial file and raise ``failure`` on the first materialization."""
+
+    def __init__(self, failure: BaseException) -> None:
+        self.failure = failure
+        self.calls = 0
+
+    def materialize(self, request: MaterializationRequest) -> MaterializationResult:
+        self.calls += 1
+        if self.calls == 1:
+            (request.version_root / "partial.bin").write_bytes(b"half-written")
+            raise self.failure
+        return super().materialize(request)
+
+
+@pytest.mark.parametrize("failure", ["materialize", "smoke", "interrupt"])
+def test_install_retry_after_failed_first_install_retains_leftover(
+    failure: str,
+    tmp_path: Path,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest = _payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    if failure == "smoke":
+        context = _context(install_root, tmp_path / "bin", QueueSmoke([False, True]))
+    else:
+        context = replace(
+            _context(install_root, tmp_path / "bin", QueueSmoke([True])),
+            adapter=LeftoverStableAdapter(
+                KeyboardInterrupt()
+                if failure == "interrupt"
+                else ManagedRuntimeError("injected materialization failure")
+            ),
+        )
+    argv = _mutation_args("install", payload, manifest)
+    final_root = install_root / "versions" / manifest.release_id
+
+    if failure == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            _run(argv, context)
+    else:
+        code, _stdout, stderr = _run(argv, context)
+        assert code == 1
+        assert failure in stderr
+
+    assert final_root.is_dir()
+    assert not (final_root / "install-receipt.json").exists()
+    status = json.loads(_run(["status", "--json"], context)[1])
+    assert status["incomplete_release_ids"] == [manifest.release_id]
+
+    code, stdout, stderr = _run(argv, context)
+
+    assert code == 0, stderr
+    assert "install complete" in stdout
+    assert stderr == ""
+    assert (final_root / "install-receipt.json").is_file()
+    retained = list(
+        (install_root / "versions").glob(f".staging-{manifest.release_id}-failed-*")
+    )
+    assert len(retained) == 1
+    if failure == "smoke":
+        assert (retained[0] / "smoke-report.json").is_file()
+    else:
+        assert (retained[0] / "partial.bin").read_bytes() == b"half-written"
+    status = json.loads(_run(["status", "--json"], context)[1])
+    assert status["installation_state"] == "ready"
+    assert status["valid_release_ids"] == [manifest.release_id]
+    assert status["incomplete_release_ids"] == []
+    assert status["retained_failure_names"] == [retained[0].name]
 
 
 def test_bad_hash_and_candidate_are_rejected_before_install_or_exposure_writes(
@@ -513,3 +669,315 @@ def test_trusted_manifest_loader_rejects_symlink_and_noncanonical_bytes(
     digest = _sha256(noncanonical.read_bytes())
     with pytest.raises(ManagedRuntimeError, match="canonical"):
         load_trusted_manifest(noncanonical, digest)
+
+
+def test_online_install_builds_missing_download_cache_under_absent_root(
+    tmp_path: Path,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest, transport = _online_payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    context = _online_context(install_root, tmp_path, transport, QueueSmoke([True]))
+    assert not install_root.exists()
+
+    code, stdout, stderr = _run(_online_args(payload, manifest), context)
+
+    assert code == 0, stderr
+    assert "install complete" in stdout
+    assert stderr == ""
+    cache = install_root / "downloads" / manifest.release_id
+    filenames = sorted(_physical_filenames(manifest))
+    assert sorted(item.name for item in cache.iterdir()) == filenames
+    for filename in filenames:
+        served = transport.responses[f"https://files.example.org/{filename}"]
+        assert (cache / filename).stat().st_size == len(served)
+        assert (cache / filename).read_bytes() == served
+    assert sorted(url.rsplit("/", 1)[-1] for url in transport.calls) == filenames
+
+
+def test_online_acquisition_reuses_verified_cache_without_transport(
+    tmp_path: Path,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest, transport = _online_payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    context = _online_context(install_root, tmp_path, transport, QueueSmoke([]))
+    paths = ManagedRuntimePaths(
+        target=TARGET,
+        scope="user",
+        install_root=str(install_root),
+        state_root=str(install_root / "state"),
+        transaction_lock=str(install_root / "state/transaction.lock"),
+    )
+
+    first = _acquire_verified_artifacts(paths, manifest, None, context)
+    downloads = list(transport.calls)
+    second = _acquire_verified_artifacts(paths, manifest, None, context)
+
+    assert len(downloads) == len(first.artifacts)
+    assert transport.calls == downloads
+    assert second == first
+
+
+def test_offline_install_leaves_no_download_cache(tmp_path: Path) -> None:
+    payload = tmp_path / "payload"
+    manifest = _payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    context = _context(install_root, tmp_path / "bin", QueueSmoke([True]))
+
+    _assert_success(_mutation_args("install", payload, manifest), context)
+
+    assert install_root.is_dir()
+    assert "downloads" not in {item.name for item in install_root.iterdir()}
+
+
+@pytest.mark.parametrize("obstruction", ["symlink", "regular-file"])
+def test_online_install_refuses_obstructed_download_cache_before_transport(
+    tmp_path: Path,
+    obstruction: str,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest, transport = _online_payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    downloads = install_root / "downloads"
+    symlink_target = tmp_path / "elsewhere"
+    install_root.mkdir()
+    if obstruction == "symlink":
+        symlink_target.mkdir()
+        try:
+            downloads.symlink_to(symlink_target, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlink creation is unavailable")
+    else:
+        downloads.write_bytes(b"not a directory")
+    entries_before = {
+        item.name: item.lstat().st_ino for item in install_root.iterdir()
+    }
+    context = _online_context(install_root, tmp_path, transport, QueueSmoke([True]))
+
+    code, _stdout, stderr = _run(_online_args(payload, manifest), context)
+
+    assert code == 1
+    assert stderr.startswith("easyqc-install: error: ")
+    # The message must name the obstructed directory itself, not a path below it.
+    assert stderr.rstrip("\n").endswith(str(downloads))
+    assert transport.calls == []
+    entries_after = {item.name: item.lstat().st_ino for item in install_root.iterdir()}
+    assert entries_after == entries_before
+    if obstruction == "symlink":
+        assert list(symlink_target.iterdir()) == []
+
+
+def test_online_install_builds_absent_ancestors_of_install_root(
+    tmp_path: Path,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest, transport = _online_payload(payload, "1.0.0")
+    install_root = tmp_path / "share" / "easyqc"
+    context = _online_context(install_root, tmp_path, transport, QueueSmoke([True]))
+    assert not install_root.parent.exists()
+
+    code, stdout, stderr = _run(_online_args(payload, manifest), context)
+
+    assert code == 0, stderr
+    assert "install complete" in stdout
+    cache = install_root / "downloads" / manifest.release_id
+    chain = (install_root.parent, install_root, install_root / "downloads", cache)
+    assert all(item.is_dir() and not item.is_symlink() for item in chain)
+    filenames = sorted(_physical_filenames(manifest))
+    assert sorted(item.name for item in cache.iterdir()) == filenames
+    for filename in filenames:
+        served = transport.responses[f"https://files.example.org/{filename}"]
+        assert (cache / filename).read_bytes() == served
+    assert sorted(url.rsplit("/", 1)[-1] for url in transport.calls) == filenames
+
+
+class RecordingWindowsPathAdapter:
+    """In-memory Windows PATH recording every read and every write."""
+
+    def __init__(self) -> None:
+        self.value = ""
+        self.reads: list[str] = []
+        self.writes: list[str] = []
+
+    def read_path(self, scope: str) -> str:
+        assert scope in {"user", "system"}
+        self.reads.append(self.value)
+        return self.value
+
+    def write_path(self, scope: str, value: str) -> None:
+        assert scope in {"user", "system"}
+        self.writes.append(value)
+        self.value = value
+
+
+def _observe_launcher_install(
+    monkeypatch: pytest.MonkeyPatch,
+    install_root: Path,
+) -> list[tuple[bool, list[str] | None]]:
+    """Count launcher installations with the lease and report state at each."""
+
+    observations: list[tuple[bool, list[str] | None]] = []
+    real_install_stable_launchers = managed_runtime_cli.install_stable_launchers
+
+    def install_stable_launchers(paths: ManagedRuntimePaths, **kwargs: object) -> object:
+        try:
+            with acquire_transaction_lease(paths):
+                lease_held = False
+        except TransactionLeaseContention:
+            lease_held = True
+        logs = install_root / "state" / "logs"
+        observations.append(
+            (
+                lease_held,
+                (
+                    sorted(item.name for item in logs.iterdir())
+                    if logs.exists()
+                    else None
+                ),
+            )
+        )
+        return real_install_stable_launchers(paths, **kwargs)
+
+    monkeypatch.setattr(
+        managed_runtime_cli, "install_stable_launchers", install_stable_launchers
+    )
+    return observations
+
+
+def test_install_prepares_launchers_once_under_lease_before_any_report(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload_v1 = tmp_path / "payload-v1"
+    payload_v2 = tmp_path / "payload-v2"
+    manifest_v1 = _payload(payload_v1, "1.0.0")
+    manifest_v2 = _payload(payload_v2, "2.0.0")
+    install_root = tmp_path / "install"
+    context = replace(
+        _context(install_root, tmp_path / "bin", QueueSmoke([True, True])),
+        environment_path="/usr/bin",
+    )
+    observations = _observe_launcher_install(monkeypatch, install_root)
+
+    code, stdout, stderr = _run(
+        _mutation_args("install", payload_v1, manifest_v1),
+        context,
+    )
+
+    assert code == 0, stderr
+    # The PATH hint is still printed, once the transaction has finished.
+    warning, completion = stdout.split("\n")[:2]
+    assert warning.startswith(
+        "warning: launcher exposure directory is not on PATH; add "
+    )
+    assert warning.endswith(" to a new shell")
+    assert completion.startswith(
+        f"install complete: release={manifest_v1.release_id} generation=1 log="
+    )
+    _assert_success(_mutation_args("update", payload_v2, manifest_v2), context)
+    _assert_success(["rollback"], context)
+
+    # Launchers are prepared for ``install`` alone, exactly once, while the
+    # lease is held and before the transaction report directory exists.
+    assert observations == [(True, None)]
+
+
+def test_install_with_held_lease_never_prepares_launchers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest = _payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    exposure = tmp_path / "bin"
+    path_adapter = RecordingWindowsPathAdapter()
+    context = replace(
+        _context(install_root, exposure, QueueSmoke([True])),
+        windows_path_adapter=path_adapter,
+    )
+    observations = _observe_launcher_install(monkeypatch, install_root)
+    assert context.path_resolver is not None
+    paths = context.path_resolver(TARGET, "user")
+
+    with acquire_transaction_lease(paths):
+        code, stdout, stderr = _run(
+            _mutation_args("install", payload, manifest),
+            context,
+        )
+
+    assert code == 1
+    assert "already held" in stderr
+    assert stdout == ""
+    assert observations == []
+    assert not (install_root / "bin").exists()
+    assert not exposure.exists()
+    assert (path_adapter.reads, path_adapter.writes, path_adapter.value) == (
+        [],
+        [],
+        "",
+    )
+
+
+def test_launcher_failure_during_install_writes_no_transaction_report(
+    tmp_path: Path,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest = _payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    context = _context(install_root, tmp_path / "bin", QueueSmoke([]))
+    record = install_root / "state" / "scope-state.json"
+    record.parent.mkdir(parents=True)
+    record.write_bytes(b"not canonical JSON")
+
+    code, stdout, stderr = _run(
+        _mutation_args("install", payload, manifest),
+        context,
+    )
+
+    # The launcher failure is reported as is; only the lease touched state.
+    assert code == 1
+    assert stderr == (
+        "easyqc-install: error: scope state is not valid canonical JSON\n"
+    )
+    assert stdout == ""
+    assert sorted(item.name for item in (install_root / "state").iterdir()) == [
+        "scope-state.json",
+        "transaction.lock",
+    ]
+    assert not (install_root / "versions").exists()
+
+
+def test_install_fails_loud_when_the_transaction_skipped_launchers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = tmp_path / "payload"
+    manifest = _payload(payload, "1.0.0")
+    install_root = tmp_path / "install"
+    context = _context(install_root, tmp_path / "bin", QueueSmoke([]))
+
+    class SkippingController:
+        def install(
+            self,
+            request: object,
+            *,
+            prepare_installation: object = None,
+        ) -> None:
+            return None
+
+    monkeypatch.setattr(
+        managed_runtime_cli, "_controller", lambda _context: SkippingController()
+    )
+
+    code, stdout, stderr = _run(
+        _mutation_args("install", payload, manifest),
+        context,
+    )
+
+    assert code == 1
+    assert stderr == (
+        "easyqc-install: error: install finished without preparing "
+        "stable launchers\n"
+    )
+    assert stdout == ""

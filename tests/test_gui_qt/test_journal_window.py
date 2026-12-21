@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytest
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.app_services import build_app_services
 from core.configuration_service import ConfigurationService
@@ -45,6 +45,25 @@ def journal_setup(qtbot, tmp_path):
     journal = JournalService(author="lcj", clock=_Clock())
     holder = {"project": project}
     window = QtJournalWindow(journal, lambda: holder["project"], settings=QSettings())
+    qtbot.addWidget(window)
+    window.show()
+    return window, journal, project, holder
+
+
+@pytest.fixture
+def journal_setup_isolated(qtbot, tmp_path):
+    """Like ``journal_setup``, but the window saves its own settings in ``tmp_path``.
+
+    ``journal_setup`` hands the window the default ``QSettings``. Once any test
+    has applied the EasyQC theme, that object belongs to the user's own settings
+    file, and closing the window sets the geometry key there.
+    """
+
+    project = _project(tmp_path)
+    journal = JournalService(author="lcj", clock=_Clock())
+    holder = {"project": project}
+    settings = QSettings(str(tmp_path / "journal_window.ini"), QSettings.Format.IniFormat)
+    window = QtJournalWindow(journal, lambda: holder["project"], settings=settings)
     qtbot.addWidget(window)
     window.show()
     return window, journal, project, holder
@@ -142,23 +161,306 @@ def test_edit_and_delete_manual_entries(journal_setup, monkeypatch):
     assert journal.load(project) == ()
 
 
-def test_edit_conflict_reloads_instead_of_overwriting(journal_setup, monkeypatch):
-    window, journal, project, _holder = journal_setup
+def _editor_values(window) -> tuple:
+    """The five editor fields as the user sees them."""
+
+    return (
+        window.type_combo.currentData(),
+        window.title_edit.text(),
+        window.ids_edit.text(),
+        window.module_edit.text(),
+        window.text_edit.toPlainText(),
+    )
+
+
+def _discard(*_args, **_kwargs):
+    return QMessageBox.StandardButton.Discard
+
+
+def _record_dialogs(monkeypatch) -> list[str]:
+    """Answer every dialog automatically; return the warnings that were shown.
+
+    A failed assertion can leave a draft open. pytest-qt then closes the window
+    before undoing the patches, and a real "discard?" dialog would block.
+    """
+
+    warnings: list[str] = []
+    monkeypatch.setattr(QMessageBox, "question", _discard)
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text)
+    )
+    return warnings
+
+
+def _edit_entry_changed_by_someone_else(journal_setup_isolated, monkeypatch, other_write):
+    """Open the editor on an entry, then let ``other_write`` change it on disk."""
+
+    window, journal, project, _holder = journal_setup_isolated
+    entry = journal.add(project, tag="note", title="mine", text="stored text")
+    window.reload()
+    window.select_entry(entry.id)
+    window.edit_selected()
+    other_write(journal, project, entry)
+    return window, journal, project
+
+
+def test_edit_conflict_warns_and_keeps_the_editor_open(journal_setup_isolated, monkeypatch):
+    def change(journal, project, entry):
+        journal.update(project, entry, tag="issue", title="theirs")
+
+    window, journal, project = _edit_entry_changed_by_someone_else(
+        journal_setup_isolated, monkeypatch, change
+    )
+    warnings = _record_dialogs(monkeypatch)
+    # The user's own typing, in every field.
+    window.type_combo.setCurrentIndex(window.type_combo.findData("meeting"))
+    window.title_edit.setText("mine v2")
+    window.ids_edit.setText("SUB001")
+    window.module_edit.setText("AnatQC")
+    window.text_edit.setPlainText("typed by the user")
+    draft = _editor_values(window)
+    assert draft == ("meeting", "mine v2", "SUB001", "AnatQC", "typed by the user")
+
+    assert not window.save_edit()
+
+    assert len(warnings) == 1
+    assert "已被他人修改" in warnings[0] and "未保存" in warnings[0]
+    assert "已重新载入" not in warnings[0]  # the editor is still open
+    assert journal.load(project)[0].title == "theirs"
+    assert window.editing
+    assert _editor_values(window) == draft
+
+    # The other person's version is still on disk, so saving again warns again.
+    assert not window.save_edit()
+    assert len(warnings) == 2 and warnings[1] == warnings[0]
+    assert journal.load(project)[0].title == "theirs"
+    assert window.editing
+    assert _editor_values(window) == draft
+
+    # The user can still copy their own words out of the editor.
+    clipboard = QApplication.clipboard()
+    previous = clipboard.text()
+    window.text_edit.selectAll()
+    window.text_edit.copy()
+    try:
+        assert clipboard.text() == "typed by the user"
+    finally:
+        clipboard.setText(previous)
+
+    # Declining to discard keeps the draft and the editor.
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_a, **_k: QMessageBox.StandardButton.Cancel
+    )
+    assert not window.cancel_edit()
+    assert window.editing
+    assert _editor_values(window) == draft
+
+    # Only an explicit discard leaves the editor, and the list then shows the
+    # other person's version.
+    monkeypatch.setattr(QMessageBox, "question", _discard)
+    assert window.cancel_edit()
+    assert not window.editing
+    assert [entry.title for entry in window.visible_entries] == ["theirs"]
+    assert window.view_title_label.text() == "theirs"
+
+
+def test_edit_conflict_warning_tells_the_way_out(journal_setup_isolated, monkeypatch):
+    def change(journal, project, entry):
+        journal.update(project, entry, tag="issue", title="theirs")
+
+    window, journal, project = _edit_entry_changed_by_someone_else(
+        journal_setup_isolated, monkeypatch, change
+    )
+    warnings = _record_dialogs(monkeypatch)
+    questions: list[str] = []
+    answer = {"button": QMessageBox.StandardButton.Cancel}
+
+    def ask(_parent, _title, text, *_args, **_kwargs):
+        questions.append(text)
+        return answer["button"]
+
+    monkeypatch.setattr(QMessageBox, "question", ask)
+    window.title_edit.setText("mine v2")
+    draft = _editor_values(window)
+
+    assert not window.save_edit()
+
+    # The warning names the problem first, then the way out.
+    (warning,) = warnings
+    assert warning == (
+        "这条记录已被他人修改，本次修改未保存\n"
+        "要保留你的修改：先复制编辑框里的内容，点“取消”退出编辑，再重新打开这条记录"
+        "（若它已被删除就新建一条），粘贴后保存。"
+    )
+
+    # The editor is still open with the draft, so the user can copy it; the
+    # list still shows what it showed before the conflict.
+    assert window.editing
+    assert _editor_values(window) == draft
+    assert [entry.title for entry in window.visible_entries] == ["mine"]
+
+    # "Cancel" on a changed draft asks before dropping it.
+    assert not window.cancel_edit()
+    assert questions == ["放弃尚未保存的记录？"]
+    assert window.editing
+    assert _editor_values(window) == draft
+
+    # Confirming the discard leaves the editor, and the list is refreshed.
+    answer["button"] = QMessageBox.StandardButton.Discard
+    assert window.cancel_edit()
+    assert questions == ["放弃尚未保存的记录？"] * 2
+    assert not window.editing
+    assert [entry.title for entry in window.visible_entries] == ["theirs"]
+    assert [entry.title for entry in journal.load(project)] == ["theirs"]
+
+
+def test_edit_conflict_warning_is_english_in_english_mode(
+    journal_setup_isolated, monkeypatch
+):
+    def change(journal, project, entry):
+        journal.update(project, entry, tag="issue", title="theirs")
+
+    window, _journal, _project = _edit_entry_changed_by_someone_else(
+        journal_setup_isolated, monkeypatch, change
+    )
+    warnings = _record_dialogs(monkeypatch)
+    language = get_or_create_language_controller()
+    language.set_language("en")
+    try:
+        window.title_edit.setText("mine v2")
+        assert not window.save_edit()
+
+        # A shown message box has its text translated line by line.
+        (warning,) = warnings
+        assert language.translate_source(warning) == (
+            "This entry was changed by someone else; this change was not saved\n"
+            "To keep your changes: first copy the text in the editor, click \"Cancel\" "
+            "to leave the editor, open this entry again (add a new entry if it was "
+            "deleted), then paste and save."
+        )
+        assert window.editing
+        assert window.title_edit.text() == "mine v2"
+    finally:
+        language.set_language("zh_CN")
+
+
+def test_edit_conflict_with_a_deleted_entry_keeps_the_draft(journal_setup_isolated, monkeypatch):
+    def delete(journal, project, entry):
+        journal.delete(project, entry)
+
+    window, journal, project = _edit_entry_changed_by_someone_else(
+        journal_setup_isolated, monkeypatch, delete
+    )
+    warnings = _record_dialogs(monkeypatch)
+    window.text_edit.setPlainText("typed by the user")
+
+    assert not window.save_edit()
+
+    assert len(warnings) == 1 and "已被他人删除" in warnings[0]
+    assert journal.load(project) == ()
+    assert window.editing
+    assert window.text_edit.toPlainText() == "typed by the user"
+
+    assert window.cancel_edit()
+    assert not window.editing
+    assert window.visible_entries == ()
+
+
+def test_edit_conflict_leaving_for_another_entry_shows_the_other_version(
+    journal_setup_isolated, monkeypatch
+):
+    window, journal, project, _holder = journal_setup_isolated
+    _record_dialogs(monkeypatch)
+    mine = journal.add(project, tag="note", title="mine")
+    other = journal.add(project, tag="note", title="other")
+    window.reload()
+    window.select_entry(mine.id)
+    window.edit_selected()
+    journal.update(project, mine, tag="note", title="theirs")
+    window.title_edit.setText("mine v2")
+    assert not window.save_edit()
+
+    # Choosing another entry asks before it drops the draft.
+    asked: list[int] = []
+
+    def discard(*_a, **_k):
+        asked.append(1)
+        return QMessageBox.StandardButton.Discard
+
+    monkeypatch.setattr(QMessageBox, "question", discard)
+    assert window.select_entry(other.id)
+
+    assert len(asked) == 1
+    assert not window.editing
+    assert [entry.title for entry in window.visible_entries] == ["other", "theirs"]
+    assert window.view_title_label.text() == "other"
+
+
+def test_edit_conflict_closing_the_window_asks_first(journal_setup_isolated, monkeypatch):
+    def change(journal, project, entry):
+        journal.update(project, entry, tag="note", title="theirs")
+
+    window, _journal, _project = _edit_entry_changed_by_someone_else(
+        journal_setup_isolated, monkeypatch, change
+    )
+    _record_dialogs(monkeypatch)
+    window.title_edit.setText("mine v2")
+    assert not window.save_edit()
+
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_a, **_k: QMessageBox.StandardButton.Cancel
+    )
+    window.close()
+    assert window.isVisible() and window.editing
+    assert window.title_edit.text() == "mine v2"
+
+    monkeypatch.setattr(QMessageBox, "question", _discard)
+    window.close()
+    assert not window.isVisible()
+    assert [entry.title for entry in window.visible_entries] == ["theirs"]
+
+
+def test_edit_conflict_saves_once_the_other_change_is_undone(journal_setup_isolated, monkeypatch):
+    window, journal, project, _holder = journal_setup_isolated
+    _record_dialogs(monkeypatch)
     entry = journal.add(project, tag="note", title="mine")
     window.reload()
     window.select_entry(entry.id)
     window.edit_selected()
-    journal.update(project, entry, tag="note", title="theirs")
-    warnings: list[str] = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, text: warnings.append(text))
-
+    theirs = journal.update(project, entry, tag="note", title="theirs")
     window.title_edit.setText("mine v2")
     assert not window.save_edit()
 
-    assert warnings and "已被他人修改" in warnings[0]
-    assert journal.load(project)[0].title == "theirs"
+    # The other person puts the entry back, so this save goes through.
+    journal.update(project, theirs, tag="note", title="mine")
+    assert window.save_edit()
+
+    (saved,) = journal.load(project)
+    assert saved.id == entry.id and saved.title == "mine v2"
     assert not window.editing
-    assert window.view_title_label.text() == "theirs"
+    assert window.view_title_label.text() == "mine v2"
+    assert [item.title for item in window.visible_entries] == ["mine v2"]
+
+
+def test_validation_error_while_editing_stays_inline_without_a_dialog(journal_setup_isolated, monkeypatch):
+    window, journal, project, _holder = journal_setup_isolated
+    monkeypatch.setattr(QMessageBox, "question", _discard)
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda *_a, **_k: pytest.fail("a validation error opened a dialog")
+    )
+    entry = journal.add(project, tag="note", title="mine")
+    window.reload()
+    window.select_entry(entry.id)
+    window.edit_selected()
+    window.title_edit.clear()
+
+    assert not window.save_edit()
+
+    assert window.editing
+    assert window.edit_error_label.text() == "请填写标题"
+    assert journal.load(project) == (entry,)
+
+    assert window.cancel_edit()
 
 
 def test_search_and_type_filter(journal_setup):
@@ -304,8 +606,12 @@ def test_staging_steps_are_merged_into_one_journal_entry(qtbot, tmp_path, monkey
         )
     )
     assert page.delete_draft_rows_by_filter(expression)
+    # Tidying the draft is done on the worker: wait for each change.
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
     assert page.delete_draft_columns(("tmp",))
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
     assert page.insert_blank_draft_row(after_position=None)
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
     assert page.journal_steps == (
         "按条件删除 1 行：[fd] > 0.5",
         "删除变量 tmp",
@@ -314,6 +620,9 @@ def test_staging_steps_are_merged_into_one_journal_entry(qtbot, tmp_path, monkey
     page.delete_draft_rows_by_filter(
         FilterExpression(groups=(FilterGroup("g2", "all", (FilterCondition("easyqcid", "isna", None, "c2"),)),))
     )
+    # Tidying the draft asked for a background match recalculation; writing
+    # is refused until it has arrived.
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
 
     page.apply_draft()
     qtbot.waitUntil(lambda: not page.task_controller.busy, timeout=3000)

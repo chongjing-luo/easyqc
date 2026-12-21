@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -9,6 +11,9 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
 )
+
+from gui_qt.i18n import LanguageController, translate_ui_text
+from models.qcmodule import Score
 
 
 def sync_score_table_height(table: QTableWidget) -> int:
@@ -110,8 +115,93 @@ def update_score_move_actions(
     down.setEnabled(selected and row < table.rowCount() - 1)
 
 
+# What a new score row shows before it is edited. It becomes rating data once
+# the module is saved, so it is English whatever the interface language is
+# (the user asked for this on 2026-12-19; before it followed the interface).
+DEFAULT_SCORE_ROW: tuple[str, str] = ("Quality", "Poor,Fair,Good")
+
+
+def default_score_row(language: LanguageController) -> tuple[str, str]:
+    """Return the starter score row, the same in every interface language.
+
+    The values are never translated again afterwards. ``language`` is still
+    taken so that both editors that add score rows call this the same way.
+    """
+
+    if not isinstance(language, LanguageController):
+        raise TypeError("default score row requires LanguageController")
+    return DEFAULT_SCORE_ROW
+
+
+# Which of the manual's rules a refused spelling breaks; shown in the message.
+_REVERSED_RANGE = "范围的结束不能小于起始，例如 0-4"
+_NOT_A_COUNT = "数量必须是正整数，例如 4 表示 1 到 4"
+_BROKEN_OPTIONS = "用英文逗号分隔的选项不能为空、不能重复，也不能含换行"
+# A count written with a minus sign: Score.PATTERNS has no pattern for it.
+_NEGATIVE_COUNT = re.compile(r"-\s*\d+")
+# At most this many options come out of a range or a count, so that a mistyped
+# count such as 44444444 is refused instead of expanded.
+MAX_SCORE_OPTIONS = 1000
+_TOO_MANY_OPTIONS = f"范围或数量最多 {MAX_SCORE_OPTIONS} 个选项"
+
+
+def _refused_options(row: int, value: str, reason: str) -> ValueError:
+    return ValueError(
+        translate_ui_text(f"第 {row} 行评分项的分值“{value}”无效：{reason}")
+    )
+
+
+def score_options_text(row: int, text: str) -> str:
+    """Return the stored option list for the values cell of one rating item.
+
+    ``row`` is the number of the score row as the person sees it (from 1).
+    The manual promises three spellings, which ``Score.parse_num`` expands: a
+    range such as ``0-4``, a count such as ``4`` (1 to 4), and options
+    separated by commas. One option that is neither, such as ``Done``, and an
+    empty cell are returned unchanged. A spelling that looks like one of the
+    three but is not (``5-1``, ``0``, ``a,,b``, ``a,a``) raises ``ValueError``
+    naming the row and the text: stored as typed, it would be one button
+    called ``5-1``. A range or a count is also refused when it would give
+    more than ``MAX_SCORE_OPTIONS`` options, before anything is expanded.
+    """
+
+    value = text.strip()
+    if not value:
+        return ""
+    if "," not in value:
+        # Judge a range or a count by its numbers before parse_num expands it.
+        numbers = re.fullmatch(Score.PATTERNS["range"], value)
+        if numbers is not None:
+            count = int(numbers.group(2)) - int(numbers.group(1)) + 1
+        else:
+            numbers = re.fullmatch(Score.PATTERNS["single"], value)
+            count = int(numbers.group(1)) if numbers is not None else None
+        if count is not None and count > MAX_SCORE_OPTIONS:
+            raise _refused_options(row, value, _TOO_MANY_OPTIONS)
+    parsed = Score.parse_num(value)
+    if isinstance(parsed, list):
+        return ",".join(parsed)
+    if isinstance(parsed, str):
+        return parsed
+    # parse_num refused the text: tell which of its rules it breaks.
+    if "," in value:
+        reason = _BROKEN_OPTIONS
+    elif re.fullmatch(Score.PATTERNS["range"], value):
+        reason = _REVERSED_RANGE
+    elif (
+        re.fullmatch(Score.PATTERNS["single"], value)
+        or _NEGATIVE_COUNT.fullmatch(value)
+    ):
+        reason = _NOT_A_COUNT
+    else:
+        return value
+    raise _refused_options(row, value, reason)
+
+
 __all__ = [
+    "default_score_row",
     "move_score_row",
+    "score_options_text",
     "sync_score_table_height",
     "update_score_move_actions",
 ]

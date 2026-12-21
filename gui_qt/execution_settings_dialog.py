@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.code_executor import CodeExecutor
+from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import LanguageController
 from gui_qt.theme import CONTROL_SPACING, CONTENT_MARGIN, SECTION_SPACING
 
@@ -76,7 +77,7 @@ class ViewerExecutionSettingsDialog(QDialog):
         self.settings = settings
         self.language = language
         self.setObjectName("viewerExecutionSettingsDialog")
-        self.setModal(True)
+        make_independent(self)
         self.setMinimumWidth(520)
 
         layout = QVBoxLayout(self)

@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from threading import Event, get_ident
+from uuid import uuid4
 
 import pandas as pd
+import pytest
 from shiboken6 import isValid
-from PySide6.QtCore import QObject, QSettings, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -26,12 +28,15 @@ from PySide6.QtWidgets import (
 )
 
 from core.app_services import build_app_services
+from core.configuration_service import ConfigurationError
 from core.project_context_service import ProjectContextError
 from core.qc_workflow_service import QcWorkflowService
 from models.qcmodule import QCModule
 from gui_qt.application import build_product_window
 from gui_qt.i18n import LanguageController, get_or_create_language_controller
 from gui_qt.main_window import QtMainWindow
+from gui_qt.missing_rater_dialog import QtMissingRaterDialog
+from gui_qt.qc_preferences import auto_open_viewer_on_start
 from gui_qt.qc_results_page import QtQcResultsPage
 from models.table_view_state import (
     ColumnViewState,
@@ -261,9 +266,9 @@ def test_qt_main_window_uses_seven_direct_navigation_pages(qtbot, tmp_path) -> N
     assert window.config_workspace.configuration is services.configuration_service
     assert _primary_navigation_labels(window) == [
         "项目管理",
+        "常量设置",
         "质控名单导入",
         "质控总名单",
-        "常量设置",
         "质控模块",
         "质控结果",
     ]
@@ -311,9 +316,9 @@ def test_qt_main_window_navigation_switches_exact_page(qtbot, tmp_path) -> None:
 
     assert window.direct_pages == (
         window.project_page,
+        window.constants_page,
         window.qc_list_import_page,
         window.pre_qc_list_page,
-        window.constants_page,
         window.modules_page,
         window.results_page,
         window.cross_project_settings_page,
@@ -382,9 +387,9 @@ def test_runtime_language_switch_updates_seven_pages_and_preserves_context(
     assert window.language.language == "en"
     assert _primary_navigation_labels(window) == [
         "Project management",
+        "Constants",
         "QC list import",
         "Master QC list",
-        "Constants",
         "QC modules",
         "QC results",
     ]
@@ -526,10 +531,12 @@ def test_cross_project_settings_page_opens_without_execution_tab(qtbot, tmp_path
     language.set_language("en")
     assert window.project_navigation_label.text() == "Project management"
     assert window.settings_button.text() == "Settings"
-    assert [page.tabs.tabText(index) for index in range(4)] == [
+    assert [page.tabs.tabText(index) for index in range(page.tabs.count())] == [
         "Constant templates",
         "QC module templates",
         "Function library",
+        "List code",
+        "QC window",
         "Language",
     ]
 
@@ -563,6 +570,59 @@ def test_master_list_python_tab_writes_columns_and_journals_code(qtbot, tmp_path
         lambda: "site_lower" in {profile.name for profile in workspace.service.profiles},
         timeout=5000,
     )
+
+
+def test_generated_column_scrolls_into_view_in_the_master_list(qtbot, tmp_path) -> None:
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE")
+    config = services.configuration_service
+    frame = config.subjects()
+    for index in range(12):
+        frame[f"long column name {index}"] = [f"some value {index}"] * len(frame)
+    config.replace_subjects(frame)
+    window = build_product_window(services)
+    qtbot.addWidget(window)
+    window.resize(1100, 760)
+    window.show()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    window.navigation.setCurrentRow(window.pre_qc_list_page_index)
+    workspace = window.table_workspace
+    table = workspace.table_view
+    qtbot.wait(20)
+    assert table.horizontalScrollBar().value() == 0
+
+    dialog = workspace.open_derived_column_dialog()
+    dialog.name_edit.setText("flag")
+    dialog.editor.set_formula('"yes"')
+    qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
+    qtbot.waitUntil(
+        lambda: "flag" in workspace.table_model.column_names(), timeout=5000
+    )
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+    qtbot.wait(20)
+
+    section = list(workspace.table_model.column_names()).index("flag")
+    left = table.horizontalHeader().sectionViewportPosition(section)
+    assert 0 <= left < table.viewport().width()
+    assert table.horizontalScrollBar().value() > 0
+
+
+def test_stretched_last_column_width_is_not_stored_in_the_view(qtbot, tmp_path) -> None:
+    window, _services = _window(qtbot, tmp_path)
+    window.navigation.setCurrentRow(window.pre_qc_list_page_index)
+    workspace = window.table_workspace
+    qtbot.wait(20)
+    columns = [str(column) for column in workspace.table_model.column_names()]
+    last = columns[-1]
+    header = workspace.table_view.horizontalHeader()
+    # Few columns: the last one fills the rest of the table.
+    assert header.sectionSize(columns.index(last)) > 300
+
+    captured = dict(
+        workspace._columns_with_current_widths(workspace.applied_state.columns).widths
+    )
+    assert last not in captured
+    assert "site" in captured or last == "site"
 
 
 def test_results_python_tab_adds_view_only_columns_until_refresh(qtbot, tmp_path) -> None:
@@ -693,14 +753,9 @@ def test_all_seven_pages_have_no_untranslated_chinese_in_english_mode(
     for index, page in enumerate(window.direct_pages):
         window.navigation.setCurrentRow(index)
         qtbot.wait(1)
-        values = sorted(
-            {
-                text
-                for text in _presentation_texts(page)
-                if any("\u3400" <= char <= "\u9fff" for char in text)
-                and text != "中文"
-            }
-        )
+        # Chinese characters and full-width punctuation such as "、" or "："
+        # (the language switch's own "中文" label is meant to stay).
+        values = [text for text in _chinese_texts(page) if text != "中文"]
         if values:
             untranslated[index] = values
 
@@ -1513,13 +1568,10 @@ def test_module_rows_are_the_sole_visible_qc_launch_and_use_exact_module_name(
     assert window.qc_controller.windowTitle() == (
         f"EasyQC · FuncQC · rater2 · {window.qc_workspace.workflow.current_easyqcid}[*]"
     )
-    assert window.qc_controller.centralWidget() is window.qc_controller.splitter
-    assert window.qc_controller.splitter.orientation() == Qt.Vertical
-    assert window.qc_controller.splitter.widget(0) is window.qc_workspace
-    assert (
-        window.qc_controller.splitter.widget(1)
-        is window.qc_controller.command_output_panel
-    )
+    central = window.qc_controller.centralWidget().layout()
+    assert central.itemAt(0).widget() is window.qc_workspace
+    assert central.itemAt(1).widget() is window.qc_controller.command_output_panel
+    assert window.qc_controller.command_output_panel.status_only
     assert window.qc_controller.isVisible()
     assert window.module_combo.currentData() == "FuncQC"
     assert window.config_workspace._selected_module_name == "FuncQC"
@@ -1746,6 +1798,327 @@ def test_main_close_is_blocked_while_module_filter_save_is_running(
     )
     assert window.config_workspace.module_filter_summary.text() == "已筛选：1 条"
     assert window.close() is True
+
+
+def _idle_import_page(qtbot, page) -> None:
+    # Reading, searching, writing and tidying are followed by a debounced
+    # match recalculation; wait for that too, so nothing is left in flight.
+    qtbot.waitUntil(
+        lambda: not page.task_controller.busy
+        and not page.tag_controller.busy
+        and not page._match_stale,
+        timeout=3000,
+    )
+
+
+def _hold_on_worker(monkeypatch, target, name, *, seconds, static=False):
+    """Hold the calls of ``target.name`` that run off the GUI thread until
+    ``release`` is set (or ``seconds`` pass); calls on the GUI thread go
+    straight through. Returns (started, release, finished, errors): the last
+    is set once a held call returned, the one before lists what it raised."""
+    real = getattr(target, name)
+    gui_thread = get_ident()
+    started, release, finished = Event(), Event(), Event()
+    errors: list[BaseException] = []
+
+    def held(*args, **kwargs):
+        if get_ident() == gui_thread:
+            return real(*args, **kwargs)
+        started.set()
+        release.wait(seconds)
+        try:
+            return real(*args, **kwargs)
+        except Exception as exc:
+            errors.append(exc)
+            raise
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(target, name, staticmethod(held) if static else held)
+    return started, release, finished, errors
+
+
+@pytest.mark.parametrize("outcome", ["written", "failed"])
+def test_main_close_is_blocked_while_the_import_page_writes_the_list(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+    outcome,
+) -> None:
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_args, **_kwargs: QMessageBox.Yes
+    )
+    window, services = _window(qtbot, tmp_path)
+    page = window.config_workspace.subjects_tab
+    assert page.configuration is services.configuration_service
+    page._install_draft(pd.DataFrame({"easyqcid": ["SUB004"], "site": ["D"]}))
+    _idle_import_page(qtbot, page)
+    real_import = services.configuration_service.import_subjects
+    write_started, write_release, write_finished = Event(), Event(), Event()
+
+    def delayed_import(*args, **kwargs):
+        write_started.set()
+        try:
+            assert write_release.wait(10)
+            if outcome == "failed":
+                raise OSError("synthetic list write failure")
+            return real_import(*args, **kwargs)
+        finally:
+            write_finished.set()
+
+    monkeypatch.setattr(
+        services.configuration_service, "import_subjects", delayed_import
+    )
+    try:
+        assert page.apply_draft() is True
+        qtbot.waitUntil(write_started.is_set, timeout=3000)
+        assert page.task_controller.busy
+
+        first_close = window.close()
+        visible_after_first_close = window.isVisible()
+        close_feedback = window.shell_error_label.text()
+        page_feedback = page.error_text
+    finally:
+        write_release.set()
+    qtbot.waitUntil(write_finished.is_set, timeout=3000)
+    _idle_import_page(qtbot, page)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    assert first_close is False
+    assert visible_after_first_close
+    assert close_feedback == "名单写入正在完成，请稍候"
+    assert page_feedback == "名单写入正在完成，请稍候"
+    # The write was neither cancelled nor repeated: its own result is on show.
+    subjects = services.configuration_service.subjects()
+    if outcome == "written":
+        assert page.status_label.text() == "已写入质控总名单，共 4 条"
+        assert page.error_text == ""
+        assert subjects["easyqcid"].tolist() == [
+            "SUB001",
+            "SUB002",
+            "SUB003",
+            "SUB004",
+        ]
+        assert subjects["site"].tolist() == ["A", "B", "C", "D"]
+    else:
+        assert page.status_label.text() == "名单导入任务失败"
+        assert page.error_text == "synthetic list write failure"
+        assert subjects["easyqcid"].tolist() == ["SUB001", "SUB002", "SUB003"]
+    # The refused close left "please wait" in the main window. The write being
+    # over, the main window says nothing: the outcome is on show on the page.
+    assert window.shell_error_label.text() == ""
+    # Nothing in flight any more: closing goes through as before the fix.
+    assert window.close() is True
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "read",
+        "code",
+        "search",
+        "rename",
+        "match",
+        "insert_row",
+        "delete_rows",
+        "delete_columns",
+        "derive",
+        "python",
+        "tag",
+    ],
+)
+def test_main_close_goes_through_while_the_import_page_only_changes_the_draft(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+    operation,
+) -> None:
+    """Every list-import task that only changes the draft (T16 moved the
+    tidying onto the worker): closing the main window meanwhile asks nothing,
+    closes, and what the task delivers once the window is closed reaches
+    the page without an exception."""
+    import gui_qt.qc_list_import_page as import_page
+
+    prompts = []
+
+    def answer(_parent, _title, text, *_args, **_kwargs):
+        prompts.append(text)
+        return QMessageBox.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", answer)
+    window, services = _window(qtbot, tmp_path)
+    page = window.config_workspace.subjects_tab
+    table_path = services.configuration_service.current_project.table_dir / (
+        "easyqc_all.csv"
+    )
+    page._install_draft(
+        pd.DataFrame({"easyqcid": ["N1", "N2", "N3"], "site": ["A", "B", "A"]})
+    )
+    _idle_import_page(qtbot, page)
+    table_before = table_path.read_bytes()
+    before = page.draft
+    if operation == "match":
+        hold = _hold_on_worker(
+            monkeypatch, import_page, "match_import", seconds=8
+        )
+    else:
+        hold = _hold_on_worker(
+            monkeypatch,
+            import_page.QtQcListImportPage,
+            "_prepare_import_preview",
+            seconds=8,
+            static=True,
+        )
+    started, release, finished, errors = hold
+
+    def started_rename() -> bool:
+        dialog = page.open_rename_column_dialog()
+        assert dialog is not None
+        dialog.name_edit.setText("session")
+        qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+        return page._pending is not None and page._pending[1] == "rename"
+
+    def started_python() -> bool:
+        from core.python_table_session import PythonTableChanges
+
+        payload = (
+            page._draft_revision,
+            before.assign(flag=1).drop(columns=["site"]),
+            "df['flag'] = 1",
+            PythonTableChanges(
+                added=("flag",), dropped=("site",), rows_before=3, rows_after=3
+            ),
+        )
+        page._python_draft_applied(payload)
+        return page._pending is not None and page._pending[1] == "python"
+
+    def read_code() -> bool:
+        qtbot.mouseClick(page.code_mode_button, Qt.LeftButton)
+        page.code_editor.set_code(
+            "df = pd.DataFrame({'easyqcid': ['N4', 'N5']})"
+        )
+        return page.read_preview()
+
+    def read_text() -> bool:
+        qtbot.mouseClick(page.text_mode_button, Qt.LeftButton)
+        page.direct_text_edit.setPlainText("N4, N5")
+        page.single_column_name.setText("easyqcid")
+        return page.read_preview()
+
+    def started_derive() -> bool:
+        page._derived_draft_result = (
+            page._draft_revision,
+            "copy",
+            before.assign(copy="x"),
+            '"x"',
+        )
+        page._derived_column_committed("copy")
+        return page._pending is not None and page._pending[1] == "derive"
+
+    def searched_preview() -> bool:
+        page.preview_search.setText("N1")
+        return page.run_preview_search()
+
+    def recalculate_match() -> bool:
+        page.case_checkbox.setChecked(False)  # the settings changed: a new match
+        return True
+
+    start = {
+        "read": read_text,
+        "code": read_code,
+        "search": searched_preview,
+        "rename": started_rename,
+        "match": recalculate_match,
+        "insert_row": lambda: page.insert_blank_draft_row(after_position=None),
+        "delete_rows": lambda: page.delete_draft_rows_by_filter(_site_filter("A")),
+        "delete_columns": lambda: page.delete_draft_columns(("site",)),
+        "derive": started_derive,
+        "python": started_python,
+        "tag": lambda: page.show_match_rows("new"),
+    }[operation]
+    busy = (
+        (lambda: page.tag_controller.busy)
+        if operation == "tag"
+        else (lambda: page.task_controller.busy)
+    )
+    try:
+        assert start() is True
+        qtbot.waitUntil(started.is_set, timeout=10000)
+        assert busy()
+
+        with qtbot.captureExceptions() as exceptions:
+            closed = window.close()
+            close_feedback = window.shell_error_label.text()
+            page_feedback = page.error_text
+            assert closed is True
+            release.set()
+            # The task ends while the window is closed; its result is
+            # delivered to the page as after any other change of the draft.
+            qtbot.waitUntil(finished.is_set, timeout=3000)
+            _idle_import_page(qtbot, page)
+    finally:
+        release.set()
+
+    assert exceptions == []
+    assert errors == []
+    assert prompts == []
+    assert close_feedback == ""
+    assert page_feedback == ""
+    assert isValid(page)  # closing the window did not destroy the page
+    assert table_path.read_bytes() == table_before
+    assert page.error_text == ""
+
+
+def test_main_window_is_destroyed_while_the_import_page_changes_the_draft(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """The application deletes the window once it is closed. A draft change
+    still on the worker must not reach a destroyed page, nor raise, when
+    the window tree (the page and its task controllers) goes away."""
+    import gui_qt.qc_list_import_page as import_page
+
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE")
+    # Not registered with qtbot: the test destroys the window itself, as
+    # run_qt_application does once the event loop has returned.
+    window = build_product_window(services)
+    window.show()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    page = window.config_workspace.subjects_tab
+    page._install_draft(pd.DataFrame({"easyqcid": ["N1", "N2"], "site": ["A", "B"]}))
+    _idle_import_page(qtbot, page)
+    started, release, finished, errors = _hold_on_worker(
+        monkeypatch,
+        import_page.QtQcListImportPage,
+        "_prepare_import_preview",
+        seconds=0.5,
+        static=True,
+    )
+    destroyed = False
+    try:
+        assert page.insert_blank_draft_row(after_position=None) is True
+        qtbot.waitUntil(started.is_set, timeout=3000)
+        assert page.task_controller.busy
+        with qtbot.captureExceptions() as exceptions:
+            assert window.close() is True
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            destroyed = True
+            release.set()
+            qtbot.wait(50)
+    finally:
+        release.set()
+        if not destroyed:
+            window.close()
+            window.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert exceptions == []
+    assert errors == []
+    assert finished.is_set()
+    assert not isValid(window)
 
 
 def test_product_restart_restores_last_opened_project_and_its_table(qtbot, tmp_path) -> None:
@@ -1987,6 +2360,364 @@ def test_rating_save_refreshes_table_and_preserves_view_state_and_qc_session(
     assert results_frame.set_index("easyqcid").loc["SUB001", "AnatQC.rater1.score1"] == "Good"
 
 
+def test_rating_save_refresh_keeps_unsaved_module_edits_on_the_module_page(
+    qtbot,
+    tmp_path,
+) -> None:
+    """H-3: the context refresh after a rating save must not reload the form."""
+
+    window, services = _window(qtbot, tmp_path)
+    _start_module_qc(window, qtbot)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    workspace.module_label.setText("Edited but not saved")
+    workspace.module_rater.setText("someone-else")
+    assert workspace._module_form_signature() != workspace._module_form_baseline
+
+    qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(window.qc_workspace.save_button, Qt.LeftButton)
+    qtbot.waitUntil(
+        lambda: window.shell_status_label.text() == "质控结果已刷新",
+        timeout=3000,
+    )
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    # The refresh really ran: the master list shows the saved rating.
+    result_frame = window.table_workspace.service.get_window(
+        window.table_workspace.result,
+        0,
+        max(1, window.table_workspace.result.matched_total),
+    ).dataframe
+    assert result_frame.set_index("easyqcid").loc["SUB001", "AnatQC.rater1.score1"] == "Good"
+    assert workspace.module_label.text() == "Edited but not saved"
+    assert workspace.module_rater.text() == "someone-else"
+    assert workspace._selected_module_name == "AnatQC"
+    assert workspace.has_unsaved_module_edits()
+    stored = next(m for m in services.configuration_service.modules() if m.name == "AnatQC")
+    assert stored.label == "AnatQC label" and stored.rater == "rater1"
+
+    # Leave no unsaved edits behind: closing the window would ask about them.
+    qtbot.mouseClick(workspace.discard_module_button, Qt.LeftButton)
+    assert not workspace.has_unsaved_module_edits()
+
+
+def test_project_switch_is_refused_while_the_module_page_has_unsaved_edits(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """N-4a: while the module form has unsaved edits, another project must not
+    replace it. The switch goes through once the edits are dropped; the new
+    project's module then fills the form, as before."""
+
+    # Installed before anything can ask: a failed assertion must not leave a
+    # real dialog behind when pytest-qt closes the window.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.No,
+    )
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "ALPHA", module_label="Alpha label")
+    _add_project(services, tmp_path, "BETA", prefix="beta/", module_label="Beta label")
+    window = build_product_window(services)
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    assert window.load_project("ALPHA")
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    workspace.module_label.setText("Edited but not saved")
+    assert workspace._module_form_signature() != workspace._module_form_baseline
+
+    assert window.load_project("BETA") is False
+
+    assert window.shell_error_label.text() == "请先保存或放弃当前模块修改，再切换项目"
+    assert window.current_context.project_name == "ALPHA"
+    assert services.configuration_service.current_project.name == "ALPHA"
+    assert workspace.project_combo.currentText() == "ALPHA"
+    assert workspace.module_label.text() == "Edited but not saved"
+    assert workspace.has_unsaved_module_edits()
+
+    # Input in a new-module form is refused the same way.
+    workspace._prepare_new_module()
+    workspace.module_name.setText("DraftQC")
+    assert workspace.has_unsaved_module_edits()
+    assert window.load_project("BETA") is False
+    assert window.shell_error_label.text() == "请先保存或放弃当前模块修改，再切换项目"
+    assert window.current_context.project_name == "ALPHA"
+    assert workspace.module_name.text() == "DraftQC"
+    assert workspace.has_unsaved_module_edits()
+
+    # Edits dropped: the same switch succeeds and the new project replaces the form.
+    qtbot.mouseClick(workspace.discard_module_button, Qt.LeftButton)
+    assert not workspace.has_unsaved_module_edits()
+    assert window.load_project("BETA")
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    assert window.current_context.project_name == "BETA"
+    assert workspace.project_combo.currentText() == "BETA"
+    assert workspace._selected_module_name == "AnatQC"
+    assert workspace.module_label.text() == "Beta label"
+    assert not workspace.has_unsaved_module_edits()
+
+
+def test_main_close_asks_before_unsaved_module_edits_are_dropped(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window, _services = _window(qtbot, tmp_path)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    workspace.module_label.setText("Edited but not saved")
+    questions = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: questions.append((args, kwargs)) or QMessageBox.No,
+    )
+
+    assert not window.close()
+
+    assert window.isVisible()
+    assert len(questions) == 1
+    assert questions[0][0][1] == "尚未保存"
+    assert questions[0][0][2] == "放弃当前未保存的模块修改并关闭 EasyQC？"
+    assert workspace.module_label.text() == "Edited but not saved"
+    assert workspace.has_unsaved_module_edits()
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.Yes,
+    )
+    assert window.close()
+
+
+def test_main_close_asks_before_new_module_input_is_dropped(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """N-4a: input in the "new module" form is unsaved work like any other."""
+
+    window, _services = _window(qtbot, tmp_path)
+    workspace = window.config_workspace
+    workspace._prepare_new_module()
+    workspace.module_name.setText("DraftQC")
+    questions = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: questions.append((args, kwargs)) or QMessageBox.No,
+    )
+
+    assert not window.close()
+
+    assert window.isVisible()
+    assert len(questions) == 1
+    assert questions[0][0][1] == "尚未保存"
+    assert questions[0][0][2] == "放弃当前未保存的模块修改并关闭 EasyQC？"
+    assert workspace.module_name.text() == "DraftQC"
+    assert workspace.has_unsaved_module_edits()
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.Yes,
+    )
+    assert window.close()
+
+
+def test_rating_save_refresh_keeps_new_module_input_on_the_module_page(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """N-4a: input in the "new module" form outlives the context refresh that
+    follows a rating save, and still counts as unsaved."""
+
+    # Installed before anything can ask: a failed assertion must not leave a
+    # real dialog behind when pytest-qt closes the window.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.No,
+    )
+    window, services = _window(qtbot, tmp_path)
+    _start_module_qc(window, qtbot)
+    workspace = window.config_workspace
+    workspace._prepare_new_module()
+    workspace.module_name.setText("DraftQC")
+    workspace.module_label.setText("Draft label")
+    assert workspace.has_unsaved_module_edits()
+
+    qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(window.qc_workspace.save_button, Qt.LeftButton)
+    qtbot.waitUntil(
+        lambda: window.shell_status_label.text() == "质控结果已刷新",
+        timeout=3000,
+    )
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    # The refresh really ran: the master list shows the saved rating.
+    result_frame = window.table_workspace.service.get_window(
+        window.table_workspace.result,
+        0,
+        max(1, window.table_workspace.result.matched_total),
+    ).dataframe
+    assert result_frame.set_index("easyqcid").loc["SUB001", "AnatQC.rater1.score1"] == "Good"
+    assert workspace.module_name.text() == "DraftQC"
+    assert workspace.module_label.text() == "Draft label"
+    assert workspace.has_unsaved_module_edits()
+    assert workspace._selected_module_name is None
+    assert workspace.module_list.currentRow() == -1
+    assert [module.name for module in services.configuration_service.modules()] == ["AnatQC"]
+
+    # Leave nothing unsaved behind: closing the window would ask about it.
+    qtbot.mouseClick(workspace.discard_module_button, Qt.LeftButton)
+    assert not workspace.has_unsaved_module_edits()
+
+
+def _open_settings_with_a_template(window, services, qtbot):
+    services.template_service.add_module(
+        QCModule(name="AnatQC", label="解剖模板"),
+        display_order=10,
+    )
+    qtbot.mouseClick(window.settings_button, Qt.LeftButton)
+    page = window.cross_project_settings_page
+    assert window.workspace_stack.currentWidget() is page
+    page.tabs.setCurrentWidget(page.modules_tab)
+    assert page.module_editor.module_name.text() == "AnatQC"
+    return page
+
+
+def test_opening_settings_again_asks_before_unsaved_template_edits_are_dropped(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window, services = _window(qtbot, tmp_path)
+    page = _open_settings_with_a_template(window, services, qtbot)
+    editor = page.module_editor
+    editor.module_label.setText("Edited but not saved")
+    questions = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: questions.append(args) or QMessageBox.No,
+    )
+
+    # "设置" once more while the page is open: "否" keeps the edits.
+    qtbot.mouseClick(window.settings_button, Qt.LeftButton)
+    assert len(questions) == 1
+    assert questions[0][1] == "尚未保存"
+    assert questions[0][2] == "放弃当前未保存的模板修改并刷新设置页？"
+    assert window.workspace_stack.currentWidget() is page
+    assert editor.module_label.text() == "Edited but not saved"
+    assert page.has_unsaved_module_template_edits()
+
+    # "放弃": the page refreshes and shows the stored template.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.Yes,
+    )
+    qtbot.mouseClick(window.settings_button, Qt.LeftButton)
+    assert window.workspace_stack.currentWidget() is page
+    assert editor.module_label.text() == "解剖模板"
+    assert not page.has_unsaved_module_template_edits()
+
+
+def test_leaving_settings_asks_before_unsaved_template_edits_are_dropped(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window, services = _window(qtbot, tmp_path)
+    page = _open_settings_with_a_template(window, services, qtbot)
+    editor = page.module_editor
+    editor.module_label.setText("Edited but not saved")
+    questions = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: questions.append(args) or QMessageBox.No,
+    )
+
+    window.navigation.setCurrentRow(window.project_page_index)
+    assert len(questions) == 1
+    assert questions[0][1] == "尚未保存"
+    assert questions[0][2] == "放弃当前未保存的模板修改并离开设置页？"
+    qtbot.waitUntil(lambda: window.navigation.currentRow() == -1)
+    assert window.workspace_stack.currentWidget() is page
+    assert editor.module_label.text() == "Edited but not saved"
+    assert page.has_unsaved_module_template_edits()
+
+    # A real click on a navigation row is refused the same way.
+    row = window.navigation.visualItemRect(
+        window.navigation.item(window.project_page_index)
+    )
+    qtbot.mouseClick(window.navigation.viewport(), Qt.LeftButton, pos=row.center())
+    assert len(questions) == 2
+    qtbot.waitUntil(lambda: window.navigation.currentRow() == -1)
+    assert window.navigation.selectedItems() == []
+    assert window.workspace_stack.currentWidget() is page
+    assert editor.module_label.text() == "Edited but not saved"
+
+    # "放弃": the other page opens and the editor shows the stored template again.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.Yes,
+    )
+    window.navigation.setCurrentRow(window.project_page_index)
+    assert window.workspace_stack.currentWidget() is window.project_page
+    assert not page.has_unsaved_module_template_edits()
+    # "设置" from another page: nothing unsaved, nothing to ask.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: pytest.fail("a clean template editor must not ask"),
+    )
+    qtbot.mouseClick(window.settings_button, Qt.LeftButton)
+    assert window.workspace_stack.currentWidget() is page
+    assert editor.module_label.text() == "解剖模板"
+
+
+def test_main_close_asks_before_unsaved_template_edits_are_dropped(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window, _services = _window(qtbot, tmp_path)
+    qtbot.mouseClick(window.settings_button, Qt.LeftButton)
+    editor = window.cross_project_settings_page.module_editor
+    editor.module_name.setText("DraftQC")
+    questions = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *args, **kwargs: questions.append(args) or QMessageBox.No,
+    )
+
+    assert not window.close()
+
+    assert window.isVisible()
+    assert len(questions) == 1
+    assert questions[0][1] == "尚未保存"
+    assert questions[0][2] == "放弃当前未保存的模板修改并关闭 EasyQC？"
+    assert editor.module_name.text() == "DraftQC"
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.Yes,
+    )
+    assert window.close()
+
+
 def test_initial_project_materialization_runs_without_blocking_qt(
     qtbot,
     tmp_path,
@@ -2087,3 +2818,1223 @@ def test_pre_qc_row_and_column_deletion_persists_without_touching_rating_files(
     assert rating_path.read_bytes() == rating_before
     assert window.results_workspace.delete_rows_action is None
     assert window.results_workspace.delete_columns_action is None
+
+
+def _window_with_module(qtbot, tmp_path, **module_changes):
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE")
+    payload = _module_payload()
+    payload.update(module_changes)
+    services.configuration_service.save_module(payload, original_name="AnatQC")
+    window = build_product_window(services)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    return window
+
+
+def test_start_qc_opens_the_first_items_viewer(qtbot, tmp_path, viewer_launches):
+    """Patterns R2-10(a): "Start QC" shows the first item, not only after Next."""
+
+    window, _services = _window(qtbot, tmp_path)
+
+    controller = _start_module_qc(window, qtbot)
+
+    assert controller.workflow.current_easyqcid == "SUB001"
+    assert viewer_launches == [({0: "freeview /one.nii"}, True)]
+    assert controller.workspace.error_label.isHidden()
+
+
+def test_start_qc_resumes_at_the_items_it_was_last_on(
+    qtbot,
+    tmp_path,
+    viewer_launches,
+):
+    """The first start begins at the first item; later starts resume where
+    this module's QC was last, and open that item's viewer."""
+
+    window, services = _window(qtbot, tmp_path)
+    controller = _start_module_qc(window, qtbot)
+    assert controller.workflow.current_easyqcid == "SUB001"
+    controller.workspace.next_button.click()
+    controller.workspace.next_button.click()
+    assert controller.workflow.current_easyqcid == "SUB003"
+    controller.close()
+    qtbot.waitUntil(lambda: controller not in window.qc_controllers, timeout=3000)
+    viewer_launches.clear()
+
+    resumed = _start_module_qc(window, qtbot)
+
+    assert resumed.workflow.current_easyqcid == "SUB003"
+    assert viewer_launches == [({0: "freeview /three.nii"}, True)]
+
+    # A remembered item that left the queue falls back to the first item.
+    resumed.close()
+    qtbot.waitUntil(lambda: resumed not in window.qc_controllers, timeout=3000)
+    services.configuration_service.replace_subjects(
+        pd.DataFrame(
+            {
+                "easyqcid": ["SUB001", "SUB002"],
+                "site": ["A", "B"],
+                "image": ["/one.nii", "/two.nii"],
+            }
+        )
+    )
+    window.refresh_context()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    assert _start_module_qc(window, qtbot).workflow.current_easyqcid == "SUB001"
+
+
+def test_resume_position_is_kept_per_module(qtbot, tmp_path):
+    window, _services = _window(qtbot, tmp_path, second_module=True)
+    anat = _start_module_qc(window, qtbot)
+    anat.workspace.next_button.click()
+    assert anat.workflow.current_easyqcid == "SUB002"
+    anat.close()
+    qtbot.waitUntil(lambda: anat not in window.qc_controllers, timeout=3000)
+
+    # FuncQC was never started: its first start begins at the first item.
+    func = _start_module_qc(window, qtbot, "FuncQC")
+    assert func.workflow.current_easyqcid == "SUB001"
+    func.close()
+    qtbot.waitUntil(lambda: func not in window.qc_controllers, timeout=3000)
+
+    assert _start_module_qc(window, qtbot).workflow.current_easyqcid == "SUB002"
+
+
+def test_auto_open_viewer_on_start_can_be_turned_off_in_settings(
+    qtbot,
+    tmp_path,
+    viewer_launches,
+) -> None:
+    """The settings page holds the "open the current item on start" switch."""
+
+    window, _services = _window(qtbot, tmp_path)
+    page = window.cross_project_settings_page
+    assert page.auto_open_viewer_box.isChecked()
+    page.auto_open_viewer_box.setChecked(False)
+    assert auto_open_viewer_on_start(window.settings) is False
+
+    controller = _start_module_qc(window, qtbot)
+
+    assert controller.workflow.current_easyqcid == "SUB001"
+    assert viewer_launches == []
+    # Double-clicking the current item opens it when needed.
+    workspace = controller.workspace
+    workspace.queue_table.doubleClicked.emit(workspace.queue_model.index(0, 1))
+    assert viewer_launches == [({0: "freeview /one.nii"}, True)]
+
+
+def test_start_qc_for_module_without_viewer_command_opens_form_only(
+    qtbot,
+    tmp_path,
+    viewer_launches,
+) -> None:
+    window = _window_with_module(qtbot, tmp_path, code="")
+
+    controller = _start_module_qc(window, qtbot)
+
+    assert controller.workflow.current_easyqcid == "SUB001"
+    assert viewer_launches == []
+    assert controller.workspace.error_label.isHidden()
+
+
+def test_missing_rater_can_be_entered_in_the_prompt_and_starts_qc(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Patterns R2-10(b): the rater is typed where QC start asks for it."""
+
+    window = _window_with_module(qtbot, tmp_path, rater=None)
+
+    def type_and_save(dialog):
+        assert "AnatQC label" in dialog.message_label.text()
+        dialog.rater_edit.setText("lcj")
+        dialog.save_button.click()
+        return dialog.result()
+
+    monkeypatch.setattr(QtMissingRaterDialog, "exec", type_and_save)
+
+    assert window.start_qc_module("AnatQC") is True
+    qtbot.waitUntil(lambda: window.qc_controller is not None, timeout=5000)
+    qtbot.waitUntil(lambda: not window.qc_filter_task_controller.busy, timeout=3000)
+
+    saved = next(
+        module
+        for module in window.services.configuration_service.modules()
+        if module.name == "AnatQC"
+    )
+    assert saved.rater == "lcj"
+    # QC started after the saved rater reached the project context.
+    assert {
+        module.name: module.rater for module in window.current_context.modules
+    }["AnatQC"] == "lcj"
+    workflow = window.qc_controller.workflow
+    assert not workflow.watch_mode
+    assert workflow.current_module.rater == "lcj"
+    assert window.qc_controller.workspace.read_only_banner.isHidden()
+
+
+def test_missing_rater_prompt_read_only_and_cancel(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window = _window_with_module(qtbot, tmp_path, rater=None)
+    asked: list[tuple[str, str]] = []
+
+    def answer(choice):
+        def ask(name, label):
+            asked.append((name, label))
+            return choice, ""
+
+        monkeypatch.setattr(window, "_ask_missing_rater", ask)
+
+    answer("cancel")
+    assert window.start_qc_module("AnatQC") is False
+    assert asked == [("AnatQC", "AnatQC label")]
+    assert window.qc_controller is None
+    assert window.config_workspace.module_launch_status_label.text() == "已取消启动质控"
+    assert window.shell_error_label.text() == ""
+
+    answer("read_only")
+    assert window.start_qc_module("AnatQC") is True
+    qtbot.waitUntil(lambda: window.qc_controller is not None, timeout=3000)
+    qtbot.waitUntil(lambda: not window.qc_filter_task_controller.busy, timeout=3000)
+    assert window.qc_controller.workflow.watch_mode
+    assert window.qc_controller.workspace.read_only_banner.isVisible()
+
+
+def test_missing_rater_prompt_is_skipped_when_rater_is_overridden(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window = _window_with_module(qtbot, tmp_path, rater=None)
+    monkeypatch.setattr(
+        window,
+        "_ask_missing_rater",
+        lambda _name, _label: pytest.fail("no prompt expected"),
+    )
+
+    assert window.start_qc_module("AnatQC", rater_override="rater9") is True
+    qtbot.waitUntil(lambda: window.qc_controller is not None, timeout=3000)
+    qtbot.waitUntil(lambda: not window.qc_filter_task_controller.busy, timeout=3000)
+    assert not window.qc_controller.workflow.watch_mode
+
+
+def test_missing_rater_save_rejects_a_filter_saved_after_the_module_was_read(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """The rater save commits against the state captured before it read the
+    module: a filter save landing in between is refused, not written back."""
+
+    window = _window_with_module(qtbot, tmp_path, rater=None)
+    configuration = window.services.configuration_service
+    settings_path = configuration.current_project.settings_path
+    real_modules = configuration.modules
+    racing = {"on": False}
+
+    def modules_then_filter_save():
+        modules = real_modules()
+        if racing["on"]:
+            racing["on"] = False  # lands once, inside the call under test
+            configuration.save_module_filter("AnatQC", _site_filter("B"), notify=False)
+        return modules
+
+    monkeypatch.setattr(configuration, "modules", modules_then_filter_save)
+    racing["on"] = True
+
+    with pytest.raises(ConfigurationError, match="请再保存一次"):
+        window._save_module_rater("AnatQC", "lcj")
+
+    # The new filter is still stored and in memory; the rater was not saved.
+    stored = json.loads(settings_path.read_text(encoding="utf-8"))
+    anat = next(m for m in stored["qcmodule"].values() if m["name"] == "AnatQC")
+    assert anat["qc_filter"] == filter_expression_to_json_object(_site_filter("B"))
+    assert anat.get("rater") is None
+    assert stored["qcmodule"] == configuration.project_service.settings["qcmodule"]
+
+    # Saving again as told: nothing lands in between, and both changes are kept.
+    window._save_module_rater("AnatQC", "lcj")
+
+    saved = next(module for module in real_modules() if module.name == "AnatQC")
+    assert saved.rater == "lcj"
+    assert saved.qc_filter == filter_expression_to_json_object(_site_filter("B"))
+
+
+def test_saved_rater_starts_qc_once_the_refresh_is_in_with_a_qc_draft_elsewhere(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Another QC window's unsaved draft no longer holds the refresh back: the
+    saved rater's QC start waits for that refresh and is applied once it is in.
+    (Until the sixth round the draft dropped the refresh, so the start had to
+    be applied at once; see test_list_change_refreshes_the_pages_around_a_qc_
+    window_with_unsaved_edits for what a draft now gets.)"""
+
+    window = _window_with_module(qtbot, tmp_path, rater=None)
+    held = {"dirty": True}
+    monkeypatch.setattr(window, "_any_qc_dirty", lambda: held["dirty"])
+
+    def type_and_save(dialog):
+        dialog.rater_edit.setText("lcj")
+        dialog.save_button.click()
+        return dialog.result()
+
+    monkeypatch.setattr(QtMissingRaterDialog, "exec", type_and_save)
+
+    assert window.start_qc_module("AnatQC") is True
+    qtbot.waitUntil(lambda: window.qc_controller is not None, timeout=10000)
+    qtbot.waitUntil(lambda: not window.qc_filter_task_controller.busy, timeout=10000)
+    qtbot.waitUntil(
+        lambda: not window.context_task_controller.busy
+        and window._pending_context is None,
+        timeout=10000,
+    )
+    assert window._queued_qc_start is None
+    assert not window.qc_controller.workflow.watch_mode
+    assert window.qc_controller.workflow.current_module.rater == "lcj"
+    held["dirty"] = False  # let teardown close the window without a prompt
+
+
+def test_row_command_failure_after_start_opens_the_debugger_on_that_entry(
+    qtbot,
+    tmp_path,
+) -> None:
+    """"Execute command only": an error after a successful start still surfaces,
+    as the command debugger of that module with that entry selected."""
+
+    from datetime import datetime
+
+    from core.command_output import CommandOutputEvent, ViewerExecutionContext
+
+    window, _services = _window(qtbot, tmp_path)
+    watcher = window._ensure_row_command_watcher()
+    assert window.shared_debug_dialogs == {}
+    module = window.current_context.modules[0]
+    identity = str(window.current_context.subjects["easyqcid"].iloc[1])
+    context = ViewerExecutionContext(module.name, module.rater or "", identity, 0)
+
+    watcher.failed.emit(
+        CommandOutputEvent(9, datetime.now(), "e9", "exit", "", context, returncode=1)
+    )
+
+    dialog = window.shared_debug_dialogs[module.name]
+    assert dialog.isVisible()
+    assert dialog.current_entry_id() == identity
+    assert dialog.result_tabs.currentWidget() is dialog.output_stack
+    assert dialog.runner.executor is window.context_service.command_executor
+    assert dialog.apply_button.text() == "保存到模块"
+
+
+def test_row_command_running_count_opens_cleanup_for_the_shared_executor(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    window, _services = _window(qtbot, tmp_path)
+    module = window.current_context.modules[0]
+    identity = str(window.current_context.subjects["easyqcid"].iloc[0])
+    dialog = window._open_shared_command_debug(module.name, identity)
+
+    dialog.output_panel.runningCommandsRequested.emit()
+
+    running = dialog.running_commands_dialog
+    assert running.provider is window.context_service.command_executor
+    assert running.isVisible() and not running.isModal()
+    running.reject()
+    assert dialog.running_commands_dialog is None
+
+
+_CHINESE_TEXT = (
+    "㐀-䶿一-鿿豈-﫿　-〿"
+    "！-／：-＠［-｀｛-･"
+)
+
+
+def _chinese_texts(root) -> list[str]:
+    import re
+
+    pattern = re.compile(f"[{_CHINESE_TEXT}]")
+    return sorted({text for text in _presentation_texts(root) if pattern.search(text)})
+
+
+def test_qc_window_and_its_dialogs_show_no_chinese_in_english_mode(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Patterns R2-8: English mode beyond the main pages.
+
+    The project, module, rater and items are named in English here, so any
+    Chinese character or full-width punctuation mark on screen is EasyQC's.
+    """
+
+    from gui_qt.running_commands_dialog import QtRunningCommandsDialog
+
+    get_or_create_language_controller().set_language("en")
+    window, _services = _window(qtbot, tmp_path)
+    window.language.set_language("en")
+    controller = _start_module_qc(window, qtbot)
+    debugger = controller.open_command_debug()
+
+    found = {"QC window": _chinese_texts(controller), "command debugger": _chinese_texts(debugger)}
+    running = QtRunningCommandsDialog(
+        controller.workspace.workflow, language=window.language, parent=controller
+    )
+    qtbot.addWidget(running)
+    found["running commands"] = _chinese_texts(running)
+    rater = QtMissingRaterDialog(
+        "Anatomical QC", save_rater=lambda _name: None, language=window.language
+    )
+    qtbot.addWidget(rater)
+    found["missing rater"] = _chinese_texts(rater)
+
+    window.language.set_language("zh_CN")
+    assert {name: texts for name, texts in found.items() if texts} == {}
+
+
+def test_save_to_module_from_the_qc_debugger_keeps_the_qc_window_and_takes_effect(
+    qtbot,
+    tmp_path,
+    viewer_launches,
+) -> None:
+    """Saving commands from a QC window's debugger writes only the commands,
+    keeps the QC window open and is used from its next viewer launch."""
+
+    window, services = _window(qtbot, tmp_path)
+    controller = _start_module_qc(window, qtbot)
+    dialog = controller.open_command_debug()
+    dialog.focus_group(1)
+    dialog.code_edit.setPlainText("viewer --fixed {image}")
+    dialog.direct_radio.click()
+
+    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    from gui_qt.module_command_editor import module_command_groups
+
+    stored = next(m for m in services.configuration_service.modules() if m.name == "AnatQC")
+    # One group is stored in the single-command form, as the module page does.
+    assert module_command_groups(stored) == [("viewer --fixed {image}", "direct")]
+    assert stored.rater == "rater1" and stored.scores  # nothing else changed
+    assert window.qc_controller is controller and controller.isVisible()
+    assert controller.command_debug_dialog is dialog and not dialog.is_dirty()
+    controller.workspace.next_button.click()
+    assert viewer_launches[-1][0] == {0: "viewer --fixed /two.nii"}
+    assert module_command_groups(
+        next(m for m in window.current_context.modules if m.name == "AnatQC")
+    ) == [("viewer --fixed {image}", "direct")]
+
+
+def test_save_to_module_is_refused_while_the_module_page_has_unsaved_edits(
+    qtbot,
+    tmp_path,
+) -> None:
+    window, services = _window(qtbot, tmp_path)
+    before = next(m for m in services.configuration_service.modules() if m.name == "AnatQC")
+    controller = _start_module_qc(window, qtbot)
+    window.config_workspace._refresh_modules("AnatQC")
+    window.config_workspace.module_label.setText("Edited but not saved")
+    dialog = controller.open_command_debug()
+    dialog.focus_group(1)
+    dialog.code_edit.setPlainText("viewer --other {image}")
+
+    assert dialog.save_to_module() is False
+    assert dialog.status_label.text().startswith("保存失败：模块页里这个模块有未保存的修改")
+    assert dialog.is_dirty()
+    after = next(m for m in services.configuration_service.modules() if m.name == "AnatQC")
+    assert after.to_legacy_dict() == before.to_legacy_dict()
+    # Leave no unsaved edits behind: closing the window would ask about them.
+    window.config_workspace.discard_module_button.click()
+
+
+def test_module_editors_keep_their_sections_together_in_a_tall_window(qtbot, tmp_path):
+    """Maximizing used to spread the module editor's sections apart."""
+
+    window, _services = _window(qtbot, tmp_path)
+    config = window.config_workspace
+    page = window.cross_project_settings_page
+    template_editor = page.module_editor
+
+    def top(widget, root):
+        return widget.mapTo(root, widget.rect().topLeft()).y()
+
+    def module_gaps():
+        root = config.module_name.window()
+        return (
+            top(config.module_name, root) - top(config.module_basic_title, root),
+            top(config.score_section_label, root) - top(config.module_name, root),
+            top(config.module_viewer_section, root) - top(config.score_table, root),
+        )
+
+    def template_gaps():
+        return (
+            top(template_editor.scores_group, template_editor)
+            - top(template_editor.editor_title, template_editor),
+            top(template_editor.viewer_group, template_editor)
+            - top(template_editor.scores_group, template_editor),
+        )
+
+    window.navigation.setCurrentRow(window.modules_page_index)
+    window.resize(1280, 800)
+    qtbot.wait(30)
+    normal = module_gaps()
+    window.resize(1500, 1500)
+    qtbot.wait(30)
+    assert module_gaps() == normal
+
+    window.settings_button.click()
+    page.tabs.setCurrentIndex(1)
+    window.resize(1280, 800)
+    qtbot.wait(30)
+    assert template_editor.isVisible()
+    normal = template_gaps()
+    window.resize(1500, 1500)
+    qtbot.wait(30)
+    assert template_gaps() == normal
+
+
+def _reopen(tmp_path):
+    """Services read from the registry alone: nothing is loaded in memory yet."""
+    return build_app_services(tmp_path / "projects.json")
+
+
+def _constants_in(workspace) -> dict[str, str]:
+    table = workspace.constants_table
+    return {
+        table.item(row, 0).text(): table.item(row, 1).text()
+        for row in range(table.rowCount())
+    }
+
+
+def _change_modules_and_constant_on_disk(project_path) -> None:
+    """What a file manager and an editor do while the app is open: one module
+    file deleted, one valid one added, one constant edited."""
+    for candidate in sorted((project_path / "modules").glob("*.json")):
+        payload = json.loads(candidate.read_text(encoding="utf-8"))
+        if payload["module"]["name"] == "FuncQC":
+            candidate.unlink()
+        elif payload["module"]["name"] == "AnatQC":
+            payload["module_id"] = str(uuid4())
+            payload["module"]["name"] = "ExtraQC"
+            payload["module"]["label"] = "Extra label"
+            (project_path / "modules" / f"{payload['module_id']}.json").write_text(
+                json.dumps(payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+    settings_path = project_path / "settings_SAMPLE.json"
+    raw_settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    raw_settings.setdefault("constants", {})["SITE"] = "B"
+    settings_path.write_text(
+        json.dumps(raw_settings, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def refuse_in_memory_candidate(*_args, **_kwargs):
+    raise AssertionError("the user's refresh must re-read the project from disk")
+
+
+def refuse_disk_read(*_args, **_kwargs):
+    raise AssertionError("an automatic refresh must not re-read the project from disk")
+
+
+def test_user_refresh_rereads_modules_and_constants_from_disk(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """R-7：应用开着时 ``modules/`` 被外部改过（加一个、删一个）、常量被手改。
+    用户点“刷新项目”后，界面的模块列表、标签、常量与服务层都是磁盘上现在的。"""
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE", second_module=True)
+    services.configuration_service.add_constant("SITE", "A")
+    reopened = _reopen(tmp_path)
+    window = build_product_window(reopened)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    monkeypatch.setattr(
+        reopened.project_context_service,
+        "prepare_initial",
+        refuse_in_memory_candidate,
+    )
+    workspace = window.config_workspace
+    module_names = lambda: [
+        window.module_combo.itemData(index)
+        for index in range(window.module_combo.count())
+    ]
+    assert module_names() == ["AnatQC", "FuncQC"]
+    assert _constants_in(workspace) == {"SITE": "A"}
+    # An intact project loads without any notice.
+    assert window.current_context.load_warnings == ()
+    assert window.shell_error_label.text() == ""
+
+    _change_modules_and_constant_on_disk(window.current_context.project_path)
+
+    assert window.reload_action.isEnabled()
+    window.reload_action.trigger()
+    qtbot.waitUntil(lambda: module_names() == ["AnatQC", "ExtraQC"], timeout=3000)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    assert "Extra label" in window.module_combo.itemText(1)
+    rows = [
+        workspace.module_list.item(row)
+        for row in range(workspace.module_list.count())
+    ]
+    assert [item.data(Qt.UserRole) for item in rows] == ["AnatQC", "ExtraQC"]
+    assert [item.data(workspace.MODULE_LABEL_ROLE) for item in rows] == [
+        "AnatQC label",
+        "Extra label",
+    ]
+    assert _constants_in(workspace) == {"SITE": "B"}
+    assert [module.name for module in window.current_context.modules] == [
+        "AnatQC",
+        "ExtraQC",
+    ]
+    assert window.current_context.constants == {"SITE": "B"}
+    assert sorted(
+        module.name for module in reopened.project_service.get_modules().values()
+    ) == ["AnatQC", "ExtraQC"]
+    assert dict(reopened.project_service.settings["constants"]) == {"SITE": "B"}
+    assert window.shell_status_label.text() == "已加载项目：SAMPLE"
+    assert window.shell_error_label.text() == ""
+
+
+def test_user_refresh_is_refused_while_the_module_form_has_unsaved_edits(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """R-7：模块表单有未保存的修改时“刷新项目”被拒绝（刷新会把表单换成磁盘上
+    的模块），提示先保存或放弃；修改原样留着。放弃之后同一次刷新通过。"""
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.No,
+    )
+    window, _services = _window(qtbot, tmp_path)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    workspace.module_label.setText("Edited but not saved")
+    assert workspace.has_unsaved_module_edits()
+
+    assert window.reload_action.isEnabled()
+    window.reload_action.trigger()
+
+    assert window.shell_error_label.text() == "请先保存或放弃当前模块修改，再刷新项目"
+    assert not window.context_task_controller.busy
+    assert workspace.module_label.text() == "Edited but not saved"
+    assert workspace.has_unsaved_module_edits()
+
+    # Edits dropped: the same refresh goes through and nothing is left behind.
+    qtbot.mouseClick(workspace.discard_module_button, Qt.LeftButton)
+    assert not workspace.has_unsaved_module_edits()
+    assert window.refresh_context()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    assert window.shell_error_label.text() == ""
+    assert not workspace.has_unsaved_module_edits()
+
+
+def test_list_change_refresh_keeps_unsaved_module_edits(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """R-7：名单变化后的自动刷新仍用内存里的设置（不读盘），也不会丢未保存的
+    模块修改。"""
+    # A failed assertion below must not leave a real dialog behind when
+    # pytest-qt closes a window that still has unsaved module edits.
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.No,
+    )
+    window, services = _window(qtbot, tmp_path)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    workspace.module_label.setText("Edited but not saved")
+    assert workspace.has_unsaved_module_edits()
+    monkeypatch.setattr(
+        services.project_context_service,
+        "prepare_refresh",
+        refuse_disk_read,
+    )
+
+    services.configuration_service.replace_subjects(
+        pd.DataFrame({"easyqcid": ["SUB001"], "site": ["A"], "image": ["/one.nii"]})
+    )
+
+    qtbot.waitUntil(
+        lambda: window.current_context.subjects["easyqcid"].tolist() == ["SUB001"],
+        timeout=3000,
+    )
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    assert workspace.module_label.text() == "Edited but not saved"
+    assert workspace.has_unsaved_module_edits()
+    qtbot.mouseClick(workspace.discard_module_button, Qt.LeftButton)
+    assert not workspace.has_unsaved_module_edits()
+
+
+def test_failed_start_leaves_the_project_selector_unselected(qtbot, tmp_path) -> None:
+    """R-14：启动时项目加载失败，状态是“尚未打开项目”；下拉框不能还显示成选中了
+    那个项目。"""
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE")
+    reopened = _reopen(tmp_path)
+    reopened.project_service.registry.projects["SAMPLE"].settings_path.unlink()
+    window = build_product_window(reopened)
+    qtbot.addWidget(window)
+    window.show()
+
+    qtbot.waitUntil(lambda: window.initialization_complete, timeout=3000)
+
+    assert window.initialization_succeeded is False
+    assert "尚未打开项目" in window.shell_empty_label.text()
+    assert window.project_combo.count() == 1
+    assert window.project_combo.currentIndex() == -1
+    assert window.project_combo.currentText() == ""
+    assert not window.reload_action.isEnabled()
+
+
+def test_opening_a_project_whose_module_files_vanished_shows_a_notice(
+    qtbot,
+    tmp_path,
+) -> None:
+    """R-8：``modules/`` 里的文件被删光、目录还在。项目照常打开、0 个模块，错误区
+    有一条提示：设置里记录着几个、目录在哪里；文件放回去、刷新成功后提示清掉。"""
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE")
+    modules_dir = services.configuration_service.current_project.path / "modules"
+    module_files = {
+        path.name: path.read_bytes() for path in sorted(modules_dir.glob("*.json"))
+    }
+    assert module_files
+    for name in module_files:
+        (modules_dir / name).unlink()
+    reopened = _reopen(tmp_path)
+    window = build_product_window(reopened)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    assert window.initialization_succeeded is True
+    assert window.module_combo.count() == 0
+    assert reopened.project_service.current_project.path / "modules" == modules_dir
+    notice = (
+        f"模块文件不见了：设置里记录着 {len(module_files)} 个模块，"
+        f"modules 目录里一个都没有（{modules_dir}）。"
+    )
+    assert window.current_context.load_warnings == (notice,)
+    assert window.shell_error_label.text() == notice
+    assert window.shell_error_label.isVisibleTo(window)
+
+    for name, payload in module_files.items():
+        (modules_dir / name).write_bytes(payload)
+    window.reload_action.trigger()
+    qtbot.waitUntil(
+        lambda: window.module_combo.count() == len(module_files),
+        timeout=3000,
+    )
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    assert window.current_context.load_warnings == ()
+    assert window.shell_error_label.text() == ""
+
+
+def test_rating_save_refresh_does_not_reread_the_project_from_disk(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """R-7：保存评分后的自动刷新仍用内存里的设置（不读盘），与名单变化后的
+    自动刷新一样；只有用户点的“刷新项目”读盘。"""
+    window, services = _window(qtbot, tmp_path)
+    monkeypatch.setattr(
+        services.project_context_service,
+        "prepare_refresh",
+        refuse_disk_read,
+    )
+    _start_module_qc(window, qtbot)
+
+    qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(window.qc_workspace.save_button, Qt.LeftButton)
+    qtbot.waitUntil(
+        lambda: window.shell_status_label.text() == "质控结果已刷新",
+        timeout=3000,
+    )
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    assert window.shell_error_label.text() == ""
+    result_frame = window.table_workspace.service.get_window(
+        window.table_workspace.result,
+        0,
+        max(1, window.table_workspace.result.matched_total),
+    ).dataframe
+    assert result_frame.set_index("easyqcid").loc["SUB001", "AnatQC.rater1.score1"] == "Good"
+
+
+def _shown_easyqcids(window) -> list[str]:
+    return window.table_workspace.service.source_frame()["easyqcid"].tolist()
+
+
+def _replace_the_list(services) -> None:
+    """What the import page does once its write is in: the list on disk, then the event."""
+    configuration = services.configuration_service
+    configuration.import_subjects(
+        pd.DataFrame({"easyqcid": ["NEW001", "NEW002"], "fsrecon_dir": ["S1_01", "S2_01"]}),
+        mode="replace",
+        conflict_policy=None,
+        notify=False,
+    )
+    configuration.publish_subjects_changed()
+
+
+def test_list_change_refreshes_the_pages_around_a_qc_window_with_unsaved_edits(
+    qtbot,
+    tmp_path,
+) -> None:
+    """名单被替换时质控窗口带着未保存的评分：各页显示新名单，窗口和它的修改都留着。"""
+    window, services = _window(qtbot, tmp_path)
+    controller = _start_module_qc(window, qtbot)
+    qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+    assert window._any_qc_dirty()
+
+    try:
+        _replace_the_list(services)
+
+        qtbot.waitUntil(
+            lambda: _shown_easyqcids(window) == ["NEW001", "NEW002"], timeout=10000
+        )
+        qtbot.waitUntil(
+            lambda: not window.context_task_controller.busy
+            and window._pending_context is None,
+            timeout=10000,
+        )
+        assert window.qc_controller is controller
+        assert controller.workflow.dirty
+        assert list(window.table_workspace.service.source_frame().columns) == [
+            "easyqcid", "fsrecon_dir",
+        ]
+        assert window.shell_error_label.text() == (
+            "项目内容已经更新，各页已刷新。带未保存修改的质控窗口原样保留，"
+            "它用的还是更新前的内容：保存或放弃修改后，请重新打开质控。"
+        )
+    finally:
+        # A failed test must not leave a draft for the fixture's close to ask
+        # about: that question is a modal dialog nobody answers here.
+        controller.close_discarding_draft()
+
+
+def test_list_change_still_closes_a_qc_window_without_unsaved_edits(
+    qtbot,
+    tmp_path,
+) -> None:
+    """没有未保存修改的质控窗口照旧不跨过一次名单变化。"""
+    window, services = _window(qtbot, tmp_path)
+    _start_module_qc(window, qtbot)
+
+    _replace_the_list(services)
+
+    qtbot.waitUntil(lambda: _shown_easyqcids(window) == ["NEW001", "NEW002"], timeout=10000)
+    qtbot.waitUntil(lambda: not window.qc_controllers, timeout=10000)
+    assert window.shell_error_label.text() == ""
+
+
+def test_list_change_during_a_project_task_is_refreshed_after_it(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """另一项项目任务还在跑的时候名单变了：等它跑完立刻补刷，不再丢掉。"""
+    window, services = _window(qtbot, tmp_path)
+    prepare = services.project_context_service.prepare_initial
+    release = Event()
+    calls = []
+
+    def held_first_call():
+        calls.append(1)
+        if len(calls) == 1:
+            assert release.wait(10)
+        return prepare()
+
+    monkeypatch.setattr(services.project_context_service, "prepare_initial", held_first_call)
+    window.refresh_results()
+    try:
+        qtbot.waitUntil(lambda: len(calls) == 1, timeout=10000)
+
+        _replace_the_list(services)
+
+        assert window._facts_refresh_owed is True
+        assert _shown_easyqcids(window) == ["SUB001", "SUB002", "SUB003"]
+        release.set()
+        qtbot.waitUntil(
+            lambda: _shown_easyqcids(window) == ["NEW001", "NEW002"], timeout=10000
+        )
+        qtbot.waitUntil(
+            lambda: not window.context_task_controller.busy
+            and window._pending_context is None,
+            timeout=10000,
+        )
+        assert window._facts_refresh_owed is False
+        assert len(calls) == 2
+        assert window.shell_error_label.text() == ""
+    finally:
+        release.set()
+
+
+def test_list_change_keeps_a_qc_window_that_got_a_draft_while_the_refresh_ran(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """名单变化时质控窗口还没有修改，刷新还在读项目时才打了分：窗口和修改都留着，
+    提示是刷新那一句，不是“请先保存或关闭它再切换项目”。"""
+    window, services = _window(qtbot, tmp_path)
+    controller = _start_module_qc(window, qtbot)
+    prepare = services.project_context_service.prepare_initial
+    release = Event()
+    calls = []
+
+    def held_prepare():
+        calls.append(1)
+        assert release.wait(10)
+        return prepare()
+
+    monkeypatch.setattr(services.project_context_service, "prepare_initial", held_prepare)
+    try:
+        assert not window._any_qc_dirty()
+        _replace_the_list(services)
+        qtbot.waitUntil(lambda: len(calls) == 1, timeout=10000)
+
+        qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+        assert window._any_qc_dirty()
+        release.set()
+
+        qtbot.waitUntil(
+            lambda: _shown_easyqcids(window) == ["NEW001", "NEW002"], timeout=10000
+        )
+        qtbot.waitUntil(
+            lambda: not window.context_task_controller.busy
+            and window._pending_context is None,
+            timeout=10000,
+        )
+        assert window.qc_controller is controller
+        assert controller.workflow.dirty
+        assert window.shell_error_label.text() == (
+            "项目内容已经更新，各页已刷新。带未保存修改的质控窗口原样保留，"
+            "它用的还是更新前的内容：保存或放弃修改后，请重新打开质控。"
+        )
+    finally:
+        release.set()
+        controller.close_discarding_draft()
+
+
+def _journal_notice(reason: str) -> str:
+    return f"工作日志文件无法写入，本次运行不会自动记录（{reason}）。打开“工作日志”窗口可查看详情。"
+
+
+def _wait_for_the_context_task(qtbot, window) -> None:
+    qtbot.waitUntil(
+        lambda: not window.context_task_controller.busy and window._pending_context is None,
+        timeout=10000,
+    )
+
+
+def test_damaged_journal_shows_one_notice_that_survives_the_refreshes(
+    qtbot,
+    tmp_path,
+) -> None:
+    """R-15：``journal.json`` 坏了以后自动记录失败，不再只进日志文件：错误区有一句
+    不阻断的提示，同一个原因只出现一次，原因变了就换一句；名单变化后的自动刷新、
+    保存评分后的自动刷新、用户点的“刷新项目”都不会把它冲掉；文件修好、自动记录
+    恢复后提示消失。"""
+    window, services = _window(qtbot, tmp_path)
+    journal = services.journal_service
+    configuration = services.configuration_service
+    path = journal.path(configuration.current_project)
+
+    # An intact journal records without any notice.
+    configuration.add_constant("SITE", "A")
+    assert "constant.add" in [entry.tag for entry in journal.load(configuration.current_project)]
+    assert window.shell_error_label.text() == ""
+
+    path.write_text('{"version": 1, "entries": [\n{"id":', encoding="utf-8")
+    damaged = path.read_bytes()
+
+    # The change itself is made; only its record in the journal is not.
+    configuration.add_constant("OTHER", "1")
+    assert dict(services.project_service.settings["constants"]) == {"SITE": "A", "OTHER": "1"}
+    reason = journal.last_auto_error
+    assert "已损坏" in reason and str(path) in reason
+    notice = _journal_notice(reason)
+    assert window.shell_error_label.text() == notice
+    assert window.shell_error_label.isVisibleTo(window)
+    assert path.read_bytes() == damaged
+
+    # A message of the moment is shown above the notice, which remains. (The
+    # constants just added asked for a refresh of their own; let it finish.)
+    _wait_for_the_context_task(qtbot, window)
+    assert window.load_project("") is False
+    assert window.shell_error_label.text() == "请选择要打开的项目\n" + notice
+    assert window.refresh_context()
+    assert window.shell_error_label.text() == notice
+    _wait_for_the_context_task(qtbot, window)
+    assert window.shell_error_label.text() == notice
+
+    # The next change fails the same way: said once, not once per change.
+    configuration.add_constant("THIRD", "2")
+    assert window.shell_error_label.text() == notice
+
+    # Another reason takes its place; there is never a second sentence.
+    path.write_text('{"version": 2, "entries": []}', encoding="utf-8")
+    configuration.add_constant("FOURTH", "3")
+    reason = journal.last_auto_error
+    assert "更新版本" in reason
+    notice = _journal_notice(reason)
+    assert window.shell_error_label.text() == notice
+
+    # The automatic refresh after a list change rewrites the error area.
+    configuration.replace_subjects(
+        pd.DataFrame({"easyqcid": ["SUB001"], "site": ["A"], "image": ["/one.nii"]})
+    )
+    qtbot.waitUntil(
+        lambda: _shown_easyqcids(window) == ["SUB001"],
+        timeout=10000,
+    )
+    _wait_for_the_context_task(qtbot, window)
+    assert window.shell_error_label.text() == notice
+
+    controller = _start_module_qc(window, qtbot)
+    try:
+        # So does the automatic refresh after a saved rating.
+        qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+        qtbot.mouseClick(window.qc_workspace.save_button, Qt.LeftButton)
+        qtbot.waitUntil(
+            lambda: window.shell_status_label.text() == "质控结果已刷新",
+            timeout=10000,
+        )
+        _wait_for_the_context_task(qtbot, window)
+        assert window.shell_error_label.text() == notice
+
+        # And the user's own refresh, which reads the project anew.
+        window.reload_action.trigger()
+        _wait_for_the_context_task(qtbot, window)
+        assert window.shell_error_label.text() == notice
+    finally:
+        # A failed assertion must not leave a draft for the close to ask about.
+        # After the user's refresh the QC window is already gone.
+        if isValid(controller):
+            controller.close_discarding_draft()
+
+    # Repaired by hand while EasyQC is open: the next change is recorded and the
+    # notice is gone.
+    path.write_text('{"version": 1, "entries": []}', encoding="utf-8")
+    configuration.add_constant("FIFTH", "4")
+    assert [entry.tag for entry in journal.load(configuration.current_project)] == ["constant.add"]
+    assert window.shell_error_label.text() == ""
+    assert not window.shell_error_label.isVisibleTo(window)
+
+
+def test_journal_failure_reported_from_a_worker_thread_reaches_the_error_area(
+    qtbot,
+    tmp_path,
+) -> None:
+    """表格操作在工作线程里运行，自动记录也从那里写：从工作线程报上来的失败同样
+    到错误区，界面只在主线程上改。"""
+    from threading import Thread
+
+    window, services = _window(qtbot, tmp_path)
+    report = services.journal_service.on_auto_error
+    reason = "项目正被其他程序写入，工作日志暂时无法保存，请稍后再试"
+
+    worker = Thread(target=lambda: report(reason))
+    worker.start()
+    try:
+        qtbot.waitUntil(lambda: window.shell_error_label.text() != "", timeout=10000)
+    finally:
+        worker.join(10)
+    assert window.shell_error_label.text() == _journal_notice(reason)
+
+
+def test_failed_start_keeps_the_project_selector_unselected_after_a_language_switch(
+    qtbot, tmp_path
+) -> None:
+    """R-14 的残留：启动失败后没有打开的项目。切换界面语言、或在项目列表里点一行
+    （那只是预览），下拉框不能借“预览第一行”又显示成选中了第一个登记的项目。"""
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "SAMPLE")
+    reopened = _reopen(tmp_path)
+    reopened.project_service.registry.projects["SAMPLE"].settings_path.unlink()
+    window = build_product_window(reopened)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: window.initialization_complete, timeout=3000)
+    assert window.project_combo.currentIndex() == -1
+
+    # Clicking a registered project in the list previews it; it does not open it.
+    workspace = window.config_workspace
+    assert workspace.project_list.currentRow() == 0
+    assert not window.current_context.has_project
+    window.language.set_language("en")
+
+    assert window.project_combo.currentIndex() == -1
+    assert window.project_combo.currentText() == ""
+
+
+def test_startup_shows_the_open_project_in_the_project_list(qtbot, tmp_path) -> None:
+    """启动时自动打开的是最近打开的项目，而它不是登记表里的第一个（真实登记表里当前项目
+    排在最后一个）。项目页的列表要选中和预览打开的那个项目，不能停在“没有打开项目”时
+    默认的第一行。"""
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "ALPHA")
+    _add_project(services, tmp_path, "OMEGA", prefix="omega/")
+    reopened = _reopen(tmp_path)
+    window = build_product_window(reopened)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: window.initialization_complete, timeout=3000)
+    workspace = window.config_workspace
+
+    assert window.initialization_succeeded is True
+    assert window.current_context.project_name == "OMEGA"
+    assert [workspace.project_list.item(row).text() for row in range(workspace.project_list.count())] == [
+        "ALPHA",
+        "OMEGA",
+    ]
+    assert workspace.project_list.currentItem().text() == "OMEGA"
+    assert workspace.project_state_preview.text() == "当前打开"
+    assert workspace.project_combo.currentText() == "OMEGA"
+
+
+def _rule_filter(column: str, value: str) -> FilterExpression:
+    return FilterExpression(
+        groups=(
+            FilterGroup(
+                group_id="rule-filter",
+                join="all",
+                conditions=(
+                    FilterCondition(
+                        column=column,
+                        operator="==",
+                        value=value,
+                        condition_id="rule-condition",
+                    ),
+                ),
+            ),
+        ),
+    )
+
+
+def _linked_window(qtbot, tmp_path):
+    """A window on a project whose rule copies one run's score onto its scan.
+
+    ``AnatQC``'s command prints ``restscore``; the rule copies the score of
+    ``SUB_rest`` onto ``SUB_anat``, so only the anatomical row has a value.
+    """
+    services = build_app_services(tmp_path / "projects.json")
+    configuration = services.configuration_service
+    configuration.create_project("LINKED", tmp_path)
+    configuration.replace_subjects(
+        pd.DataFrame(
+            {
+                "easyqcid": ["SUB_anat", "SUB_rest", "SUB_other"],
+                "kind": ["anat", "func", "func"],
+                "group": ["01", "01", "02"],
+                "image": ["/one.nii", "/two.nii", "/three.nii"],
+            }
+        )
+    )
+    configuration.save_module(
+        {**_module_payload(), "code": "echo {restscore}"},
+        original_name="example",
+    )
+    window = build_product_window(services)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=30000)
+    return window, services
+
+
+def _rate_from_outside(qtbot, window, services, identity: str, score: str) -> None:
+    """Save one rating without a window; the automatic refresh follows it."""
+    workflow = services.project_context_service.create_qc_workflow(
+        window.current_context,
+        module_name="AnatQC",
+        initial_easyqcid=identity,
+    )
+    before = window.current_context
+    workflow.set_score("1", score)
+    workflow.save()
+    qtbot.waitUntil(lambda: window.current_context is not before, timeout=30000)
+    _wait_for_the_context_task(qtbot, window)
+
+
+def _rest_rule() -> dict:
+    from models.table_view_state import filter_expression_to_json_object
+
+    return dict(
+        rule_id="rest_to_anat",
+        name="Rest scores",
+        source_module="AnatQC",
+        source_rater="rater1",
+        source_key="group",
+        target_key="group",
+        fields=[["score1", "restscore"]],
+        source_filter=filter_expression_to_json_object(
+            _rule_filter("easyqcid", "SUB_rest")
+        ),
+        target_filter=filter_expression_to_json_object(_rule_filter("kind", "anat")),
+    )
+
+
+def _linked_values(workflow) -> pd.Series:
+    return workflow.debug_variables()[0].set_index("easyqcid")["restscore"]
+
+
+def test_rating_refresh_updates_associated_values_in_the_open_qc_window(
+    qtbot,
+    tmp_path,
+) -> None:
+    from core.qc_workflow_service import QcEmptyValueError
+
+    window, services = _linked_window(qtbot, tmp_path)
+    configuration = services.configuration_service
+    _rate_from_outside(qtbot, window, services, "SUB_rest", "Good")
+    configuration.save_result_associations([_rest_rule()], notify=False)
+    assert window.refresh_results()
+    _wait_for_the_context_task(qtbot, window)
+
+    controller = _start_module_qc(window, qtbot)
+    workflow = controller.workflow
+    assert workflow.viewer_plan().commands == {0: "echo Good"}
+    queue = workflow.debug_variables()[0]["easyqcid"].tolist()
+    assert queue == ["SUB_anat", "SUB_rest", "SUB_other"]
+
+    # Saving the source entry's rating again refreshes the value the open
+    # window reads; its queue and current entry stay.
+    _rate_from_outside(qtbot, window, services, "SUB_rest", "Poor")
+    qtbot.waitUntil(
+        lambda: _linked_values(workflow)["SUB_anat"] == "Poor", timeout=30000
+    )
+    assert window.qc_controller is controller
+    assert workflow.current_easyqcid == "SUB_anat"
+    assert workflow.debug_variables()[0]["easyqcid"].tolist() == queue
+    assert workflow.viewer_plan().commands == {0: "echo Poor"}
+
+    # With the rule gone the column stays, emptied: the command names it.
+    configuration.save_result_associations([], notify=False)
+    assert window.refresh_results()
+    qtbot.waitUntil(
+        lambda: pd.isna(_linked_values(workflow)["SUB_anat"]), timeout=30000
+    )
+    assert workflow.debug_variables()[0]["easyqcid"].tolist() == queue
+    with pytest.raises(QcEmptyValueError) as caught:
+        workflow.viewer_plan()
+    assert caught.value.columns == ("restscore",)
+    controller.close_discarding_draft()

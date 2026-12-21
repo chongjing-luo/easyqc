@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import QSettings, Qt, QTimer, Slot
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFrame,
     QGroupBox,
@@ -27,10 +28,25 @@ from PySide6.QtWidgets import (
 
 from core.module_repository import ModuleRecord
 from core.template_service import TemplateService
-from gui_qt.i18n import LanguageController, protect_user_text
+from gui_qt.i18n import (
+    LanguageController,
+    protect_user_text,
+    translate_ui_text,
+)
 from gui_qt.module_command_editor import confirm_command_group_syntax
 from gui_qt.module_template_editor import QtModuleTemplateEditor
 from gui_qt.custom_function_panel import CustomFunctionPanel
+from gui_qt.list_generator_panel import (
+    SCOPE_INSTALLATION,
+    ListGeneratorTemplates,
+    ListGeneratorTemplatesPanel,
+)
+from gui_qt.qc_preferences import (
+    auto_open_viewer_on_start,
+    row_commands_close_previous,
+    set_auto_open_viewer_on_start,
+    set_row_commands_close_previous,
+)
 from gui_qt.theme import (
     CONTENT_MARGIN,
     CONTROL_SPACING,
@@ -50,6 +66,8 @@ class QtCrossProjectSettingsPage(QWidget):
         templates: TemplateService,
         language: LanguageController,
         parent: QWidget | None = None,
+        *,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         if not isinstance(templates, TemplateService):
@@ -62,8 +80,12 @@ class QtCrossProjectSettingsPage(QWidget):
             )
         self.templates = templates
         self.language = language
+        # Per-user preferences; the product window passes its own QSettings.
+        self.settings = settings if settings is not None else QSettings()
         self._editing_constant_name: str | None = None
         self._editing_module_id: str | None = None
+        # The template editor's controls as last loaded, saved or discarded.
+        self._module_template_baseline: tuple | None = None
         self.setObjectName("crossProjectSettingsPage")
         self._build_ui()
         self.language.languageChanged.connect(self.retranslate_ui)
@@ -80,10 +102,14 @@ class QtCrossProjectSettingsPage(QWidget):
         self._build_constants_tab()
         self._build_modules_tab()
         self._build_custom_functions_tab()
+        self._build_list_generators_tab()
+        self._build_qc_window_tab()
         self._build_language_tab()
         self.tabs.addTab(self.constants_tab, "")
         self.tabs.addTab(self.modules_tab, "")
         self.tabs.addTab(self.custom_functions_tab, "")
+        self.tabs.addTab(self.list_generators_tab, "")
+        self.tabs.addTab(self.qc_window_tab, "")
         self.tabs.addTab(self.language_tab, "")
 
     def _new_tab_layout(self, tab: QWidget) -> QVBoxLayout:
@@ -237,7 +263,7 @@ class QtCrossProjectSettingsPage(QWidget):
         self.module_error_label.setWordWrap(True)
         layout.addWidget(self.module_error_label)
 
-        self.new_module_button.clicked.connect(self.new_module_template)
+        self.new_module_button.clicked.connect(self._confirm_new_module_template)
         self.import_module_button.clicked.connect(self._choose_module_import)
         self.export_module_button.clicked.connect(self._choose_module_export)
         self.delete_module_button.clicked.connect(
@@ -245,6 +271,9 @@ class QtCrossProjectSettingsPage(QWidget):
         )
         self.module_list.currentRowChanged.connect(self._module_row_changed)
         self.module_editor.saveRequested.connect(self._save_module_template)
+        # The debug window's "Apply and save module" saves through the same
+        # method and closes only when it answers True.
+        self.module_editor.set_save_handler(self._save_module_template)
 
     def _build_custom_functions_tab(self) -> None:
         self.custom_functions_tab = QWidget(self.tabs)
@@ -256,6 +285,20 @@ class QtCrossProjectSettingsPage(QWidget):
             self.custom_functions_tab,
         )
         layout.addWidget(self.custom_functions, 1)
+
+    def _build_list_generators_tab(self) -> None:
+        """Code templates that build QC lists, shared by every project."""
+
+        self.list_generators_tab = QWidget(self.tabs)
+        self.list_generators_tab.setObjectName("listGeneratorTemplatesTab")
+        layout = self._new_tab_layout(self.list_generators_tab)
+        self.list_generators = ListGeneratorTemplatesPanel(
+            ListGeneratorTemplates(None, self.templates),
+            self.list_generators_tab,
+            scopes=(SCOPE_INSTALLATION,),
+            loadable=False,
+        )
+        layout.addWidget(self.list_generators, 1)
 
     def show_custom_functions(self, name: str | None = None) -> None:
         """Bring the custom-function library forward, optionally on one function."""
@@ -272,6 +315,54 @@ class QtCrossProjectSettingsPage(QWidget):
         ):
             name = None  # keep editing the open card
         panel.refresh(name)
+
+    def _build_qc_window_tab(self) -> None:
+        self.qc_window_tab = QWidget(self.tabs)
+        self.qc_window_tab.setObjectName("qcWindowSettingsTab")
+        layout = self._new_tab_layout(self.qc_window_tab)
+
+        self.qc_start_group = QGroupBox(self.qc_window_tab)
+        group = QVBoxLayout(self.qc_start_group)
+        group.setSpacing(CONTROL_SPACING)
+        self.auto_open_viewer_box = QCheckBox(self.qc_start_group)
+        self.auto_open_viewer_box.setObjectName("autoOpenViewerOnStart")
+        self.auto_open_viewer_box.setChecked(
+            auto_open_viewer_on_start(self.settings)
+        )
+        self.auto_open_viewer_hint = QLabel(self.qc_start_group)
+        self.auto_open_viewer_hint.setProperty("role", "secondary")
+        self.auto_open_viewer_hint.setWordWrap(True)
+        group.addWidget(self.auto_open_viewer_box)
+        group.addWidget(self.auto_open_viewer_hint)
+        layout.addWidget(self.qc_start_group)
+
+        # Right-click "仅执行命令" in the lists (also 调试命令 from there).
+        self.row_commands_group = QGroupBox(self.qc_window_tab)
+        row_group = QVBoxLayout(self.row_commands_group)
+        row_group.setSpacing(CONTROL_SPACING)
+        self.row_commands_close_box = QCheckBox(self.row_commands_group)
+        self.row_commands_close_box.setObjectName("rowCommandsClosePrevious")
+        self.row_commands_close_box.setChecked(
+            row_commands_close_previous(self.settings)
+        )
+        self.row_commands_close_hint = QLabel(self.row_commands_group)
+        self.row_commands_close_hint.setProperty("role", "secondary")
+        self.row_commands_close_hint.setWordWrap(True)
+        row_group.addWidget(self.row_commands_close_box)
+        row_group.addWidget(self.row_commands_close_hint)
+        layout.addWidget(self.row_commands_group)
+        layout.addStretch(1)
+
+        self.auto_open_viewer_box.toggled.connect(self._apply_auto_open_viewer)
+        self.row_commands_close_box.toggled.connect(self._apply_row_commands_close)
+
+    @Slot(bool)
+    def _apply_auto_open_viewer(self, checked: bool) -> None:
+        set_auto_open_viewer_on_start(self.settings, bool(checked))
+
+    @Slot(bool)
+    def _apply_row_commands_close(self, checked: bool) -> None:
+        set_row_commands_close_previous(self.settings, bool(checked))
 
     def _build_language_tab(self) -> None:
         self.language_tab = QWidget(self.tabs)
@@ -301,6 +392,8 @@ class QtCrossProjectSettingsPage(QWidget):
         self.refresh_modules()
         if hasattr(self, "custom_functions"):
             self.custom_functions.refresh()
+        if hasattr(self, "list_generators"):
+            self.list_generators.refresh()
 
     @Slot()
     def refresh_constants(self) -> None:
@@ -433,16 +526,35 @@ class QtCrossProjectSettingsPage(QWidget):
         error = "\n".join(item.message for item in snapshot.errors)
         self._set_module_error(error)
         if snapshot.records:
+            # The selection belongs to this refresh, not to a row switch by the
+            # person: it must not ask about unsaved edits.
+            self.module_list.blockSignals(True)
             self.module_list.setCurrentRow(
                 selected_row if selected_row >= 0 else 0
             )
-            self._module_row_changed(self.module_list.currentRow())
+            self.module_list.blockSignals(False)
+            self._load_module_template(self.module_list.currentRow())
         else:
             self.new_module_template()
         self._update_module_actions()
 
     @Slot(int)
     def _module_row_changed(self, row: int) -> None:
+        item = self.module_list.item(row) if row >= 0 else None
+        if item is None:
+            return
+        if not self.confirm_discard_module_template_edits(
+            "放弃当前未保存的模板修改并切换到所选模板？"
+        ):
+            # The list selects the reached row right after this signal, so the
+            # edited template is selected again on the next pass of the event loop.
+            QTimer.singleShot(0, self._reselect_editing_module)
+            return
+        self._load_module_template(row)
+
+    def _load_module_template(self, row: int) -> None:
+        """Show the listed template in the editor; it starts out saved."""
+
         item = self.module_list.item(row) if row >= 0 else None
         if item is None:
             return
@@ -454,25 +566,127 @@ class QtCrossProjectSettingsPage(QWidget):
             return
         self._editing_module_id = record.module_id
         self.module_editor.load_module(record.module)
+        self._module_template_baseline = self._module_template_signature()
         self._update_module_actions()
+
+    def _module_row_of(self, module_id: str | None) -> int:
+        """Return the list row of the template with ``module_id``; -1 when absent."""
+
+        return next(
+            (
+                row
+                for row in range(self.module_list.count())
+                if self.module_list.item(row).data(self.MODULE_ID_ROLE) == module_id
+            ),
+            -1,
+        )
+
+    def _reselect_editing_module(self) -> None:
+        self.module_list.blockSignals(True)
+        if self._editing_module_id is None:
+            self.module_list.setCurrentRow(-1)
+        else:
+            self.module_list.setCurrentRow(
+                self._module_row_of(self._editing_module_id)
+            )
+        self.module_list.blockSignals(False)
+
+    def _module_template_signature(self) -> tuple:
+        """Return the template editor's controls exactly as rendered."""
+
+        editor = self.module_editor
+
+        def cell(row: int, column: int) -> str:
+            item = editor.score_table.item(row, column)
+            return item.text().strip() if item is not None else ""
+
+        return (
+            editor.module_name.text().strip(),
+            editor.module_label.text().strip(),
+            editor.module_rater.text().strip(),
+            tuple(
+                (cell(row, 0), cell(row, 1))
+                for row in range(editor.score_table.rowCount())
+            ),
+            editor.tag_editor.tags(),
+            editor.command_editor.groups(),
+            editor.module_control.isChecked(),
+        )
+
+    def has_unsaved_module_template_edits(self) -> bool:
+        """True while the editor shows a template edited since it was loaded.
+
+        Only the controls are compared with the baseline; nothing is read or
+        written.
+        """
+
+        return (
+            self._module_template_baseline is not None
+            and self._module_template_signature() != self._module_template_baseline
+        )
+
+    def confirm_discard_module_template_edits(
+        self,
+        question: str,
+        parent: QWidget | None = None,
+    ) -> bool:
+        """Ask before unsaved template edits are dropped; ``No`` keeps them.
+
+        Returns True when the caller may go on (nothing unsaved, or the edits
+        are dropped) and False when the person keeps editing.
+        """
+
+        if not self.has_unsaved_module_template_edits():
+            return True
+        answer = QMessageBox.question(
+            parent or self,
+            translate_ui_text("尚未保存"),
+            translate_ui_text(question),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
+
+    def discard_module_template_edits(self) -> None:
+        """Show the stored template again, as the editor's own Discard does."""
+
+        self.module_editor.discard()
+        self._module_template_baseline = self._module_template_signature()
+
+    @Slot()
+    def _confirm_new_module_template(self) -> None:
+        """The "新建" button: unsaved edits are dropped only after a "Yes"."""
+
+        if not self.confirm_discard_module_template_edits(
+            "放弃当前未保存的模板修改并新建模板？"
+        ):
+            return
+        self.new_module_template()
 
     @Slot()
     def new_module_template(self) -> None:
         self._editing_module_id = None
         self.module_list.clearSelection()
         self.module_editor.clear()
+        self._module_template_baseline = self._module_template_signature()
         self._set_module_error("")
         self._update_module_actions()
 
     @Slot(object)
-    def _save_module_template(self, module: object) -> None:
+    def _save_module_template(self, module: object) -> bool:
+        """Store the candidate; False (with the reason shown) when not stored.
+
+        The Save button ignores the answer; the debug window's "应用并保存
+        模块" closes only on True.
+        """
+
         if not isinstance(module, QCModule):
-            self._set_module_error("Invalid QC module candidate")
-            return
+            self._set_module_error("模块候选无效")
+            return False
         if confirm_command_group_syntax(
             self, self.language, self.module_editor.command_editor.groups()
         ) is None:
-            return
+            return False
         try:
             if self._editing_module_id is None:
                 snapshot = self.templates.modules()
@@ -507,11 +721,12 @@ class QtCrossProjectSettingsPage(QWidget):
         except Exception as exc:
             self._set_module_error(str(exc))
             self.module_editor.set_error(str(exc))
-            return
+            return False
         self._editing_module_id = saved.module_id
         self._set_module_error("")
         self.module_editor.set_error("")
         self.refresh_modules(saved.module_id)
+        return True
 
     def delete_module_template(self, module_id: str) -> bool:
         try:
@@ -529,10 +744,17 @@ class QtCrossProjectSettingsPage(QWidget):
     def _confirm_delete_selected_module(self) -> None:
         if self._editing_module_id is None:
             return
+        # One box: when the template has unsaved edits, the same confirmation
+        # says that they go with it.
+        confirm_key = (
+            "cross.delete_module_confirm_dirty"
+            if self.has_unsaved_module_template_edits()
+            else "cross.delete_module_confirm"
+        )
         answer = QMessageBox.question(
             self,
             self.language.tr("cross.delete_module"),
-            self.language.tr("cross.delete_module_confirm"),
+            self.language.tr(confirm_key),
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.delete_module_template(self._editing_module_id)
@@ -546,6 +768,11 @@ class QtCrossProjectSettingsPage(QWidget):
             self.language.tr("cross.json_files"),
         )
         if not path:
+            return
+        # Ask before the template library is written: "No" must not import.
+        if not self.confirm_discard_module_template_edits(
+            "放弃当前未保存的模板修改并导入模板？"
+        ):
             return
         try:
             saved = self.templates.import_module(path)
@@ -605,6 +832,10 @@ class QtCrossProjectSettingsPage(QWidget):
             self.tabs.indexOf(self.custom_functions_tab),
             tr("cross.custom_functions_tab"),
         )
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.list_generators_tab),
+            tr("cross.list_generators_tab"),
+        )
         self.constant_name.setPlaceholderText(tr("cross.constant_name"))
         self.constant_value.setPlaceholderText(tr("cross.constant_value"))
         self.cancel_constant_button.setText(tr("cross.cancel"))
@@ -630,6 +861,15 @@ class QtCrossProjectSettingsPage(QWidget):
         self.delete_module_button.setText(tr("cross.delete_module"))
         self.module_empty_label.setText(tr("cross.no_modules"))
         self.module_editor.retranslate_ui()
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.qc_window_tab), tr("cross.qc_window_tab")
+        )
+        self.qc_start_group.setTitle(tr("cross.qc_start_group"))
+        self.auto_open_viewer_box.setText(tr("cross.auto_open_viewer"))
+        self.auto_open_viewer_hint.setText(tr("cross.auto_open_viewer_hint"))
+        self.row_commands_group.setTitle(tr("cross.row_commands_group"))
+        self.row_commands_close_box.setText(tr("cross.row_commands_close_previous"))
+        self.row_commands_close_hint.setText(tr("cross.row_commands_close_previous_hint"))
         self.tabs.setTabText(
             self.tabs.indexOf(self.language_tab), tr("cross.language_tab")
         )

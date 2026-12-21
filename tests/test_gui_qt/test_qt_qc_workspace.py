@@ -7,10 +7,12 @@ import pandas as pd
 from shiboken6 import isValid
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QGroupBox,
+    QHeaderView,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -21,11 +23,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.code_executor import CodeExecutor
 from core.command_output import CommandOutputBatch, CommandOutputStatus
 from core.qc_workflow_service import QcWorkflowService
 from gui_qt import qc_workspace as qc_workspace_module
 from gui_qt.i18n import LanguageController
 from gui_qt.qc_workspace import QtQcWorkspace
+
+# Captured before the autouse fixture replaces it with a recorder.
+_REAL_START_COMMANDS = CodeExecutor.start_commands
 
 
 class _FakeExecutor:
@@ -140,11 +146,14 @@ def test_compact_qc_controller_is_top_level_with_exact_table_and_action_order(
     assert controller.isWindow()
     assert controller.parent() is None
     assert controller.windowTitle() == "EasyQC · AnatQC · rater1 · SUB001[*]"
-    assert controller.centralWidget() is controller.splitter
-    assert isinstance(controller.splitter, QSplitter)
-    assert controller.splitter.orientation() == Qt.Vertical
-    assert controller.splitter.widget(0) is workspace
-    assert controller.splitter.widget(1) is controller.command_output_panel
+    # Workspace above, one command status line below (never a splitter).
+    central = controller.centralWidget()
+    assert central.layout().itemAt(0).widget() is workspace
+    assert central.layout().itemAt(1).widget() is controller.command_output_panel
+    assert controller.command_output_panel.status_only
+    assert not controller.command_output_panel.toggle_button.isVisible()
+    assert controller.debug_button.isVisible()
+    assert controller.debug_button.text() == "调试"
     assert not controller.command_output_panel.expanded
     assert controller.command_output_panel.body_widget.isHidden()
     assert controller.command_output_panel.header_widget.isVisible()
@@ -598,58 +607,43 @@ def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
     assert executor.close_calls == 1
 
 
-def test_qc_controller_restores_and_persists_output_panel_layout(
+def test_qc_status_line_never_expands_and_opens_the_session_debugger(
     qtbot,
     tmp_path,
 ) -> None:
     settings = QSettings(str(tmp_path / "qc-layout.ini"), QSettings.IniFormat)
-    settings.setValue("qc/command_output_expanded", True)
-    settings.setValue("qc/command_output_height", 184)
-    controller = _controller_class()(_workflow(tmp_path / "first"), settings=settings)
+    executor = _FakeExecutor()
+    controller = _controller_class()(
+        _workflow(tmp_path, executor=executor), settings=settings
+    )
     qtbot.addWidget(controller)
     controller.resize(640, 760)
     controller.show()
-    qtbot.wait(0)
-
     panel = controller.command_output_panel
-    assert panel.expanded
-    assert panel.body_widget.isVisible()
-    assert controller.splitter.sizes()[1] >= 96
 
-    controller.splitter.moveSplitter(controller.splitter.height() - 228, 1)
-    qtbot.wait(0)
-    saved_height = settings.value("qc/command_output_height", type=int)
-    assert saved_height >= 96
-
-    qtbot.mouseClick(panel.toggle_button, Qt.LeftButton)
-
+    panel.set_expanded(True)
     assert not panel.expanded
     assert panel.body_widget.isHidden()
-    assert panel.header_widget.isVisible()
-    assert settings.value("qc/command_output_expanded", type=bool) is False
-    assert settings.value("qc/command_output_height", type=int) == saved_height
-    assert panel.timer.isActive()
+    assert panel.height() <= panel.header_widget.sizeHint().height() + 2
+
+    # Clicking the status line, the Debug button or Ctrl+Shift+D opens one
+    # debugger bound to this session, on the current entry.
+    qtbot.mouseClick(panel.header_widget, Qt.LeftButton)
+    dialog = controller.command_debug_dialog
+    assert dialog is not None and dialog.isVisible()
+    assert dialog.runner.workflow is controller.workflow
+    assert dialog.current_entry_id() == "SUB001"
+    assert dialog.source_combo.currentText() == "本窗口的质控队列（2 条）"
+    qtbot.mouseClick(controller.debug_button, Qt.LeftButton)
+    controller.debug_action.trigger()
+    assert controller.command_debug_dialog is dialog
+    assert dialog.output_panel is not None
+    assert dialog.output_panel._query_provider is controller.workflow
+    assert settings.allKeys() == []
+
+    # Closing the QC window closes its debugger.
     assert controller.close()
-
-    reopened = _controller_class()(_workflow(tmp_path / "second"), settings=settings)
-    qtbot.addWidget(reopened)
-    reopened.resize(640, 760)
-    reopened.show()
-    qtbot.wait(0)
-
-    assert not reopened.command_output_panel.expanded
-    assert reopened.command_output_panel.body_widget.isHidden()
-    assert reopened.command_output_panel.header_widget.isVisible()
-    qtbot.mouseClick(reopened.command_output_panel.toggle_button, Qt.LeftButton)
-    qtbot.wait(0)
-    assert reopened.command_output_panel.expanded
-    restored_height = reopened.splitter.sizes()[1]
-    assert 96 <= restored_height <= int(reopened.height() * 0.6) + 2
-    assert abs(restored_height - saved_height) <= 2
-    assert set(settings.allKeys()) == {
-        "qc/command_output_expanded",
-        "qc/command_output_height",
-    }
+    assert controller.command_debug_dialog is None
 
 
 def test_viewer_launch_never_changes_output_panel_state_or_settings(
@@ -1109,3 +1103,380 @@ def test_journal_button_shortcut_and_row_menu_request_an_entry(qtbot, tmp_path) 
     assert menu.journal_action is not None and menu.journal_action.text() == "写工作日志…"
     menu.journal_action.trigger()
     assert requests[-1] == ("SUB002", module_name)
+
+
+def _english(tmp_path: Path) -> LanguageController:
+    return LanguageController(
+        settings=QSettings(str(tmp_path / "language.ini"), QSettings.IniFormat),
+        language="en",
+    )
+
+
+def test_double_clicking_the_current_item_reopens_its_viewer(qtbot, tmp_path) -> None:
+    """Patterns R2-10(a): no separate button; double-click reopens the viewer.
+
+    Like moving to another item, the module's close-before-launch switch
+    decides whether the earlier windows are closed first.
+    """
+
+    executor = _FakeExecutor()
+    workspace = QtQcWorkspace(_workflow(tmp_path, executor=executor))
+    qtbot.addWidget(workspace)
+    assert not hasattr(workspace, "open_viewer_button")
+    current = workspace.queue_model.index(0, 1)
+
+    workspace.queue_table.doubleClicked.emit(current)
+    workspace.queue_table.doubleClicked.emit(current)
+
+    assert [started[0] for started in executor.started] == [
+        {0: "freeview one.nii"},
+        {0: "freeview one.nii"},
+    ]
+    # control=True: earlier viewers are closed before each reopen.
+    assert executor.close_calls == 2
+    assert workspace.workflow.current_easyqcid == "SUB001"
+    assert workspace.error_label.isHidden()
+
+
+def test_double_clicking_the_current_item_keeps_old_viewers_when_switch_is_off(
+    qtbot,
+    tmp_path,
+) -> None:
+    executor = _FakeExecutor()
+    module = _module()
+    module["control"] = False
+    workspace = QtQcWorkspace(_workflow(tmp_path, module=module, executor=executor))
+    qtbot.addWidget(workspace)
+
+    workspace.queue_table.doubleClicked.emit(workspace.queue_model.index(0, 1))
+
+    assert len(executor.started) == 1
+    assert executor.close_calls == 0
+
+
+def test_module_without_viewer_command_opens_no_viewer_and_no_error(
+    qtbot,
+    tmp_path,
+) -> None:
+    executor = _FakeExecutor()
+    module = _module()
+    module["code"] = ""
+    workspace = QtQcWorkspace(_workflow(tmp_path, module=module, executor=executor))
+    qtbot.addWidget(workspace)
+
+    workspace.queue_table.doubleClicked.emit(workspace.queue_model.index(0, 1))
+    qtbot.mouseClick(workspace.next_button, Qt.LeftButton)
+
+    assert workspace.workflow.current_easyqcid == "SUB002"
+    assert executor.started == []
+    assert workspace.error_label.isHidden()
+
+
+def test_read_only_banner_explains_missing_rater(qtbot, tmp_path) -> None:
+    """Patterns R2-10(b): read-only is explained, not just greyed out."""
+
+    workspace = QtQcWorkspace(_workflow(tmp_path, module=_module(rater=None)))
+    qtbot.addWidget(workspace)
+    workspace.show()
+
+    assert workspace.read_only_banner.isVisible()
+    assert "未填写质控员" in workspace.read_only_banner.text()
+    assert "质控模块" in workspace.read_only_banner.text()
+
+    english = QtQcWorkspace(
+        _workflow(tmp_path / "en", module=_module(rater=None)),
+        language=_english(tmp_path),
+    )
+    qtbot.addWidget(english)
+    english.show()
+    assert english.read_only_banner.text().startswith("Read-only: no rater")
+
+    rated = QtQcWorkspace(_workflow(tmp_path / "rated"))
+    qtbot.addWidget(rated)
+    rated.show()
+    assert rated.read_only_banner.isHidden()
+
+
+def test_command_failure_turns_the_status_line_red_without_opening_anything(
+    qtbot,
+    tmp_path,
+) -> None:
+    """Rating is not interrupted: no window opens, the line shows the error."""
+
+    from datetime import datetime
+
+    from core.command_output import CommandOutputEvent, ViewerExecutionContext
+
+    executor = _FakeExecutor()
+    context = ViewerExecutionContext("AnatQC", "rater1", "SUB001", 0)
+    events = (
+        CommandOutputEvent(1, datetime.now(), "e1", "start", "", context),
+        CommandOutputEvent(2, datetime.now(), "e1", "exit", "", context, returncode=2),
+    )
+
+    def output_since(after_sequence):
+        pending = tuple(event for event in events if event.sequence > after_sequence)
+        return CommandOutputBatch(
+            events=pending,
+            next_sequence=max([after_sequence, *(event.sequence for event in pending)]),
+            truncated=False,
+            status=CommandOutputStatus("test-session", False, None, None),
+        )
+
+    executor.command_output_since = output_since
+    controller = _controller_class()(_workflow(tmp_path, executor=executor))
+    qtbot.addWidget(controller)
+    controller.show()
+    panel = controller.command_output_panel
+    failures = []
+    panel.commandFailed.connect(lambda: failures.append(True))
+
+    panel.refresh_output()
+
+    assert failures == [True]
+    assert panel.summary_state() == "failed"
+    assert panel.summary_label.property("role") == "error"
+    assert not panel.expanded
+    assert controller.command_debug_dialog is None
+
+
+def test_running_count_opens_cleanup_dialog_for_this_session(qtbot, tmp_path, monkeypatch) -> None:
+    workflow = _workflow(tmp_path)
+    workflow.running_commands = lambda: ()
+    controller = _controller_class()(workflow)
+    qtbot.addWidget(controller)
+    controller.show()
+
+    controller.command_output_panel.runningCommandsRequested.emit()
+
+    dialog = controller.running_commands_dialog
+    assert dialog.provider is workflow
+    # Does not block the QC window and is not kept above it.
+    assert dialog.isVisible() and not dialog.isModal()
+    assert dialog.windowHandle().transientParent() is None
+    controller.command_output_panel.runningCommandsRequested.emit()
+    assert controller.running_commands_dialog is dialog
+    dialog.reject()
+    assert controller.running_commands_dialog is None
+
+
+def test_queue_columns_have_computed_widths_and_never_scan_rows(
+    qtbot,
+    tmp_path,
+) -> None:
+    """Opening a long queue and moving through it reads only visible rows.
+
+    With ResizeToContents Qt read up to 1000 rows per change (seconds on a
+    large queue); the number/score/tag widths now come from the header
+    texts, the queue size and the module's options.
+    """
+
+    count = 3000
+    subjects = pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{index:05d}" for index in range(count)],
+            "image": [f"{index}.nii" for index in range(count)],
+        }
+    )
+    workflow = _workflow(tmp_path, subjects=subjects)
+    reads: list[str] = []
+    original = workflow.queue_summary
+
+    def counted(identity):
+        reads.append(identity)
+        return original(identity)
+
+    workflow.queue_summary = counted
+    controller = _controller_class()(workflow)
+    qtbot.addWidget(controller)
+    controller.resize(640, 760)
+    controller.show()
+    qtbot.wait(20)
+    workspace = controller.workspace
+    header = workspace.queue_table.horizontalHeader()
+
+    # Every column can be resized by hand.
+    assert [header.sectionResizeMode(section) for section in range(4)] == [
+        QHeaderView.Interactive
+    ] * 4
+    number, identity, score, tags = workspace.queue_column_widths()
+    assert [header.sectionSize(0), header.sectionSize(2), header.sectionSize(3)] == [
+        number,
+        score,
+        tags,
+    ]
+    metrics = workspace.queue_table.fontMetrics()
+    assert number > metrics.horizontalAdvance(str(count))
+    assert identity > metrics.horizontalAdvance("SUB02999")
+    # easyqcid takes the remaining width of the table.
+    assert sum(header.sectionSize(section) for section in range(4)) == (
+        workspace.queue_table.viewport().width()
+    )
+    assert len(set(reads)) < 200
+
+    reads.clear()
+    workspace.next_button.click()
+    workspace.set_filter_busy(True)
+    workspace.set_filter_busy(False)
+    qtbot.wait(20)
+    assert len(set(reads)) < 200
+
+
+def test_tag_column_shows_one_mark_per_tag_and_widths_follow_content(
+    qtbot,
+    tmp_path,
+) -> None:
+    """One ✓/· per tag in tag order; score and tag columns are as wide as
+    their content, easyqcid takes the rest, and every column can be dragged."""
+
+    module = _module()
+    module["tags"] = {
+        "1": {"label": "checkdone", "value": False},
+        "2": {"label": "anatfailed", "value": False},
+        "3": {"label": "a rather long tag label", "value": False},
+    }
+    workflow = _workflow(
+        tmp_path,
+        module=module,
+        subjects=pd.DataFrame(
+            {
+                "easyqcid": ["SUB001", "SUB002", "SUB003"],
+                "image": ["one.nii", "two.nii", "three.nii"],
+            }
+        ),
+    )
+    controller = _controller_class()(workflow)
+    qtbot.addWidget(controller)
+    controller.resize(640, 760)
+    controller.show()
+    qtbot.wait(20)
+    workspace = controller.workspace
+    model = workspace.queue_model
+    table = workspace.queue_table
+    header = table.horizontalHeader()
+
+    for key in ("1", "2", "3"):
+        workspace.tag_boxes[key].click()
+    assert model.data(model.index(0, 3), Qt.DisplayRole) == "✓ ✓ ✓"
+    workspace.tag_boxes["2"].click()
+    assert model.data(model.index(0, 3), Qt.DisplayRole) == "✓ · ✓"
+    assert model.data(model.index(0, 3), Qt.ToolTipRole) == (
+        "✓ checkdone\n· anatfailed\n✓ a rather long tag label"
+    )
+    assert model.headerData(3, Qt.Horizontal, Qt.ToolTipRole) == (
+        "checkdone / anatfailed / a rather long tag label"
+    )
+    # No tag checked: the cell stays empty.
+    assert model.data(model.index(1, 3), Qt.DisplayRole) == ""
+    workspace.save_button.click()
+    workspace.next_button.click()
+    assert model.data(model.index(0, 3), Qt.DisplayRole) == "✓ · ✓"
+
+    # Widths follow content: three marks, not the tag labels.
+    tags_width = header.sectionSize(3)
+    bold = QFont(table.font())
+    bold.setBold(True)
+    marks = QFontMetrics(bold).horizontalAdvance("✓ ✓ ✓")
+    assert marks < tags_width < marks + 60
+    assert tags_width < table.fontMetrics().horizontalAdvance("a rather long tag label")
+    viewport = table.viewport().width()
+    assert sum(header.sectionSize(section) for section in range(4)) == viewport
+
+    # Dragging the score column wider takes the width from easyqcid ...
+    identity_before = header.sectionSize(1)
+    header.resizeSection(2, header.sectionSize(2) + 40)
+    assert header.sectionSize(1) == identity_before - 40
+    assert sum(header.sectionSize(section) for section in range(4)) == viewport
+    # ... and widening the window widens easyqcid.
+    controller.resize(900, 760)
+    qtbot.waitUntil(lambda: table.viewport().width() > viewport, timeout=2000)
+    assert header.sectionSize(1) > identity_before
+    assert sum(header.sectionSize(section) for section in range(4)) == (
+        table.viewport().width()
+    )
+
+
+def test_next_does_not_wait_for_the_viewer_and_reports_a_failure_after(
+    qtbot,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """Next returns before the startup window; a viewer that fails right
+    away is still reported in the QC window."""
+
+    import sys
+    import time
+
+    monkeypatch.setattr(CodeExecutor, "start_commands", _REAL_START_COMMANDS)
+    monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 0.6)
+    script = tmp_path / "viewer.py"
+    script.write_text(
+        "import sys, time\n"
+        "code = int(sys.argv[1])\n"
+        "if code:\n"
+        "    print('viewer for this item broke', file=sys.stderr)\n"
+        "    sys.exit(code)\n"
+        "time.sleep(30)\n"
+    )
+    module = _module()
+    module["code"] = '"{python}" "{script}" {exitcode}'
+    module["interper"] = "direct"
+    workflow = QcWorkflowService(
+        module,
+        pd.DataFrame(
+            {"easyqcid": ["SUB001", "SUB002"], "exitcode": ["0", "5"]}
+        ),
+        rating_dir=_rating_dir(tmp_path),
+        constants={"python": sys.executable, "script": str(script)},
+        code_executor=CodeExecutor(),
+    )
+    controller = _controller_class()(workflow)
+    qtbot.addWidget(controller)
+    controller.show()
+    workspace = controller.workspace
+    try:
+        started = time.monotonic()
+        workspace.next_button.click()
+        assert time.monotonic() - started < 0.5
+        assert workflow.current_easyqcid == "SUB002"
+        assert workspace.error_label.isHidden()
+        qtbot.waitUntil(
+            lambda: "viewer for this item broke" in workspace.error_label.text(),
+            timeout=5000,
+        )
+        assert not workspace.error_label.isHidden()
+    finally:
+        workflow.close()
+
+
+def test_current_queue_row_is_shown_with_the_rows_around_it(qtbot, tmp_path) -> None:
+    """Resuming deep in the queue shows the items before and after it."""
+
+    count = 300
+    subjects = pd.DataFrame(
+        {
+            "easyqcid": [f"SUB{index:04d}" for index in range(count)],
+            "image": [f"{index}.nii" for index in range(count)],
+        }
+    )
+    workflow = _workflow(tmp_path, subjects=subjects, initial_easyqcid="SUB0120")
+    controller = _controller_class()(workflow)
+    qtbot.addWidget(controller)
+    controller.resize(640, 760)
+    controller.show()
+    qtbot.wait(20)
+    workspace = controller.workspace
+    table = workspace.queue_table
+    height = table.viewport().height()
+
+    def fully_visible(row: int) -> bool:
+        rect = table.visualRect(workspace.queue_model.index(row, 1))
+        return rect.top() >= 0 and rect.bottom() <= height
+
+    assert all(fully_visible(row) for row in (119, 120, 121))
+
+    # Moving on keeps a row of context below the current one.
+    for _ in range(12):
+        workspace.next_button.click()
+        current = workspace.queue_model.current_visible_row()
+        assert fully_visible(current) and fully_visible(current + 1)

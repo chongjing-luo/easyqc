@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+import heapq
 import sys
 from collections.abc import Callable
 
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QEvent,
     QModelIndex,
+    QObject,
     QPoint,
     QSettings,
-    QTimer,
     Qt,
+    QTimer,
     Signal,
     Slot,
 )
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QFont, QKeySequence
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -31,15 +41,17 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSplitter,
     QTableView,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from core.code_executor import viewer_startup_window
 from core.qc_workflow_service import QcWorkflowService
+from gui_qt.independent_windows import show_window
 from gui_qt.command_output_panel import QtCommandOutputPanel
+from gui_qt.running_commands_dialog import QtRunningCommandsDialog
 from gui_qt.i18n import (
     LanguageController,
     get_or_create_language_controller,
@@ -56,13 +68,32 @@ from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowCon
 
 
 DEFAULT_VISIBLE_QUEUE_ROWS = 8
+# Queue column widths are computed from what the columns can hold (the
+# queue's size, its identities, the module's score options and its number of
+# tags), never by asking the model for rows: with ResizeToContents Qt reads up
+# to 1000 rows on every change, which made opening a large queue and each Next
+# take seconds. easyqcid takes the remaining width; every column can be
+# resized by hand.
+QUEUE_HEADER_PADDING = 26
+QUEUE_CELL_PADDING = 18
+QUEUE_TEXT_COLUMN_MAX_WIDTH = 320
+# The tag column shows one mark per module tag, in tag order.
+QUEUE_TAG_ON = "✓"
+QUEUE_TAG_OFF = "·"
+QUEUE_TAG_GAP = " "
+# Identities measured for the easyqcid column's minimum width (the longest).
+QUEUE_IDENTITY_SAMPLE = 64
+
+
+def queue_tag_marks(flags: tuple[bool, ...]) -> str:
+    """One mark per tag (checked or not), or ``""`` when none is checked."""
+
+    if not any(flags):
+        return ""
+    return QUEUE_TAG_GAP.join(QUEUE_TAG_ON if flag else QUEUE_TAG_OFF for flag in flags)
 DEFAULT_CONTROLLER_WIDTH = 560
 DEFAULT_CONTROLLER_HEIGHT = 720
 SCREEN_EDGE_MARGIN = 48
-DEFAULT_COMMAND_OUTPUT_HEIGHT = 184
-MIN_COMMAND_OUTPUT_HEIGHT = 96
-COMMAND_OUTPUT_EXPANDED_KEY = "qc/command_output_expanded"
-COMMAND_OUTPUT_HEIGHT_KEY = "qc/command_output_height"
 
 
 MAX_POSITIONAL_SCORE_KEYS = 9
@@ -196,6 +227,8 @@ class QtQcQueueModel(QAbstractTableModel):
             return None
         position = index.row()
         identity = self.workflow.subject_ids[position]
+        if index.column() == 3:
+            return self._tag_data(identity, role)
         score, tags = self.workflow.queue_summary(identity)
         values = (position + 1, identity, score, tags)
         if role in (Qt.DisplayRole, Qt.ToolTipRole):
@@ -205,13 +238,45 @@ class QtQcQueueModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole:
             horizontal = Qt.AlignLeft if index.column() == 1 else Qt.AlignCenter
             return horizontal | Qt.AlignVCenter
-        if role == Qt.ForegroundRole and index.column() in (2, 3) and values[index.column()]:
-            return QColor(PALETTE["success"] if index.column() == 2 else PALETTE["text_secondary"])
+        if role == Qt.ForegroundRole and index.column() == 2 and score:
+            return QColor(PALETTE["success"])
         if role == Qt.FontRole and index.column() == 2 and score:
             font = QFont()
             font.setBold(True)
             return font
         return None
+
+    def tag_labels(self) -> tuple[str, ...]:
+        return tuple(
+            str(tag.label).strip()
+            for tag in self.workflow.current_module.tags.values()
+        )
+
+    def _tag_data(self, identity: str, role: int):
+        """The tag column: one mark per tag (✓ checked, · not), in tag order."""
+
+        if role == Qt.UserRole:
+            return identity
+        if role == Qt.TextAlignmentRole:
+            return Qt.AlignCenter | Qt.AlignVCenter
+        if role not in (Qt.DisplayRole, Qt.ToolTipRole, Qt.ForegroundRole, Qt.FontRole):
+            return None
+        flags = self.workflow.queue_tag_flags(identity)
+        marks = queue_tag_marks(flags)
+        if role == Qt.DisplayRole:
+            return marks
+        if not marks:
+            return None if role != Qt.ToolTipRole else ""
+        if role == Qt.ToolTipRole:
+            return "\n".join(
+                f"{QUEUE_TAG_ON if flag else QUEUE_TAG_OFF} {label}"
+                for flag, label in zip(flags, self.tag_labels())
+            )
+        if role == Qt.ForegroundRole:
+            return QColor(PALETTE["primary"])
+        font = QFont()
+        font.setBold(True)
+        return font
 
     def headerData(  # noqa: N802
         self,
@@ -225,6 +290,9 @@ class QtQcQueueModel(QAbstractTableModel):
             and 0 <= section < len(self.HEADERS)
         ):
             return self.language.translate_source(self.HEADERS[section])
+        if orientation == Qt.Horizontal and role == Qt.ToolTipRole and section == 3:
+            # The marks' order: which tag each position stands for.
+            return " / ".join(self.tag_labels()) or None
         return None
 
     def flags(self, index: QModelIndex):
@@ -291,6 +359,8 @@ class QtQcWorkspace(QWidget):
     """Render one compact QC draft; Core owns viewer and rating side effects."""
 
     draftStateChanged = Signal(bool)
+    # The session moved to another entry (the command debugger follows it).
+    currentEntryChanged = Signal(str)
     # (easyqcid, module name): write a work-journal entry about this item.
     journalRequested = Signal(str, str)
 
@@ -321,9 +391,18 @@ class QtQcWorkspace(QWidget):
         self.on_open_qc_record: Callable[[QcRecordMenuEntry], None] | None = None
         self.on_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
+        self.on_debug_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.active_row_context_menu: QMenu | None = None
         self.setObjectName("qtQcWorkspace")
         self.setAccessibleName("EasyQC 质控控制器")
+        # Moving to another item starts its viewer without waiting for the
+        # startup window; this timer checks afterwards for one that failed.
+        self._startup_check_timer = QTimer(self)
+        self._startup_check_timer.setSingleShot(True)
+        self._startup_check_timer.timeout.connect(self._check_viewer_startup)
+        self._context_scroll_timer = QTimer(self)
+        self._context_scroll_timer.setSingleShot(True)
+        self._context_scroll_timer.timeout.connect(self._keep_current_row_in_context)
         self._build_ui()
         self._refresh()
         self.language.languageChanged.connect(self.retranslate_ui)
@@ -334,6 +413,17 @@ class QtQcWorkspace(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
+
+        # Why this session cannot save (e.g. no rater), shown for as long as
+        # it applies instead of only greying out the rating controls
+        # (Patterns R2-10b).
+        self.read_only_banner = QLabel("", self)
+        self.read_only_banner.setObjectName("qcReadOnlyBanner")
+        self.read_only_banner.setProperty("role", "secondary")
+        self.read_only_banner.setProperty("tone", "warning")
+        self.read_only_banner.setWordWrap(True)
+        self.read_only_banner.hide()
+        layout.addWidget(self.read_only_banner)
 
         top = QWidget(self)
         top.setObjectName("qcQueueAndActions")
@@ -361,10 +451,15 @@ class QtQcWorkspace(QWidget):
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.queue_table.verticalHeader().hide()
         header = self.queue_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        # Every column can be dragged; easyqcid is kept at the remaining width
+        # (fit_identity_column) whenever the table or another column changes.
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        header.setStretchLastSection(False)
+        self._fitting_columns = False
+        self._identity_min_width = 0
+        header.sectionResized.connect(self._queue_section_resized)
+        self.queue_table.viewport().installEventFilter(self)
+        self.apply_queue_column_widths()
         queue_row_height = self.queue_table.verticalHeader().defaultSectionSize()
         queue_header_height = header.sizeHint().height()
         horizontal_scroll_height = (
@@ -757,8 +852,144 @@ class QtQcWorkspace(QWidget):
 
     def retranslate_ui(self, _language: str | None = None) -> None:
         self._update_shortcut_presentation()
+        self.refresh_status_banners()
         self.language.localize_widget_tree(self)
         self.queue_model._retranslate_headers(self.language.language)
+        self.apply_queue_column_widths()
+
+    def queue_column_widths(self) -> tuple[int, int, int, int]:
+        """Return the (number, easyqcid minimum, score, tags) column widths.
+
+        Each comes from what the column can hold, without reading rows: the
+        number of rows, the longest identities, the longest option of each
+        score, and one mark per tag. Never narrower than the header text.
+        """
+
+        header = self.queue_table.horizontalHeader()
+        header_font = QFont(header.font())
+        header_font.setWeight(QFont.DemiBold)
+        header_metrics = QFontMetrics(header_font)
+        cell_metrics = QFontMetrics(self.queue_table.font())
+        bold_font = QFont(self.queue_table.font())
+        bold_font.setBold(True)
+        bold_metrics = QFontMetrics(bold_font)
+
+        def header_width(section: int) -> int:
+            text = self.queue_model.headerData(section, Qt.Horizontal, Qt.DisplayRole)
+            return header_metrics.horizontalAdvance(str(text or "")) + (
+                QUEUE_HEADER_PADDING
+            )
+
+        def cell_width(metrics: QFontMetrics, text: str) -> int:
+            if not text:
+                return 0
+            return min(
+                metrics.horizontalAdvance(text) + QUEUE_CELL_PADDING,
+                QUEUE_TEXT_COLUMN_MAX_WIDTH,
+            )
+
+        identities = self.workflow.subject_ids
+        rows = max(len(identities), 1)
+        number = max(
+            header_width(0),
+            cell_metrics.horizontalAdvance("8" * len(str(rows))) + QUEUE_CELL_PADDING,
+        )
+        longest = heapq.nlargest(QUEUE_IDENTITY_SAMPLE, identities, key=len)
+        identity = max(
+            [header_width(1)]
+            + [
+                cell_metrics.horizontalAdvance(text) + QUEUE_CELL_PADDING
+                for text in longest
+            ]
+        )
+        module = self.workflow.current_module
+        score_text = " / ".join(
+            max(score.allowed_values, key=bold_metrics.horizontalAdvance)
+            for score in module.scores.values()
+            if score.allowed_values
+        )
+        tag_text = queue_tag_marks((True,) * len(module.tags))
+        return (
+            number,
+            identity,
+            max(header_width(2), cell_width(bold_metrics, score_text)),
+            max(header_width(3), cell_width(bold_metrics, tag_text)),
+        )
+
+    def apply_queue_column_widths(self) -> None:
+        """Size every column from its content; easyqcid gets the rest."""
+
+        number, identity, score, tags = self.queue_column_widths()
+        self._identity_min_width = identity
+        header = self.queue_table.horizontalHeader()
+        self._fitting_columns = True
+        try:
+            for section, width in ((0, number), (2, score), (3, tags)):
+                header.resizeSection(section, width)
+        finally:
+            self._fitting_columns = False
+        self.fit_identity_column()
+
+    def fit_identity_column(self) -> None:
+        """Give easyqcid the table's remaining width, at least its content.
+
+        When the identities need more than is left, the table scrolls
+        sideways; widening the window gives easyqcid the extra width.
+        """
+
+        header = self.queue_table.horizontalHeader()
+        others = sum(header.sectionSize(section) for section in (0, 2, 3))
+        width = max(
+            self._identity_min_width,
+            self.queue_table.viewport().width() - others,
+        )
+        if header.sectionSize(1) == width:
+            return
+        self._fitting_columns = True
+        try:
+            header.resizeSection(1, width)
+        finally:
+            self._fitting_columns = False
+
+    def _queue_section_resized(self, section: int, _old: int, _new: int) -> None:
+        # A column dragged by hand hands its change to (or takes it from)
+        # easyqcid; a hand-sized easyqcid stays until the table is resized.
+        if self._fitting_columns or section == 1:
+            return
+        self.fit_identity_column()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if (
+            event.type() == QEvent.Resize
+            and watched is self.queue_table.viewport()
+        ):
+            self.fit_identity_column()
+            # The first layout (and any resize) can leave the current row at
+            # an edge: show it with the items around it, once the resize is
+            # done (scrolling inside it would swallow the next resize).
+            self._context_scroll_timer.start(0)
+        return super().eventFilter(watched, event)
+
+    def _keep_current_row_in_context(self) -> None:
+        """Keep the rows before and after the current one in view.
+
+        When the current row is outside the view or in its first or last
+        row, it is scrolled to the middle (resuming at item 120 shows 117-123,
+        not 120 alone at the top); otherwise the table does not move.
+        """
+
+        row = self.queue_model.current_visible_row()
+        if row is None:
+            return
+        table = self.queue_table
+        index = self.queue_model.index(row, 1)
+        row_height = table.rowHeight(row) or table.verticalHeader().defaultSectionSize()
+        height = table.viewport().height()
+        if height < 3 * row_height:
+            return  # not laid out yet; the first resize centers it
+        rect = table.visualRect(index)
+        if rect.top() < row_height or rect.bottom() > height - row_height:
+            table.scrollTo(index, QAbstractItemView.PositionAtCenter)
 
     @property
     def error_text(self) -> str:
@@ -805,7 +1036,34 @@ class QtQcWorkspace(QWidget):
             for key, tag in module.tags.items():
                 self.tag_boxes[key].setChecked(tag.value)
             self.notes_edit.setPlainText(module.notes or "")
+            self._apply_interaction_state()
+            self.queue_model.refresh_identity(self.workflow.current_easyqcid)
+            current_identity = str(self.workflow.current_easyqcid)
+            if current_identity != getattr(self, "_announced_entry", None):
+                self._announced_entry = current_identity
+                self.currentEntryChanged.emit(current_identity)
+            current_row = self.queue_model.current_visible_row()
+            if current_row is None:
+                self.queue_table.clearSelection()
+            else:
+                current = self.queue_model.index(current_row, 1)
+                self.queue_table.setCurrentIndex(current)
+                self._keep_current_row_in_context()
+            self.refresh_status_banners()
+        finally:
+            self._loading = False
+        self.draftStateChanged.emit(self.workflow.dirty)
 
+    def _apply_interaction_state(self) -> None:
+        """Enable or disable the controls for read-only and busy states.
+
+        Touches no value and no queue row, so a busy toggle (for example
+        while the viewer starts) costs nothing however long the queue is.
+        """
+
+        loading = self._loading
+        self._loading = True
+        try:
             core_read_only = self.workflow.watch_mode
             self.read_only_box.blockSignals(True)
             self.read_only_box.setChecked(core_read_only or self._manual_read_only)
@@ -850,17 +1108,8 @@ class QtQcWorkspace(QWidget):
                 self.save_next_button,
                 not read_only and not self._filter_busy and next_identity is not None,
             )
-            self.queue_model.refresh_identity(self.workflow.current_easyqcid)
-            current_row = self.queue_model.current_visible_row()
-            if current_row is None:
-                self.queue_table.clearSelection()
-            else:
-                current = self.queue_model.index(current_row, 1)
-                self.queue_table.setCurrentIndex(current)
-                self.queue_table.scrollTo(current)
         finally:
-            self._loading = False
-        self.draftStateChanged.emit(self.workflow.dirty)
+            self._loading = loading
 
     def _read_only_changed(self, checked: bool) -> None:
         if self._loading:
@@ -941,13 +1190,15 @@ class QtQcWorkspace(QWidget):
             self.workflow.save()
             if next_identity is not None:
                 self.workflow.navigate_to(next_identity)
-                self.workflow.launch_viewer()
+                if self.workflow.has_viewer_command:
+                    self.workflow.launch_viewer(wait_for_startup=False)
         except Exception as exc:
             self._set_error(str(exc))
             self._refresh()
             return
         self._set_error("")
         self._refresh()
+        self._schedule_startup_check()
 
     def _navigate_visible(self, delta: int) -> None:
         identity = self.queue_model.neighbor_identity(
@@ -977,19 +1228,21 @@ class QtQcWorkspace(QWidget):
         *,
         on_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
         on_open_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
+        on_debug: Callable[[str, QcModuleMenuEntry], None] | None = None,
     ) -> None:
         supplied = (provider, on_module, on_record)
         if any(item is not None for item in supplied) and not all(
             callable(item) for item in supplied
         ):
             raise TypeError("QC row context actions must be all callable or all None")
-        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute)):
+        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute, on_debug)):
             raise TypeError("QC execution callbacks must be callable or None")
         self.row_context_provider = provider
         self.on_open_qc_module = on_module
         self.on_open_qc_record = on_record
         self.on_execute_qc_module = on_execute
         self.on_open_execute_qc_module = on_open_execute
+        self.on_debug_qc_module = on_debug
         if self.active_row_context_menu is not None:
             self.active_row_context_menu.close()
             self.active_row_context_menu.deleteLater()
@@ -1025,6 +1278,8 @@ class QtQcWorkspace(QWidget):
                 if self.on_execute_qc_module is not None else None,
                 on_open_execute=(lambda entry, callback=self.on_open_execute_qc_module: callback(identity, entry))
                 if self.on_open_execute_qc_module is not None else None,
+                on_debug=(lambda entry, callback=self.on_debug_qc_module: callback(identity, entry))
+                if self.on_debug_qc_module is not None else None,
                 on_journal=lambda: self.request_journal(identity),
                 parent=self.queue_table,
                 language=self.language,
@@ -1051,18 +1306,76 @@ class QtQcWorkspace(QWidget):
             # 保存失败则停在原病例并显示原因，绝不丢草稿。
             if self.workflow.dirty and not self._effective_read_only():
                 self.workflow.save()
-            self.workflow.navigate_to(identity)
-            self.workflow.launch_viewer()
+            moved = self.workflow.navigate_to(identity)
+            if self.workflow.has_viewer_command:
+                if moved:
+                    self.workflow.launch_viewer(wait_for_startup=False)
+                else:
+                    # Double-clicking the current item reopens its viewer
+                    # (closed by mistake, or a command was fixed); like a
+                    # move, the module's switch decides whether the old
+                    # windows are closed first.
+                    self.workflow.relaunch_viewer(wait_for_startup=False)
         except Exception as exc:
             self._set_error(str(exc))
             self._refresh()
             return
         self._set_error("")
         self._refresh()
+        self._schedule_startup_check()
+
+    def _schedule_startup_check(self) -> None:
+        if not self.workflow.viewer_startup_pending:
+            return
+        self._startup_check_timer.start(int(viewer_startup_window() * 1000) + 30)
+
+    @Slot()
+    def _check_viewer_startup(self) -> None:
+        """Show the error of a viewer that failed right after it started."""
+
+        try:
+            messages = self.workflow.check_viewer_startup()
+        except Exception as exc:  # a closed session or a broken executor
+            messages = (str(exc).strip() or type(exc).__name__,)
+        if messages:
+            # One message per failed command, each in the interface language.
+            self._set_error(
+                "\n".join(self.language.translate_source(text) for text in messages)
+            )
+        if self.workflow.viewer_startup_pending:
+            self._schedule_startup_check()
+
+    def refresh_status_banners(self) -> None:
+        """Re-read the read-only reasons from the workflow."""
+
+        read_only_text = self._read_only_banner_text()
+        self.read_only_banner.setText(read_only_text)
+        self.read_only_banner.setVisible(bool(read_only_text))
+
+    def _read_only_banner_text(self) -> str:
+        if not self.workflow.watch_mode:
+            return ""
+        keys = {
+            "Rater is not configured": "qc.read_only.rater_missing",
+            "Module is configured for watch mode": "qc.read_only.watch_mode",
+            "Historical rating record": "qc.read_only.historical",
+        }
+        lines = []
+        for reason in self.workflow.read_only_reasons:
+            key = keys.get(reason)
+            lines.append(
+                self.language.tr(key)
+                if key is not None
+                else self.language.tr("qc.read_only.other", reason=reason)
+            )
+        return "\n".join(lines)
 
     def set_filter_busy(self, busy: bool) -> None:
-        self._filter_busy = bool(busy)
-        self._refresh()
+        busy = bool(busy)
+        if busy == self._filter_busy:
+            return
+        self._filter_busy = busy
+        self._apply_interaction_state()
 
     def show_filter_error(self, message: str) -> None:
         self._set_error(str(message))
@@ -1081,7 +1394,13 @@ class QtQcWorkspace(QWidget):
 
 
 class QtQcControllerWindow(QMainWindow):
-    """Own one separate compact QC window and its dirty-close decision."""
+    """Own one separate compact QC window and its dirty-close decision.
+
+    Below the workspace sits one status line for the viewer commands of this
+    session (running count, last result) with a Debug button. The full output,
+    the running commands and re-running live in the command debugger, which
+    this window opens bound to its session (``open_command_debug``).
+    """
 
     closed = Signal()
 
@@ -1098,8 +1417,10 @@ class QtQcControllerWindow(QMainWindow):
         self._force_discard_close = False
         self.language = language or get_or_create_language_controller()
         self.settings = settings if settings is not None else QSettings()
-        self._restoring_output_layout = True
-        self._command_output_height = self._read_command_output_height()
+        # Set by the main window: save((code, mode), …) for this module, or None.
+        self.command_debug_save: Callable[..., object] | None = None
+        self.command_debug_dialog = None
+        self.running_commands_dialog = None
         self.setObjectName("qtQcControllerWindow")
         self.setAccessibleName("EasyQC 质控控制器窗口")
         self.setAttribute(Qt.WA_DeleteOnClose, True)
@@ -1110,22 +1431,39 @@ class QtQcControllerWindow(QMainWindow):
         )
         self._update_window_title()
         self.workspace.draftStateChanged.connect(self._update_window_title)
+        self.workspace.currentEntryChanged.connect(self._follow_current_entry)
         self.command_output_panel = QtCommandOutputPanel(
             workflow,
             language=self.language,
             parent=self,
         )
-        self.splitter = QSplitter(Qt.Vertical, self)
-        self.splitter.setObjectName("qcControllerSplitter")
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.addWidget(self.workspace)
-        self.splitter.addWidget(self.command_output_panel)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.setCentralWidget(self.splitter)
-        self.command_output_panel.set_expanded(
-            self._read_command_output_expanded()
+        self.command_output_panel.set_status_only(True)
+        self.debug_button = QPushButton(self.command_output_panel)
+        self.debug_button.setObjectName("qcCommandDebugButton")
+        set_button_role(self.debug_button, "secondary")
+        self.debug_button.setAutoDefault(False)
+        self.command_output_panel.add_header_widget(self.debug_button)
+        # Bound slots, not lambdas: a lambda holding self would keep a closed
+        # window alive.
+        self.debug_button.clicked.connect(self._debug_requested)
+        self.command_output_panel.statusActivated.connect(self._debug_requested)
+        self.command_output_panel.runningCommandsRequested.connect(
+            self.show_running_commands
         )
+        self.debug_action = QAction(self)
+        self.debug_action.setShortcut(QKeySequence("Ctrl+Shift+D"))
+        self.debug_action.setShortcutContext(Qt.WindowShortcut)
+        self.debug_action.triggered.connect(self._debug_requested)
+        self.addAction(self.debug_action)
+
+        central = QWidget(self)
+        central.setObjectName("qcControllerCentral")
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.workspace, 1)
+        layout.addWidget(self.command_output_panel, 0)
+        self.setCentralWidget(central)
         available = self.screen().availableGeometry()
         width_cap = max(1, available.width() - SCREEN_EDGE_MARGIN)
         height_cap = max(1, available.height() - SCREEN_EDGE_MARGIN)
@@ -1138,25 +1476,15 @@ class QtQcControllerWindow(QMainWindow):
             height_cap,
         )
         self.resize(target_width, target_height)
-        self._apply_command_output_layout()
-        self.command_output_panel.expandedChanged.connect(
-            self._command_output_expanded_changed
-        )
-        self.splitter.splitterMoved.connect(self._command_output_splitter_moved)
-        self._restoring_output_layout = False
+        self.language.languageChanged.connect(self._retranslate_debug)
+        self._retranslate_debug()
         self.language.register_root(self)
 
-    def _read_command_output_expanded(self) -> bool:
-        value = self.settings.value(COMMAND_OUTPUT_EXPANDED_KEY, False)
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):
-            normalized = value.strip().lower()
-            if normalized in {"1", "true", "yes", "on"}:
-                return True
-            if normalized in {"0", "false", "no", "off"}:
-                return False
-        return False
+    @Slot()
+    def _retranslate_debug(self, *_args) -> None:
+        self.debug_button.setText(self.language.tr("qc.debug_commands"))
+        self.debug_button.setToolTip(self.language.tr("qc.debug_commands_hint"))
+        self.debug_action.setText(self.language.tr("qc.debug_commands"))
 
     @Slot()
     @Slot(bool)
@@ -1164,87 +1492,111 @@ class QtQcControllerWindow(QMainWindow):
         self.setWindowTitle(self.workspace.window_title_text())
         self.setWindowModified(bool(self.workspace.workflow.dirty))
 
-    def _read_command_output_height(self) -> int:
-        value = self.settings.value(
-            COMMAND_OUTPUT_HEIGHT_KEY,
-            DEFAULT_COMMAND_OUTPUT_HEIGHT,
-        )
-        try:
-            height = int(value)
-        except (TypeError, ValueError):
-            height = DEFAULT_COMMAND_OUTPUT_HEIGHT
-        if height < MIN_COMMAND_OUTPUT_HEIGHT:
-            return DEFAULT_COMMAND_OUTPUT_HEIGHT
-        return height
+    @Slot()
+    def show_running_commands(self) -> None:
+        """List this QC session's running commands and stop chosen ones.
 
-    def _bounded_command_output_height(self, height: int) -> int:
-        upper_bound = max(
-            MIN_COMMAND_OUTPUT_HEIGHT,
-            int(max(1, self.height()) * 0.6),
-        )
-        return min(max(int(height), MIN_COMMAND_OUTPUT_HEIGHT), upper_bound)
+        Ended viewers are detected automatically; this dialog is the fallback
+        for programs that really are still running (or, on Windows, cannot be
+        inspected once their launch command has exited).
+        """
 
-    def _collapsed_command_output_height(self) -> int:
-        return max(
-            1,
-            self.command_output_panel.header_widget.sizeHint().height(),
+        current = self.running_commands_dialog
+        if current is not None and current.isVisible():
+            show_window(current)
+            return
+        dialog = QtRunningCommandsDialog(
+            self.workspace.workflow,
+            language=self.language,
+            parent=self,
         )
+        # A bound slot and an explicit deleteLater(): a lambda that keeps
+        # the dialog alive together with WA_DeleteOnClose crashed PySide.
+        dialog.finished.connect(self._running_commands_closed)
+        self.running_commands_dialog = dialog
+        show_window(dialog)
 
-    def _apply_command_output_layout(self) -> None:
-        panel = self.command_output_panel
-        collapsed_height = self._collapsed_command_output_height()
-        panel.setMinimumHeight(collapsed_height)
-        if panel.expanded:
-            panel.setMaximumHeight(16777215)
-            output_height = self._bounded_command_output_height(
-                self._command_output_height
+    @Slot(int)
+    def _running_commands_closed(self, _result: int = 0) -> None:
+        dialog, self.running_commands_dialog = self.running_commands_dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
+        self.command_output_panel.refresh_output()
+
+    @Slot()
+    def _debug_requested(self, *_args) -> None:
+        self.open_command_debug()
+
+    def open_command_debug(self, easyqcid: str | None = None):
+        """Open (or raise) the command debugger bound to this QC session.
+
+        Entries are this window's queue; ``easyqcid`` (default: the current
+        entry) is selected. Runs and output are this session's own.
+        """
+
+        from gui_qt.command_debug_dialog import (
+            CommandDebugSource,
+            QtCommandDebugDialog,
+            SessionRunner,
+        )
+        from gui_qt.module_command_editor import module_command_groups
+
+        identity = easyqcid or self.workflow.current_easyqcid
+        dialog = self.command_debug_dialog
+        if dialog is None:
+            module = self.workflow.current_module
+            subjects, constants = self.workflow.debug_variables()
+            save = self.command_debug_save
+            dialog = QtCommandDebugDialog(
+                self.language,
+                groups=[
+                    (index, code, mode)
+                    for index, (code, mode) in enumerate(
+                        module_command_groups(module), start=1
+                    )
+                ],
+                source=CommandDebugSource(
+                    subjects=subjects,
+                    constants=constants,
+                    module_name=module.name,
+                    module_label=module.label or module.name,
+                    session_queue=True,
+                ),
+                runner=SessionRunner(self.workflow),
+                save=(lambda groups: save(module.name, groups, dialog)) if save else None,
+                entry=identity,
+                parent=self,
             )
+            dialog.finished.connect(self._forget_command_debug)
+            self.command_debug_dialog = dialog
+            dialog.show()
+        elif easyqcid:
+            dialog._select_programmatically(identity)
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    @Slot()
+    def _forget_command_debug(self, *_args) -> None:
+        self.command_debug_dialog = None
+
+    @Slot(str)
+    def _follow_current_entry(self, easyqcid: str) -> None:
+        if self.command_debug_dialog is not None:
+            self.command_debug_dialog.follow_entry(easyqcid)
+
+    def set_command_output_paused(self, paused: bool) -> None:
+        """Stop reading command output while a launch runs in another thread."""
+
+        panel = self.command_output_panel
+        if paused:
+            panel.timer.stop()
         else:
-            panel.setMaximumHeight(collapsed_height)
-            output_height = collapsed_height
-        total_height = max(1, self.splitter.height())
-        self.splitter.setSizes(
-            [max(1, total_height - output_height), output_height]
-        )
-
-    def _command_output_expanded_changed(self, expanded: bool) -> None:
-        if self._restoring_output_layout:
-            return
-        self.settings.setValue(COMMAND_OUTPUT_EXPANDED_KEY, bool(expanded))
-        self.settings.sync()
-        self._restoring_output_layout = True
-        try:
-            self._apply_command_output_layout()
-        finally:
-            self._restoring_output_layout = False
-
-    def _command_output_splitter_moved(self, _position: int, _index: int) -> None:
-        if self._restoring_output_layout or not self.command_output_panel.expanded:
-            return
-        sizes = self.splitter.sizes()
-        if len(sizes) != 2 or sizes[1] < MIN_COMMAND_OUTPUT_HEIGHT:
-            return
-        self._command_output_height = self._bounded_command_output_height(sizes[1])
-        self.settings.setValue(
-            COMMAND_OUTPUT_HEIGHT_KEY,
-            self._command_output_height,
-        )
-        self.settings.sync()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        if not hasattr(self, "splitter"):
-            return
-        QTimer.singleShot(0, self._restore_output_height_after_resize)
-
-    def _restore_output_height_after_resize(self) -> None:
-        if self._restoring_output_layout:
-            return
-        self._restoring_output_layout = True
-        try:
-            self._apply_command_output_layout()
-        finally:
-            self._restoring_output_layout = False
+            panel.timer.start()
+            panel.refresh_output()
+        panel.clear_button.setEnabled(not paused)
+        if self.command_debug_dialog is not None:
+            self.command_debug_dialog.pause_output(paused)
 
     @property
     def workflow(self) -> QcWorkflowService:
@@ -1270,6 +1622,9 @@ class QtQcControllerWindow(QMainWindow):
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
+        if self.command_debug_dialog is not None:
+            dialog, self.command_debug_dialog = self.command_debug_dialog, None
+            dialog.discard()
         self.command_output_panel.timer.stop()
         self.workspace.close_workflow()
         self.language.unregister_root(self)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QDesktopServices
 
 from gui_qt.command_output_panel import QtCommandOutputPanel, command_display_name
 from gui_qt.i18n import LanguageController
@@ -113,6 +114,24 @@ def test_log_problem_is_visible_while_collapsed(qtbot, tmp_path):
     assert panel.summary_state() == "attention"
     assert "文件日志不可用" in panel.summary_label.text()
     assert "permission denied" in panel.summary_label.toolTip()
+
+
+def test_failed_open_log_stays_visible_while_collapsed(qtbot, tmp_path, monkeypatch):
+    """The strip keeps saying the log could not be opened across polls."""
+
+    panel, _provider = _panel(qtbot, tmp_path)
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda _url: False)
+    qtbot.mouseClick(panel.open_log_button, Qt.LeftButton)
+    panel.set_expanded(False)
+    assert panel.summary_state() == "attention"
+    assert panel.summary_label.text() == "文件日志不可用"
+
+    for _ in range(3):
+        panel.refresh_output()
+
+    assert panel.summary_state() == "attention"
+    assert panel.summary_label.text() == "文件日志不可用"
+    assert "无法打开命令日志" in panel.summary_label.toolTip()
 
 
 def test_summary_and_tooltips_follow_language(qtbot, tmp_path):

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.field_help import install_field_help, install_item_help, keyed_item_help
 from models.table_view_state import SortRule
 
 # Column-combo data of the trailing "sort by formula" entry.
@@ -57,6 +58,13 @@ class SortRuleRow(QFrame):
         self.direction_combo.setAccessibleName("排序方向")
         self.direction_combo.addItem("升序", True)
         self.direction_combo.addItem("降序", False)
+        install_item_help(
+            self.direction_combo,
+            keyed_item_help(
+                {True: "help.sort.direction.True", False: "help.sort.direction.False"},
+                self.direction_combo,
+            ),
+        )
         self.move_up_button = QPushButton("上移", self)
         self.move_down_button = QPushButton("下移", self)
         self.remove_button = QPushButton("删除", self)
@@ -179,6 +187,7 @@ class SortPanel(QWidget):
         self.add_button = QPushButton("添加排序", self)
         self.clear_button = QPushButton("清空", self)
         self.add_button.setAccessibleName("添加排序规则")
+        install_field_help(self.add_button, "help.sort.add")
         self.clear_button.setAccessibleName("清空排序规则")
         actions.addWidget(self.add_button)
         actions.addWidget(self.clear_button)

@@ -122,15 +122,16 @@ EasyQC 采用两个受控扩展面：
 
 新增列使用受限的 Excel/VBA 风格单表达式：列引用、字面量、算术、比较、逻辑、文本/路径/条件函数。解析器只生成封闭 AST，执行器只调用已登记的向量化运算；没有 `eval`、Python 语句、SQL、完整 VBA、正则或文件系统访问。
 
-这两者边界不同：Formula 只计算表格数据；查看器命令会启动真实外部进程。不能因为 Formula 是受限的，就把查看器命令误称为沙箱。
+这两者边界不同：Formula 只计算表格数据；查看器命令会启动真实外部进程。不能因为 Formula 是受限的，就把查看器命令误称为沙箱。“新增列 › Python”和导入页的“代码生成”（Python / Shell）同样以 EasyQC 进程的权限运行用户代码：Python 只提供协作式停止（逐行检查停止标记），Shell 在独立进程组中运行、停止时整组结束；二者都不是沙箱。
 
 ## 7. 模板是复制起点
 
-跨项目设置中可保存常量模板和模块模板。源码运行且未设置 `EASYQC_DATA_ROOT` 时，它们位于当前源码目录：
+“设置”中可保存常量模板和模块模板。源码运行且未设置 `EASYQC_DATA_ROOT` 时，它们位于当前源码目录：
 
 ```text
 easyqc/
 ├── constant_templates.json
+├── list_generators.json
 ├── app_settings.json
 └── modules/<template-module-id>.json
 ```

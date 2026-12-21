@@ -12,20 +12,100 @@ from collections.abc import Sequence
 
 from PySide6.QtCore import QItemSelectionModel, QModelIndex, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QMenu, QTableView
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QTableView
 
-from gui_qt.i18n import LanguageController, get_or_create_language_controller
+from gui_qt.i18n import (
+    LanguageController,
+    get_or_create_language_controller,
+    translate_ui_text,
+)
+
+# Copying reads every selected cell through model.data(); the production table
+# model takes about 16 µs per cell, so the limit is about 16 seconds of work.
+MAX_COPY_CELLS = 1_000_000
+
+
+class _SelectedCells:
+    """Selected cells at least one view shows: one bit per model row for each column.
+
+    Built from selection ranges, never from expanded indexes, so a select-all on
+    a large table is a few bitmap operations instead of one object per cell.
+    ``len()`` is the number of cells, ``in`` tests a ``(row, column)``, and
+    ``rows`` and ``columns`` are the model rows and columns holding a selected
+    cell. Without arguments it is the empty selection.
+    """
+
+    def __init__(
+        self,
+        views: Sequence[QTableView] = (),
+        rows: Sequence[int] = (),
+        columns: Sequence[int] = (),
+        shown_rows: Sequence[bytearray] = (),
+    ) -> None:
+        self._rows = rows
+        self._byte_count = len(shown_rows[0]) if shown_rows else 0
+        bitmaps: dict[int, int] = {}
+        count = 0
+        for view, shown in zip(views, shown_rows):
+            selection_model = view.selectionModel()
+            if selection_model is None:
+                continue
+            shown_row_bits = int.from_bytes(shown, "little")
+            shown_columns = {column for column in columns if not view.isColumnHidden(column)}
+            for selected_range in selection_model.selection():
+                range_rows = (1 << (selected_range.bottom() + 1)) - (1 << selected_range.top())
+                row_bits = shown_row_bits & range_rows
+                if not row_bits:
+                    continue
+                for column in range(selected_range.left(), selected_range.right() + 1):
+                    if column not in shown_columns:
+                        continue
+                    # A cell that an earlier range or view already counted is not counted twice.
+                    count += (row_bits & ~bitmaps.get(column, 0)).bit_count()
+                    bitmaps[column] = bitmaps.get(column, 0) | row_bits
+        self._count = count
+        self._bitmaps = bitmaps
+        self._by_column = {
+            column: bits.to_bytes(self._byte_count, "little")
+            for column, bits in bitmaps.items()
+        }
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __contains__(self, cell: tuple[int, int]) -> bool:
+        row, column = cell
+        bits = self._by_column.get(column)
+        if bits is None or row >= 8 * len(bits):
+            return False
+        return bool(bits[row >> 3] >> (row & 7) & 1)
+
+    @property
+    def rows(self) -> set[int]:
+        """Model rows that hold a selected cell."""
+
+        marked = 0
+        for bits in self._bitmaps.values():
+            marked |= bits
+        marked_bytes = marked.to_bytes(self._byte_count, "little")
+        return {row for row in self._rows if marked_bytes[row >> 3] >> (row & 7) & 1}
+
+    @property
+    def columns(self) -> set[int]:
+        """Model columns that hold a selected cell."""
+
+        return set(self._bitmaps)
 
 
 def _visible_selection(views: Sequence[QTableView]):
     """Return visible axes and selected cells; reject unrelated table models."""
     if not views:
-        return None, [], [], set()
+        return None, [], [], _SelectedCells()
     model = views[0].model()
     if any(view.model() is not model for view in views):
         raise ValueError("Clipboard views must share the same model")
     if model is None:
-        return None, [], [], set()
+        return None, [], [], _SelectedCells()
     columns = []
     for view in views:
         header = view.horizontalHeader()
@@ -35,15 +115,14 @@ def _visible_selection(views: Sequence[QTableView]):
                 columns.append(column)
     header = views[0].verticalHeader()
     rows = [header.logicalIndex(visual) for visual in range(header.count())]
-    rows = [row for row in rows if any(not view.isRowHidden(row) for view in views)]
-    selected = {
-        (index.row(), index.column())
-        for view in views
-        if view.selectionModel() is not None
-        for index in view.selectionModel().selectedIndexes()
-        if not view.isRowHidden(index.row()) and not view.isColumnHidden(index.column())
-    }
-    return model, rows, columns, selected
+    # One bit per model row for each view, set where the view shows the row.
+    shown_rows = [bytearray((model.rowCount() + 7) // 8) for _ in views]
+    for row in rows:
+        for view, shown in zip(views, shown_rows):
+            if not view.isRowHidden(row):
+                shown[row >> 3] |= 1 << (row & 7)
+    rows = [row for row in rows if any(shown[row >> 3] >> (row & 7) & 1 for shown in shown_rows)]
+    return model, rows, columns, _SelectedCells(views, rows, columns, shown_rows)
 
 
 def selected_cell_count(views: Sequence[QTableView]) -> int:
@@ -60,8 +139,8 @@ def selected_cells_tsv(views: Sequence[QTableView]) -> str:
     model, rows, columns, selected = _visible_selection(views)
     if not selected:
         return ""
-    selected_rows = {row for row, _column in selected}
-    selected_columns = {column for _row, column in selected}
+    selected_rows = selected.rows
+    selected_columns = selected.columns
     row_positions = [position for position, row in enumerate(rows) if row in selected_rows]
     column_positions = [position for position, column in enumerate(columns) if column in selected_columns]
     rows = rows[min(row_positions):max(row_positions) + 1]
@@ -84,8 +163,20 @@ def selected_cells_tsv(views: Sequence[QTableView]) -> str:
 
 
 def copy_selected_cells(views: Sequence[QTableView]) -> bool:
-    """Write selected cells to the application clipboard; no selection is a no-op."""
-    if not selected_cell_count(views):
+    """Write selected cells to the application clipboard.
+
+    Nothing is written while the selection is empty or larger than
+    MAX_COPY_CELLS; an oversized selection gets a warning instead.
+    """
+    count = selected_cell_count(views)
+    if not count:
+        return False
+    if count > MAX_COPY_CELLS:
+        QMessageBox.warning(
+            views[0].window(),
+            translate_ui_text("选择范围过大"),
+            translate_ui_text("选中的单元格过多，请缩小选择范围后再复制。"),
+        )
         return False
     QApplication.clipboard().setText(selected_cells_tsv(views))
     return True

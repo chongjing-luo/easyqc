@@ -71,13 +71,15 @@ class EventBus:
 
     def unsubscribe(self, event_type: EventType, callback: Subscriber) -> None:
         """Remove ``callback`` for ``event_type``. No-op if not registered.
-        Uses identity comparison (same as list.remove) and is safe to call from
+        Uses equality, like list.remove, and is safe to call from
         a handler or during teardown."""
         callbacks = self._subscribers.get(event_type)
         if not callbacks:
             return
-        # remove all identity-equal entries (subscribe may have added dupes)
-        self._subscribers[event_type] = [cb for cb in callbacks if cb is not callback]
+        # remove all equal entries (subscribe may have added dupes)
+        self._subscribers[event_type] = [
+            cb for cb in callbacks if cb is not callback and cb != callback
+        ]
         if not self._subscribers[event_type]:
             del self._subscribers[event_type]
 

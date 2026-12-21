@@ -437,3 +437,42 @@ def test_stale_project_process_cannot_replace_new_casefold_module(
         "example",
         "AnatQC",
     ]
+
+
+def test_project_opens_with_system_stray_files_beside_its_modules(tmp_path) -> None:
+    """R-10: OS and office scratch files in the modules folder must not stop a project from opening."""
+    _configuration(tmp_path)
+    repository = ModuleRepository(tmp_path / "easyqc_SAMPLE" / "modules", scope="project")
+    repository.save(
+        ModuleRecord.create(_module("AnatQC"), scope="project", display_order=10)
+    )
+    repository.save(
+        ModuleRecord.create(_module("FuncQC"), scope="project", display_order=20)
+    )
+    def module_names() -> list[str]:
+        service = ProjectService(tmp_path / "projects.json")
+        service.load("SAMPLE")
+        return [module.name for module in service.get_modules().values()]
+
+    before = module_names()
+    assert {"AnatQC", "FuncQC"} <= set(before)
+    for name in (".DS_Store", "Thumbs.db", "~$draft.json", "._draft.json"):
+        (repository.root / name).write_bytes(b"system metadata")
+
+    # The same modules, in the same order: the scratch files changed nothing.
+    assert module_names() == before
+
+
+def test_project_names_the_unrecognized_file_that_keeps_it_from_opening(tmp_path) -> None:
+    """R-9: the refusal names the file and says what to do with it."""
+    _configuration(tmp_path)
+    repository = ModuleRepository(tmp_path / "easyqc_SAMPLE" / "modules", scope="project")
+    repository.save(
+        ModuleRecord.create(_module("AnatQC"), scope="project", display_order=10)
+    )
+    (repository.root / "notes.txt").write_text("user-owned material", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="模块目录里有不认识的文件：notes.txt") as exc_info:
+        ProjectService(tmp_path / "projects.json").load("SAMPLE")
+
+    assert "备份或副本请移出这个目录" in str(exc_info.value)

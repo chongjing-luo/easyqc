@@ -563,37 +563,39 @@ def _run_table_seam() -> dict[str, object]:
     )
     original = source.copy(deep=True)
     opened: list[str] = []
-    workspace = QtTableWorkspace(source, on_open_qc=opened.append, page_size=2)
+    workspace = QtTableWorkspace(source, on_open_qc=opened.append)
     try:
         workspace.begin_filter_edit()
         workspace.set_filter_draft(
             (FilterCondition("site", "==", "A", "ft-r4-site-a"),)
         )
         _require(workspace.apply_filter_draft(), "typed Qt filter did not apply")
-        first_window = [
-            str(value) for value in workspace.row_window.dataframe["easyqcid"]
+        shown = [
+            str(value) for value in workspace.table_model.snapshot()["easyqcid"]
         ]
+        _require(
+            workspace.table_model.rowCount() == workspace.result.matched_total,
+            "table does not show every matched row",
+        )
         result_position = workspace.service.find_identity(
             workspace.result,
             "SUB005",
         )
-        _require(result_position == 2, "target is not beyond the first window")
+        _require(result_position == 2, "target is not the last matched row")
         _require(workspace.find_identity_exact("SUB005"), "exact identity not found")
         _require(workspace.open_selected_qc(), "exact identity callback did not open")
-        target_window = [
-            str(value) for value in workspace.row_window.dataframe["easyqcid"]
-        ]
+        shown_rows = workspace.table_model.rowCount()
+        target_row = workspace.table_model.row_reference(result_position)
         _require(source.equals(original), "Qt table seam mutated the source frame")
         return {
             "source_rows": len(source),
             "matched_rows": workspace.result.matched_total,
-            "page_size": workspace.applied_state.page_size,
-            "first_window_easyqcids": first_window,
+            "shown_easyqcids": shown,
             "target_easyqcid": "SUB005",
             "target_result_position": result_position,
             "target_source_position": workspace.selected_source_position,
-            "target_page_offset": workspace.page_offset,
-            "target_window_easyqcids": target_window,
+            "shown_rows_after_locate": shown_rows,
+            "target_row_easyqcid": target_row.easyqcid,
             "qc_callback_easyqcids": list(opened),
             "qt_platform": application.platformName(),
         }

@@ -136,8 +136,8 @@ FORMULA_FUNCTION_CATALOG: Final = (
         "text",
         2,
         "FIND(find_text, within_text)",
-        "查找固定文本并返回从 1 开始的位置。",
-        "Find fixed text and return its one-based position.",
+        "查找固定文本，返回它第一次出现的位置（从 1 开始数）；找不到时该行报错。",
+        "Find fixed text and return the position of its first occurrence (counting from 1); not found is a row error.",
         'FIND("_", [filename])',
     ),
     _spec(
@@ -235,8 +235,8 @@ FORMULA_FUNCTION_CATALOG: Final = (
         "text",
         3,
         "MID(text, start, count)",
-        "从从 1 开始的位置提取固定数量的字符。",
-        "Take characters from a one-based start position.",
+        "从第 start 个字符起（从 1 开始数）提取 count 个字符。",
+        "Take count characters starting at character start (counting from 1).",
         "MID([filename], 5, 3)",
     ),
     _spec(
@@ -325,8 +325,8 @@ FORMULA_FUNCTION_CATALOG: Final = (
         "numeric",
         2,
         "ROUND(number, digits)",
-        "将数值舍入到固定的小数位数。",
-        "Round a number to a fixed number of digits.",
+        "将数值舍入到 digits 位小数；正好是 5 时舍入到偶数。",
+        "Round a number to digits decimal places; an exact half rounds to the even neighbour.",
         "ROUND([number], 2)",
     ),
     _spec(
@@ -334,8 +334,8 @@ FORMULA_FUNCTION_CATALOG: Final = (
         "text",
         3,
         "SPLITPART(text, delimiter, index)",
-        "按固定分隔符取第 index 段；正数从头部数，负数从尾部数，越界或分隔符缺失该行报错。",
-        "Take the index-th segment split by a fixed delimiter; positive counts from the front, negative from the back; out of range or a missing delimiter is a row error.",
+        "按固定分隔符取第 index 段；正数从头部数，负数从尾部数；段数不够时该行报错，没有分隔符时整段算第 1 段。",
+        "Take the index-th segment split by a fixed delimiter; positive counts from the front, negative from the back; too few segments is a row error, and text without the delimiter is one segment.",
         "SPLITPART([easyqcid], \"_\", 1)",
     ),
     _spec(

@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from PySide6.QtCore import QEvent, QSettings, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -24,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QStyle,
     QComboBox,
     QTableView,
     QTabWidget,
@@ -31,13 +31,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.assignment import add_group_column, assign_raters
+from core.assignment import (
+    assign_rater_column,
+    check_rater_names,
+    count_assigned,
+    parse_rater_names,
+)
 from core.formula_engine import (
     FormulaEngine,
     FormulaEvaluation,
     FormulaEvaluationError,
 )
 from core.formula_parser import FormulaError, ParsedFormula
+from core.row_scope import FilteredRows, RowScopeError, row_mask
+from gui_qt.independent_windows import make_independent
+from gui_qt.field_help import (
+    install_field_help,
+    install_item_help,
+    install_tab_help,
+    keyed_item_help,
+)
 from gui_qt.formula_editor import FormulaEditorWidget
 from gui_qt.python_column_page import PythonColumnPage, PythonTabConfig
 from gui_qt.table_model import DataFrameTableModel, content_column_width, display_value
@@ -52,6 +65,10 @@ from gui_qt.theme import (
     tool_icon,
 )
 from models.derived_formula import DerivedColumnFormula
+
+# A preview task: off the GUI thread, it returns ("formula", …) or
+# ("assignment", …) and what the dialog needs to show that result.
+_PreviewJob = Callable[[], tuple[str, tuple[Any, ...]]]
 
 
 class DerivedColumnDialog(QDialog):
@@ -69,11 +86,19 @@ class DerivedColumnDialog(QDialog):
         *,
         row_count: int = 0,
         existing_columns: tuple[str, ...] = (),
-        group_handler: Callable[[str, int], str] | None = None,
-        assignment_handler: Callable[[list, int, object, object], int] | None = None,
+        assignment_handler: Callable[..., str] | None = None,
         allow_overwrite: bool = False,
         python: PythonTabConfig | None = None,
+        filtered_rows: FilteredRows | None = None,
     ) -> None:
+        """Open the window on ``preview_source``, the whole table to preview.
+
+        ``preview_source`` is taken over as it is, not copied: a deep copy of
+        a large table kept the GUI thread busy every time the window opened.
+        The caller hands over a table that nobody modifies afterwards (every
+        caller passes a detached copy). The dialog only reads it; previews
+        and the check before a commit read it off the GUI thread as well.
+        """
         super().__init__(parent)
         if not isinstance(preview_source, pd.DataFrame):
             raise TypeError("DerivedColumnDialog preview source must be a DataFrame")
@@ -82,14 +107,31 @@ class DerivedColumnDialog(QDialog):
         if not callable(persist_column):
             raise TypeError("DerivedColumnDialog requires a persistence callback")
         # The whole table: "预览结果" computes and shows every row.
-        self._preview_source = preview_source.copy(deep=True)
+        self._preview_source = preview_source
         self._persist_column = persist_column
         self._row_count = max(int(row_count), 0)
         self._existing_columns = frozenset(str(c) for c in existing_columns) or frozenset(
             str(c) for c in self._preview_source.columns
         )
-        self._group_handler = group_handler
         self._assignment_handler = assignment_handler
+        # "只计算筛选出的行": the rows the table filter showed when this window
+        # opened, kept by easyqcid. None hides the option (no table filter).
+        self._filtered_rows = filtered_rows
+        self._scope_mask: np.ndarray | None = None
+        self._scope_ids: tuple[str, ...] = ()
+        self._filter_changed = False
+        if filtered_rows is not None and filtered_rows.easyqcids:
+            try:
+                mask = row_mask(self._preview_source, filtered_rows.easyqcids)
+            except RowScopeError:
+                mask = None
+            if mask is not None:
+                self._scope_mask = mask
+                self._scope_ids = tuple(
+                    self._preview_source.loc[mask, "easyqcid"]
+                    .astype("string")
+                    .str.strip()
+                )
         self._allow_overwrite = bool(allow_overwrite)
         self._engine = FormulaEngine()
         self._revision = 0
@@ -101,12 +143,21 @@ class DerivedColumnDialog(QDialog):
         self.setObjectName("derivedColumnDialog")
         self.setWindowTitle("新增列")
         self.setAccessibleName("使用快捷模板或 EasyQC 公式生成新列")
-        self.setModal(True)
+        make_independent(self)
 
         self.task_controller = RevisionedTaskController(self)
         self.task_controller.resultReady.connect(self._handle_commit_result)
         self.task_controller.errorRaised.connect(self._handle_commit_error)
-        self.task_controller.busyChanged.connect(self._set_busy)
+        self.task_controller.busyChanged.connect(self._background_busy_changed)
+        # "预览结果" computes the whole table on a task of its own.
+        self.preview_controller = RevisionedTaskController(self)
+        self.preview_controller.resultReady.connect(self._handle_preview_result)
+        self.preview_controller.errorRaised.connect(self._handle_preview_error)
+        self.preview_controller.busyChanged.connect(self._preview_busy_changed)
+        self._preview_revision = 0
+        # What the running preview was started from. A result for other
+        # inputs (the formula was edited, the mode page changed) is dropped.
+        self._preview_key: tuple[Any, ...] | None = None
 
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
@@ -139,7 +190,7 @@ class DerivedColumnDialog(QDialog):
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("derivedColumnName")
         self.name_edit.setAccessibleName("新列名")
-        self.name_edit.setPlaceholderText("例如：scan_key 或 QC 分组")
+        self.name_edit.setPlaceholderText("例如：scan_key 或 qc_pass")
         self._name_label.setBuddy(self.name_edit)
         self.overwrite_check = QCheckBox(
             "覆盖同名列(以当前数据重新计算并替换现有值)",
@@ -159,12 +210,18 @@ class DerivedColumnDialog(QDialog):
         )
 
         columns = tuple(str(column) for column in self._preview_source.columns)
+        # Read off the table's dtypes; the table itself is neither copied nor changed.
+        numeric_columns = frozenset(
+            str(column)
+            for column, dtype in self._preview_source.dtypes.items()
+            if dtype.kind in "iuf"
+        )
 
         # Mode tabs: quick template (default) / advanced formula / Python /
-        # grouping / rater assignment. Quick template and advanced formula are
-        # two views of one formula editor: the editor moves to whichever of the
-        # two pages is shown, so the current formula is shared. Grouping and
-        # rater assignment are hidden when their handler is not provided.
+        # rater assignment. Quick template and advanced formula are two views
+        # of one formula editor: the editor moves to whichever of the two pages
+        # is shown, so the current formula is shared. Rater assignment is
+        # hidden when its handler is not provided.
         self.mode_tabs = QTabWidget(self)
         self.mode_tabs.setObjectName("derivedColumnModes")
         self.mode_tabs.setAccessibleName("新增列方式")
@@ -178,7 +235,12 @@ class DerivedColumnDialog(QDialog):
         self.advanced_page.setObjectName("derivedColumnAdvancedPage")
         advanced_layout = QVBoxLayout(self.advanced_page)
         advanced_layout.setContentsMargins(0, 6, 0, 0)
-        self.editor = FormulaEditorWidget(columns, self.quick_page, side_by_side=True)
+        self.editor = FormulaEditorWidget(
+            columns,
+            self.quick_page,
+            side_by_side=True,
+            numeric_columns=numeric_columns,
+        )
         self.editor.setObjectName("derivedColumnFormulaEditor")
         self.editor.setAccessibleName("新增列公式编辑器")
         self.editor.validationError.connect(self._formula_validation_changed)
@@ -197,14 +259,9 @@ class DerivedColumnDialog(QDialog):
             self.python_page.busyChanged.connect(self._python_busy_changed)
             self.mode_tabs.addTab(self.python_page, "Python")
 
-        self.group_page = self._build_group_page()
-        self.mode_tabs.addTab(self.group_page, "编组")
-
         self.assignment_page = self._build_assignment_page()
         self.mode_tabs.addTab(self.assignment_page, "评分者分配")
 
-        if self._group_handler is None:
-            self.mode_tabs.removeTab(self.mode_tabs.indexOf(self.group_page))
         if self._assignment_handler is None:
             self.mode_tabs.removeTab(self.mode_tabs.indexOf(self.assignment_page))
         self.mode_tabs.currentChanged.connect(lambda _idx: self._clear_error_and_preview())
@@ -217,6 +274,51 @@ class DerivedColumnDialog(QDialog):
         self._place_name_row()
         self._fit_mode_tabs()
 
+        # Which rows to compute: shown only for a table that can be filtered.
+        self.scope_row = QWidget(content)
+        self.scope_row.setObjectName("derivedColumnScopeRow")
+        scope_layout = QVBoxLayout(self.scope_row)
+        scope_layout.setContentsMargins(0, 8, 0, 0)
+        scope_layout.setSpacing(2)
+        self.scope_check = QCheckBox("只计算筛选出的行", self.scope_row)
+        self.scope_check.setObjectName("derivedColumnScope")
+        self.scope_check.setAccessibleName("只计算筛选出的行")
+        self.scope_check.setToolTip(
+            "范围是打开本窗口时表格筛选出的行（按 easyqcid 记住）。"
+            "勾选后，预览和生成都只用这些行。"
+        )
+        scope_layout.addWidget(self.scope_check)
+        # The explanation lines start under the checkbox text, not its box.
+        indent = self.style().pixelMetric(
+            QStyle.PixelMetric.PM_IndicatorWidth, None, self.scope_check
+        ) + self.style().pixelMetric(
+            QStyle.PixelMetric.PM_CheckBoxLabelSpacing, None, self.scope_check
+        )
+        scope_notes = QVBoxLayout()
+        scope_notes.setContentsMargins(max(indent, 0), 0, 0, 0)
+        scope_notes.setSpacing(2)
+        scope_layout.addLayout(scope_notes)
+        self.scope_hint_label = QLabel("", self.scope_row)
+        self.scope_hint_label.setObjectName("derivedColumnScopeHint")
+        self.scope_hint_label.setProperty("role", "secondary")
+        self.scope_hint_label.setWordWrap(True)
+        self.scope_hint_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        scope_notes.addWidget(self.scope_hint_label)
+        self.scope_warning_label = QLabel(
+            "表格现在筛选出的行和打开本窗口时不同；这里仍按打开时的行计算。"
+            "要按现在的筛选计算，请重新打开本窗口。",
+            self.scope_row,
+        )
+        self.scope_warning_label.setObjectName("derivedColumnScopeWarning")
+        set_label_tone(self.scope_warning_label, "secondary", "warning")
+        self.scope_warning_label.setWordWrap(True)
+        self.scope_warning_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.scope_warning_label.hide()
+        scope_notes.addWidget(self.scope_warning_label)
+        self.scope_row.setVisible(filtered_rows is not None)
+        content_layout.addWidget(self.scope_row)
+        self.scope_check.toggled.connect(self._scope_toggled)
+
         # One result line under the editor: counts, a sample, and the buttons.
         result_bar = QFrame(content)
         result_bar.setObjectName("derivedColumnResultBar")
@@ -225,28 +327,37 @@ class DerivedColumnDialog(QDialog):
         result_layout.setContentsMargins(0, 10, 0, 0)
         result_layout.setSpacing(10)
         content_layout.addWidget(result_bar)
-        result_text = QVBoxLayout()
+        # What the result line shows: the last preview with its counts and a
+        # sample, the hint until there is one, or "正在计算…" while one runs.
+        self.result_line = QWidget(result_bar)
+        result_text = QVBoxLayout(self.result_line)
         result_text.setContentsMargins(0, 0, 0, 0)
         result_text.setSpacing(1)
-        result_layout.addLayout(result_text, 1)
-        self.preview_summary_label = QLabel("", result_bar)
+        result_layout.addWidget(self.result_line, 1)
+        self.preview_summary_label = QLabel("", self.result_line)
         self.preview_summary_label.setObjectName("derivedColumnPreviewSummary")
         self.preview_summary_label.setProperty("role", "meta")
         self.preview_summary_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         result_text.addWidget(self.preview_summary_label)
-        self.preview_sample_label = QLabel("", result_bar)
+        self.preview_sample_label = QLabel("", self.result_line)
         self.preview_sample_label.setObjectName("derivedColumnPreviewSample")
         self.preview_sample_label.setProperty("role", "meta")
         self.preview_sample_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         result_text.addWidget(self.preview_sample_label)
         self.preview_hint_label = QLabel(
             "点「预览结果」对全部行计算；结果和逐行错误在单独窗口中查看。",
-            result_bar,
+            self.result_line,
         )
         self.preview_hint_label.setObjectName("derivedColumnPreviewHint")
         self.preview_hint_label.setProperty("role", "meta")
         self.preview_hint_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         result_text.addWidget(self.preview_hint_label)
+        self.preview_busy_label = QLabel("", result_bar)
+        self.preview_busy_label.setObjectName("derivedColumnPreviewBusy")
+        self.preview_busy_label.setProperty("role", "meta")
+        self.preview_busy_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.preview_busy_label.hide()
+        result_layout.addWidget(self.preview_busy_label, 1)
         self.preview_button = QPushButton("预览结果", result_bar)
         self.preview_button.setAccessibleName("对全部行计算并预览新增列结果和逐行错误")
         set_button_role(self.preview_button, "secondary")
@@ -255,7 +366,6 @@ class DerivedColumnDialog(QDialog):
         self.view_rows_button = QPushButton("查看全部行…", result_bar)
         self.view_rows_button.setObjectName("derivedColumnViewRows")
         self.view_rows_button.setAccessibleName("在单独窗口中查看新增列全部行预览")
-        self.view_rows_button.setToolTip("在可最大化的窗口中查看每一行的结果和错误")
         set_button_role(self.view_rows_button, "secondary")
         self.view_rows_button.setIcon(tool_icon("table"))
         self.view_rows_button.setEnabled(False)
@@ -268,7 +378,7 @@ class DerivedColumnDialog(QDialog):
         # so it stays usable while the dialog is open.
         self.preview_window = QDialog(self)
         self.preview_window.setObjectName("derivedColumnPreviewWindow")
-        self.preview_window.setModal(False)
+        make_independent(self.preview_window)
         self.preview_window.setWindowTitle("新增列预览")
         self.preview_window.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.preview_window.installEventFilter(self)
@@ -368,64 +478,182 @@ class DerivedColumnDialog(QDialog):
         self.preview_button.clicked.connect(self.preview)
         self.generate_button.clicked.connect(self._request_commit)
         self.cancel_button.clicked.connect(self.reject)
+        self.mode_tabs.currentChanged.connect(lambda _idx: self._sync_scope_ui())
+        self.overwrite_check.toggled.connect(lambda _checked: self._sync_scope_ui())
+        self.name_edit.textChanged.connect(lambda _text: self._sync_scope_ui())
+        if self.python_page is not None:
+            self.python_page.row_scope = self._scope_rows
         self._sync_mode_controls()
         self._set_preview_summary("", None)
         self._set_sample("")
+        self._sync_scope_ui()
+        self._install_help()
         self._restore_geometry()
 
-    # ---- grouping mode page ----
+    def _install_help(self) -> None:
+        """Hover help (with examples) for the fields, tabs and list items."""
 
-    def _build_group_page(self) -> QWidget:
-        page = QWidget(self)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 6, 0, 0)
-        form = QFormLayout()
-        self.group_size_spin = QSpinBox(page)
-        self.group_size_spin.setRange(1, 1_000_000)
-        self.group_size_spin.setValue(30)
-        self.group_size_spin.setAccessibleName("每组行数")
-        self.group_size_spin.lineEdit().setAccessibleName("每组行数")
-        form.addRow("每组行数", self.group_size_spin)
-        self.group_order_combo = QComboBox(page)
-        self.group_order_combo.setObjectName("groupOrderCombo")
-        self.group_order_combo.setAccessibleName("分组方式")
-        self.group_order_combo.addItem("顺序", "sequential")
-        self.group_order_combo.addItem("倒序", "reverse")
-        self.group_order_combo.addItem("随机", "random")
-        form.addRow("分组方式", self.group_order_combo)
-        self.group_seed_edit = QLineEdit(page)
-        self.group_seed_edit.setPlaceholderText("留空则每次随机")
-        self.group_seed_edit.setAccessibleName("随机种子")
-        self.group_seed_edit.setEnabled(False)
-        form.addRow("随机种子（可选）", self.group_seed_edit)
-        layout.addLayout(form)
-        self.group_order_combo.currentIndexChanged.connect(
-            lambda _idx: self.group_seed_edit.setEnabled(
-                self.group_order_combo.currentData() == "random"
+        tabs = {
+            self.quick_page: "help.derive.tab.quick",
+            self.advanced_page: "help.derive.tab.advanced",
+            self.assignment_page: "help.derive.tab.assign",
+        }
+        if self.python_page is not None:
+            tabs[self.python_page] = "help.derive.tab.python"
+        install_tab_help(self.mode_tabs, tabs)
+        for widget, key in (
+            (self.name_edit, "help.derive.name"),
+            (self.overwrite_check, "help.derive.overwrite"),
+            (self.preview_button, "help.derive.preview"),
+            (self.view_rows_button, "help.derive.view_rows"),
+            (self.generate_button, "help.derive.generate"),
+            (self.assign_raters_edit, "help.derive.assign.raters"),
+            (self.assign_per_item_spin, "help.derive.assign.per_item"),
+            (self.assign_seed_edit, "help.derive.assign.seed"),
+            (self.assign_strata_combo, "help.derive.assign.strata"),
+        ):
+            install_field_help(widget, key)
+        install_item_help(
+            self.preview_filter_combo,
+            keyed_item_help(
+                {
+                    value: f"help.derive.preview_filter.{value}"
+                    for value in ("all", "error", "empty")
+                },
+                self.preview_filter_combo,
+            ),
+        )
+
+    # ---- rows to compute ("只计算筛选出的行") ----
+
+    def _scoped(self) -> bool:
+        check = getattr(self, "scope_check", None)  # pages are built before it
+        return self._scope_mask is not None and check is not None and check.isChecked()
+
+    def _scope_rows(self) -> tuple[str, ...] | None:
+        """The easyqcids to compute, or None for every row."""
+
+        return self._scope_ids if self._scoped() else None
+
+    @staticmethod
+    def _rows_to_compute(
+        frame: pd.DataFrame,
+        mask: np.ndarray | None,
+        scoped: bool,
+    ) -> pd.DataFrame:
+        """The rows a background task computes on: all of ``frame``, or the
+        filtered ones (a new table; ``frame`` itself is never modified)."""
+
+        return frame.loc[mask] if scoped else frame
+
+    @property
+    def scope_count(self) -> int:
+        return int(self._scope_mask.sum()) if self._scope_mask is not None else 0
+
+    def set_filter_changed(self, changed: bool) -> None:
+        """Warn that the table's filter no longer matches this window's rows."""
+
+        self._filter_changed = bool(changed) and self._filtered_rows is not None
+        self.scope_warning_label.setVisible(self._filter_changed)
+
+    @Slot(bool)
+    def _scope_toggled(self, _checked: bool) -> None:
+        # A preview or Python run belongs to the rows it was computed on.
+        self._clear_preview()
+        if self.python_page is not None:
+            self.python_page.clear_result()
+        self.assign_stats_label.setText("")
+        self._set_error("")
+        self._sync_scope_ui()
+
+    def _scope_mode_hint(self, count: int, rest: int) -> str:
+        mode = self._current_mode()
+        n, m = f"{count:,}", f"{rest:,}"
+        if mode == "assignment":
+            name = self.name_edit.text().strip()
+            if self._overwrite_requested() and name in self._existing_columns:
+                return (
+                    f"只重新分配这 {n} 行；其余 {m} 行保留原来的分配，"
+                    "均衡时计入它们已分到的数量。"
+                )
+            return f"只给这 {n} 行分配评分者；其余 {m} 行留空。"
+        if mode == "python":
+            if self.python_page is not None and self.python_page.config.target == "results":
+                return (
+                    f"df 只含这 {n} 行，均值、排名等整列运算也只在这些行内算；"
+                    f"其余 {m} 行的新列留空。"
+                )
+            return (
+                f"df 只含这 {n} 行，均值、排名等整列运算也只在这些行内算；"
+                f"其余 {m} 行：新增的列留空，修改的列保留原值。"
             )
-        )
-        self.group_summary_label = QLabel("", page)
-        self.group_summary_label.setWordWrap(True)
-        self.group_summary_label.setProperty("role", "secondary")
-        layout.addWidget(self.group_summary_label)
-        hint = QLabel(
-            "顺序：按当前表格行顺序编号分组（建议先排序）；倒序：从最后一行开始编号；"
-            "随机：成员随机进入各组，每组人数相同。",
-            page,
-        )
-        hint.setWordWrap(True)
-        hint.setProperty("role", "secondary")
-        layout.addWidget(hint)
-        layout.addStretch(1)
-        self.group_size_spin.valueChanged.connect(lambda _: self._update_group_summary())
-        self._update_group_summary()
-        return page
+        name = self.name_edit.text().strip()
+        if self._overwrite_requested() and name in self._existing_columns:
+            return f"只重新计算这 {n} 行；其余 {m} 行不计算，保留原值。"
+        return f"只计算这 {n} 行；其余 {m} 行不计算，新列在这些行留空。"
 
-    def _update_group_summary(self) -> None:
-        size = self.group_size_spin.value()
-        groups = (self._row_count + size - 1) // size if size else 0
-        self.group_summary_label.setText(
-            f"当前表格 {self._row_count} 行，每组 {size} 行，将生成 {groups} 组。"
+    def _sync_scope_ui(self) -> None:
+        filtered = self._filtered_rows
+        if filtered is not None:
+            total = len(self._preview_source)
+            count = self.scope_count
+            available = self._scope_mask is not None
+            busy = self._background_busy() or (
+                self.python_page is not None and self.python_page.busy
+            )
+            self.scope_check.setEnabled(available and not busy)
+            if not available:
+                label = "只计算筛选出的行"
+                hint = (
+                    f"当前筛选没有匹配的行，将对全部 {total:,} 行计算。"
+                    if filtered.active
+                    else f"表格当前没有筛选，将对全部 {total:,} 行计算。"
+                )
+            else:
+                if filtered.view_rows != count:
+                    label = (
+                        f"只计算筛选出的 {count:,} 个 easyqcid"
+                        f"（表格中 {filtered.view_rows:,} 行）"
+                    )
+                else:
+                    label = f"只计算筛选出的 {count:,} 行"
+                if not self.scope_check.isChecked():
+                    hint = f"未勾选：对全部 {total:,} 行计算，筛选不影响结果。"
+                elif count >= total:
+                    hint = f"筛选出的就是全部 {count:,} 行，结果与不勾选相同。"
+                else:
+                    hint = self._scope_mode_hint(count, total - count)
+            self.scope_check.setText(label)
+            self.scope_check.setAccessibleName(label)
+            self.scope_hint_label.setText(hint)
+        self._sync_preview_hints()
+
+    def _sync_preview_hints(self) -> None:
+        """Preview texts that say which rows a preview computes."""
+
+        scoped = self._scoped()
+        python = self._current_mode() == "python"
+        count = f"{self.scope_count:,}"
+        if python:
+            hint = "点「运行」后，新增或改动的列可以在单独窗口中查看。"
+        elif scoped:
+            hint = f"点「预览结果」对筛选出的 {count} 行计算；结果和逐行错误在单独窗口中查看。"
+        else:
+            hint = "点「预览结果」对全部行计算；结果和逐行错误在单独窗口中查看。"
+        self.preview_hint_label.setText(translate_ui_text(hint))
+        self.preview_title_label.setText(
+            f"预览（筛选出的 {count} 行）" if scoped else "预览（全部行）"
+        )
+        self.preview_button.setAccessibleName(
+            "对筛选出的行计算并预览新增列结果和逐行错误"
+            if scoped
+            else "对全部行计算并预览新增列结果和逐行错误"
+        )
+        self.preview_empty_state.set_keys(
+            "derive.preview_empty_title",
+            "derive.preview_python_hint"
+            if python
+            else ("derive.preview_empty_hint_rows" if scoped else "derive.preview_empty_hint"),
         )
 
     # ---- rater assignment mode page ----
@@ -436,22 +664,19 @@ class DerivedColumnDialog(QDialog):
         layout.setContentsMargins(0, 6, 0, 0)
         form = QFormLayout()
         self.assign_raters_edit = QLineEdit(page)
-        self.assign_raters_edit.setPlaceholderText("例如：张三, 李四, 王五, 赵六")
+        self.assign_raters_edit.setPlaceholderText("例如：rater1, rater2, rater3")
         self.assign_raters_edit.setAccessibleName("评分者名单")
         form.addRow("评分者（逗号分隔）", self.assign_raters_edit)
-        self.assign_per_image_spin = QSpinBox(page)
-        self.assign_per_image_spin.setRange(1, 20)
-        self.assign_per_image_spin.setValue(1)
-        self.assign_per_image_spin.setAccessibleName("每图评分人数")
-        self.assign_per_image_spin.lineEdit().setAccessibleName("每图评分人数")
-        form.addRow("每图评分人数", self.assign_per_image_spin)
+        self.assign_per_item_spin = QSpinBox(page)
+        self.assign_per_item_spin.setRange(1, 20)
+        self.assign_per_item_spin.setValue(1)
+        self.assign_per_item_spin.setAccessibleName("每条由几人评")
+        self.assign_per_item_spin.lineEdit().setAccessibleName("每条由几人评")
+        form.addRow("每条由几人评", self.assign_per_item_spin)
         self.assign_seed_edit = QLineEdit(page)
         self.assign_seed_edit.setPlaceholderText("留空则每次随机")
         self.assign_seed_edit.setAccessibleName("随机种子")
         form.addRow("随机种子（可选）", self.assign_seed_edit)
-        self.assign_column_edit = QLineEdit("rater", page)
-        self.assign_column_edit.setAccessibleName("分配结果列名")
-        form.addRow("分配结果列名", self.assign_column_edit)
         self.assign_strata_combo = QComboBox(page)
         self.assign_strata_combo.setAccessibleName("分层列")
         self.assign_strata_combo.addItem("（不分层）", None)
@@ -464,9 +689,10 @@ class DerivedColumnDialog(QDialog):
         self.assign_stats_label.setProperty("role", "secondary")
         layout.addWidget(self.assign_stats_label)
         hint = QLabel(
-            "每张图像随机分配给多位评分者（每图不重复），总量在评分者之间均衡；"
-            "选择分层列后每层内部也均衡（分层列有空值的行会报错）。"
-            "结果导出为独立分配表（easyqcid 会按每图人数重复出现），不写回质控前名单。",
+            "每条随机分给几位不同的评分者，每人分到的条数尽量相同；选了分层列时，"
+            "每层里也尽量相同（分层列有空值会报错）。结果写进上面的新列：每格是分到的评分者，"
+            "按填写的顺序用“; ”隔开，例如“rater1; rater3”。评分时，在模块的质控名单筛选里"
+            "设“这一列 包含 rater1”即可。评分者名字要和模块里的质控员一致。",
             page,
         )
         hint.setWordWrap(True)
@@ -475,45 +701,53 @@ class DerivedColumnDialog(QDialog):
         layout.addStretch(1)
         return page
 
-    def _assignment_inputs(
-        self,
-    ) -> tuple[list[str], int, int | None, str, str | None]:
-        raw = self.assign_raters_edit.text()
-        names: list[str] = []
-        for part in re.split(r"[,，;；\s]+", raw):
-            part = part.strip()
-            if part and part not in names:
-                names.append(part)
+    def _assignment_inputs(self) -> tuple[list[str], int, int | None, str | None]:
         seed_text = self.assign_seed_edit.text().strip()
         seed = int(seed_text) if seed_text else None
-        column = self.assign_column_edit.text().strip() or "rater"
         strata = self.assign_strata_combo.currentData()
         return (
-            names,
-            self.assign_per_image_spin.value(),
+            parse_rater_names(self.assign_raters_edit.text()),
+            self.assign_per_item_spin.value(),
             seed,
-            column,
             strata if isinstance(strata, str) and strata else None,
         )
 
+    def _assignment_target(self) -> tuple[str, bool]:
+        """The column to write and whether it replaces an existing one."""
+
+        name = self.name_edit.text().strip()
+        if not name:
+            raise ValueError("请输入非空列名")
+        if "." in name:
+            raise ValueError("新增列名不能包含点号(.);点号保留给评分结果列")
+        if name == "easyqcid":
+            raise ValueError("不能把评分者分配写进 easyqcid")
+        if name in self._preview_source.columns:
+            if name not in self._existing_columns:
+                raise ValueError(f"评分结果列不可覆盖或同名: {name}")
+            if not self._overwrite_requested():
+                raise ValueError(f"列已存在: {name}(勾选“覆盖同名列”可重新分配)")
+            return name, True
+        return name, False
+
     def _validate_assignment(
         self,
-    ) -> tuple[list[str], int, int | None, str, str | None]:
-        raters, per_image, seed, column, strata = self._assignment_inputs()
+    ) -> tuple[str, bool, list[str], int, int | None, str | None]:
+        name, replaces = self._assignment_target()
+        raters, per_item, seed, strata = self._assignment_inputs()
         if not raters:
             raise ValueError("请输入评分者名单")
-        if per_image > len(raters):
-            raise ValueError("每图人数不能超过评分者数")
+        raters = check_rater_names(raters)
+        if per_item > len(raters):
+            raise ValueError(f"每条的评分人数({per_item})不能超过评分者数({len(raters)})")
         if strata is not None and strata not in self._preview_source.columns:
             raise ValueError(f"分层列不存在: {strata}")
-        return raters, per_image, seed, column, strata
+        return name, replaces, raters, per_item, seed, strata
 
     # ---- mode routing ----
 
     def _current_mode(self) -> str:
         page = self.mode_tabs.currentWidget()
-        if page is self.group_page:
-            return "group"
         if page is self.assignment_page:
             return "assignment"
         if self.python_page is not None and page is self.python_page:
@@ -557,15 +791,17 @@ class DerivedColumnDialog(QDialog):
     def _place_name_row(self) -> None:
         """Put the name row at the top of the current mode, under the tabs.
 
-        Python names its own columns and rater assignment has its own column
-        field, so those two modes show no name row.
+        Python names its own columns, so it shows no name row. Rater
+        assignment suggests "rater" when no name has been typed yet.
         """
 
         page = self.mode_tabs.currentWidget()
         mode = self._current_mode()
-        if page is None or mode in {"python", "assignment"}:
+        if page is None or mode == "python":
             self.name_row.hide()
             return
+        if mode == "assignment" and not self.name_edit.text().strip():
+            self.name_edit.setText("rater")
         layout = page.layout()
         if layout is not None and layout.indexOf(self.name_row) != 0:
             layout.insertWidget(0, self.name_row)
@@ -577,11 +813,11 @@ class DerivedColumnDialog(QDialog):
         self.preview_button.setVisible(not python)
         if python and self.python_page is not None:
             self.generate_button.setText(self.python_page.apply_label())
-            busy = self.task_controller.busy
+            busy = self._background_busy()
             self.generate_button.setEnabled(not busy and self.python_page.applicable)
         else:
             self.generate_button.setText("生成列")
-            self.generate_button.setEnabled(not self.task_controller.busy)
+            self.generate_button.setEnabled(not self._background_busy())
 
     @Slot()
     def _python_result_changed(self) -> None:
@@ -598,9 +834,17 @@ class DerivedColumnDialog(QDialog):
     @Slot(bool)
     def _python_busy_changed(self, busy: bool) -> None:
         self._sync_mode_controls()
-        self.busyChanged.emit(bool(busy) or self.task_controller.busy)
+        self._sync_scope_ui()
+        self.busyChanged.emit(bool(busy) or self._background_busy())
 
     def _render_python_preview(self, frame: pd.DataFrame, changes) -> None:
+        if self._scoped() and "easyqcid" in frame.columns:
+            # The run saw only these rows; the others are not computed.
+            keep = (
+                frame["easyqcid"].astype("string").str.strip()
+                .isin(set(self._scope_ids)).fillna(False).to_numpy(dtype=bool)
+            )
+            frame = frame.loc[keep]
         changed = [*changes.added, *changes.modified_names]
         identity = ["easyqcid"] if "easyqcid" in frame.columns else []
         columns = [*identity, *(c for c in changed if c in frame.columns and c not in identity)]
@@ -612,23 +856,13 @@ class DerivedColumnDialog(QDialog):
         self._set_error("")
         # A preview belongs to the mode that made it: switching between the
         # quick and advanced views keeps it (same formula), switching to
-        # Python, grouping or rater assignment does not.
+        # Python or rater assignment does not.
         mode = self._current_mode()
         if self._preview_rows is not None and mode != self._preview_mode:
             self._clear_preview()
             if mode == "python":
                 self._python_result_changed()
-        self.preview_empty_state.set_keys(
-            "derive.preview_empty_title",
-            "derive.preview_python_hint" if mode == "python" else "derive.preview_empty_hint",
-        )
-        self.preview_hint_label.setText(
-            translate_ui_text(
-                "点「运行」后，新增或改动的列可以在单独窗口中查看。"
-                if mode == "python"
-                else "点「预览结果」对全部行计算；结果和逐行错误在单独窗口中查看。"
-            )
-        )
+        self._sync_preview_hints()
 
     def _overwrite_requested(self) -> bool:
         return self._allow_overwrite and self.overwrite_check.isChecked()
@@ -650,72 +884,168 @@ class DerivedColumnDialog(QDialog):
                 )
         return request
 
-    def _evaluate_preview(
-        self,
-    ) -> tuple[DerivedColumnFormula, ParsedFormula, FormulaEvaluation]:
-        request = self._request_formula()
-        parsed = self._engine.parser.parse(request.expression)
-        evaluation = self._engine.evaluate(self._preview_source, parsed)
-        return request, parsed, evaluation
-
     def preview(self) -> bool:
+        """Start a preview and return at once; its rows arrive when it is done.
+
+        False means nothing was started: the inputs are wrong (the reason is
+        in the error label) or a task is still running.
+        """
+
         mode = self._current_mode()
         if mode == "python" and self.python_page is not None:
             return self.python_page.run()
-        if mode == "group":
-            return self._preview_group()
-        if mode == "assignment":
-            return self._preview_assignment()
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        if self._background_busy():
+            return False
         try:
-            request, parsed, evaluation = self._evaluate_preview()
+            job = (
+                self._start_assignment_preview()
+                if mode == "assignment"
+                else self._start_formula_preview()
+            )
         except (ArithmeticError, FormulaError, TypeError, ValueError) as exc:
             self._set_error(str(exc))
             return False
-        finally:
-            QApplication.restoreOverrideCursor()
-        self._render_preview(request, parsed, evaluation)
-        self._set_error(self._row_error_summary(evaluation))
+        self._preview_revision += 1
+        self._preview_key = self._preview_input_key()
+        self.preview_controller.submit(self._preview_revision, job)
         return True
 
-    def _preview_group(self) -> bool:
-        try:
-            name, size, order, seed = self._request_group_payload()
-            preview = add_group_column(
-                self._preview_source, size=size, column=name,
-                order=order, seed=seed,
-            )
-        except (ArithmeticError, TypeError, ValueError) as exc:
-            self._set_error(str(exc))
-            return False
-        self._render_plain_preview(preview)
-        self._set_error("")
-        return True
+    def _preview_input_key(self) -> tuple[Any, ...]:
+        """What a preview is computed from; a result for other inputs is stale."""
 
-    def _preview_assignment(self) -> bool:
-        try:
-            raters, per_image, seed, column, strata = self._validate_assignment()
-            preview = assign_raters(
-                self._preview_source, raters=raters, per_image=per_image,
-                seed=seed, column=column, strata=strata,
+        mode = self._current_mode()
+        if mode == "assignment":
+            return (
+                mode,
+                self.name_edit.text(),
+                self.assign_raters_edit.text(),
+                self.assign_per_item_spin.value(),
+                self.assign_seed_edit.text(),
+                self.assign_strata_combo.currentData(),
+                self._scoped(),
             )
-        except (ArithmeticError, TypeError, ValueError) as exc:
-            self._set_error(str(exc))
-            return False
-        counts = preview[column].value_counts().to_dict()
-        stats = ", ".join(f"{name}: {count}" for name, count in counts.items())
-        expected = self._row_count * per_image // max(len(raters), 1)
+        return (mode, self.name_edit.text(), self.editor.formula(), self._scoped())
+
+    def _preview_inputs(self) -> tuple[pd.DataFrame, np.ndarray | None, bool]:
+        """Data a preview task may read off the GUI thread."""
+
+        return self._preview_source, self._scope_mask, self._scoped()
+
+    def _start_formula_preview(self) -> _PreviewJob:
+        """Collect what to compute on the GUI thread; the task does the rest.
+
+        Parsing is cheap, so it happens here. The whole-table evaluation is
+        what used to freeze the window: it runs in the task, on an engine of
+        its own (``self._engine`` stays on the GUI thread).
+        """
+
+        request = self._request_formula()
+        parsed = self._engine.parser.parse(request.expression)
+        frame, mask, scoped = self._preview_inputs()
+        rows_to_compute = self._rows_to_compute
+
+        def job() -> tuple[str, tuple[Any, ...]]:
+            source = rows_to_compute(frame, mask, scoped)
+            evaluation = FormulaEngine().evaluate(source, parsed)
+            return "formula", (request, parsed, source, evaluation)
+
+        return job
+
+    def _start_assignment_preview(self) -> _PreviewJob:
+        """Same split as the formula preview: the inputs here, the work there."""
+
+        name, replaces, raters, per_item, seed, strata = self._validate_assignment()
+        frame, mask, scoped = self._preview_inputs()
+        rows_to_compute = self._rows_to_compute
+        # Rows outside the filter keep their raters; their load counts.
+        kept = replaces and scoped
+
+        def job() -> tuple[str, tuple[Any, ...]]:
+            source = rows_to_compute(frame, mask, scoped)
+            prior = count_assigned(frame.loc[~mask, name], raters) if kept else None
+            values = assign_rater_column(
+                source, raters, per_item, seed=seed, strata=strata, prior_counts=prior,
+            )
+            return (
+                "assignment",
+                (
+                    name, raters, per_item, strata, source, values,
+                    count_assigned(values, raters), prior,
+                ),
+            )
+
+        return job
+
+    @Slot(int, object)
+    def _handle_preview_result(self, revision: int, result: Any) -> None:
+        if not self._preview_is_current(revision):
+            return
+        kind, payload = result
+        if kind == "assignment":
+            self._render_assignment_preview(*payload)
+        else:
+            request, parsed, source, evaluation = payload
+            self._render_preview(request, parsed, source, evaluation)
+            self._set_error(self._row_error_summary(evaluation))
+
+    @Slot(int, object)
+    def _handle_preview_error(self, revision: int, error: object) -> None:
+        if not self._preview_is_current(revision):
+            return
+        self._set_error(str(error))
+
+    def _preview_is_current(self, revision: int) -> bool:
+        """The latest preview, started from what the dialog still shows."""
+
+        return (
+            revision == self._preview_revision
+            and self._preview_key == self._preview_input_key()
+        )
+
+    def _render_assignment_preview(
+        self,
+        name: str,
+        raters: list[str],
+        per_item: int,
+        strata: str | None,
+        source: pd.DataFrame,
+        values: pd.Series,
+        counts: dict[str, int],
+        prior: dict[str, int] | None,
+    ) -> None:
+        """Show the assignment the preview task computed, with its statistics."""
+
+        stats = ", ".join(f"{rater}: {count}" for rater, count in counts.items())
         strata_note = (
             f" ｜ 按 {strata} 分层（层内均衡）" if strata is not None else ""
         )
-        self.assign_stats_label.setText(
-            f"预览统计（全部 {len(self._preview_source):,} 行）: {stats} ｜ "
-            f"全表 {self._row_count} 行 × 每图 {per_image} 人 ≈ 每人 {expected} 张"
-            f"{strata_note}"
-        )
-        self._render_plain_preview(preview)
+        rows = len(source)
+        share = rows * per_item / len(raters)
+        expected = f"{share:.0f}" if share.is_integer() else f"{share:.1f}"
+        if prior is not None:
+            totals = ", ".join(
+                f"{rater}: {counts[rater] + prior[rater]}" for rater in raters
+            )
+            self.assign_stats_label.setText(
+                f"预览统计（筛选出的 {rows:,} 行）: {stats} ｜ "
+                f"连同其余行原来的分配，每人合计 {totals}{strata_note}"
+            )
+        elif self._scoped():
+            self.assign_stats_label.setText(
+                f"预览统计（筛选出的 {rows:,} 行）: {stats} ｜ "
+                f"筛选出的 {rows} 行 × 每条 {per_item} 人 ≈ 每人 {expected} 条{strata_note}"
+            )
+        else:
+            self.assign_stats_label.setText(
+                f"预览统计（全部 {rows:,} 行）: {stats} ｜ "
+                f"{rows} 行 × 每条 {per_item} 人 ≈ 每人 {expected} 条{strata_note}"
+            )
+        shown = {"easyqcid": source["easyqcid"]} if "easyqcid" in source.columns else {}
+        if strata is not None and strata != "easyqcid":
+            shown[strata] = source[strata]
+        shown[name] = values
+        self._render_plain_preview(pd.DataFrame(shown))
         self._set_error("")
-        return True
 
     # ---- preview table ----------------------------------------------------
 
@@ -775,7 +1105,7 @@ class DerivedColumnDialog(QDialog):
         self.preview_filter_combo.setEnabled(False)
 
     def _render_plain_preview(self, frame: pd.DataFrame) -> None:
-        """Show every row of ``frame`` (Python, grouping and rater previews)."""
+        """Show every row of ``frame`` (Python and rater-assignment previews)."""
 
         self._preview_rows = frame.reset_index(drop=True)
         self._preview_mode = self._current_mode()
@@ -795,11 +1125,14 @@ class DerivedColumnDialog(QDialog):
         self,
         request: DerivedColumnFormula,
         parsed: ParsedFormula,
+        source: pd.DataFrame,
         evaluation: FormulaEvaluation,
     ) -> None:
-        """Show the formula result for every row, with its referenced columns."""
+        """Show the formula result for every computed row, with its referenced columns.
 
-        source = self._preview_source
+        ``source`` is the table the evaluation ran on.
+        """
+
         has_identity = "easyqcid" in source.columns
         referenced = [
             column
@@ -899,6 +1232,9 @@ class DerivedColumnDialog(QDialog):
         return super().eventFilter(watched, event)
 
     def done(self, result: int) -> None:
+        # A preview still running belongs to a window that is going away:
+        # drop its result and tell the owner the window is no longer busy.
+        self.preview_controller.cancel()
         self._save_geometry()
         self.preview_window.close()
         super().done(result)
@@ -911,72 +1247,88 @@ class DerivedColumnDialog(QDialog):
             return str(exc)
         return ""
 
-    def _request_group_payload(self) -> tuple[str, int, str, int | None]:
-        name = self.name_edit.text().strip()
-        if not name:
-            raise ValueError("请输入非空列名")
-        if name in self._existing_columns:
-            raise ValueError(f"列已存在: {name}")
-        if self._group_handler is None:
-            raise ValueError("当前表格不能新增编组列")
-        order = self.group_order_combo.currentData() or "sequential"
-        seed_text = self.group_seed_edit.text().strip()
-        seed = int(seed_text) if seed_text else None
-        return name, self.group_size_spin.value(), order, seed
-
     def _request_commit(self) -> None:
-        if self.task_controller.busy:
+        if self._background_busy():
             return
         mode = self._current_mode()
         if mode == "python":
             self._request_python_apply()
             return
-        if mode == "group":
-            try:
-                name, size, order, seed = self._request_group_payload()
-            except (ArithmeticError, TypeError, ValueError) as exc:
-                self._set_error(str(exc))
-                return
-            self._revision += 1
-            revision = self._revision
-            self._pending_request = (revision, ("group", name))
-            self._set_error("")
-            self.task_controller.submit(
-                revision,
-                lambda: self._group_handler(name, size, order, seed),
-            )
-            return
         if mode == "assignment":
             try:
-                raters, per_image, seed, column, strata = self._validate_assignment()
+                name, replaces, raters, per_item, seed, strata = self._validate_assignment()
             except (ArithmeticError, TypeError, ValueError) as exc:
                 self._set_error(str(exc))
                 return
             if self._assignment_handler is None:
                 self._set_error("当前表格不能分配评分者")
                 return
+            rows = self._scope_rows()
+            if replaces:
+                if rows is None:
+                    question = f"将重新分配并覆盖列“{name}”的现有值；该操作不可撤销。继续?"
+                else:
+                    rest = len(self._preview_source) - self.scope_count
+                    question = (
+                        f"将重新分配筛选出的 {self.scope_count:,} 行，覆盖列“{name}”在这些行的现有值；"
+                        f"其余 {rest:,} 行保留原来的分配，均衡时计入它们已分到的数量。"
+                        "该操作不可撤销。继续?"
+                    )
+                answer = QMessageBox.question(
+                    self,
+                    "覆盖确认",
+                    question,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
             self._revision += 1
             revision = self._revision
-            self._pending_request = (revision, ("assignment", column))
+            self._pending_request = (revision, ("assignment", name))
             self._set_error("")
             self.task_controller.submit(
                 revision,
-                lambda: self._assignment_handler(raters, per_image, seed, strata),
+                (
+                    lambda: self._assignment_handler(
+                        name, raters, per_item, seed, strata, replaces
+                    )
+                )
+                if rows is None
+                else (
+                    lambda: self._assignment_handler(
+                        name, raters, per_item, seed, strata, replaces, rows=rows
+                    )
+                ),
             )
             return
         try:
-            request, _parsed, evaluation = self._evaluate_preview()
-            evaluation.raise_for_errors()
+            request = self._request_formula()
+            # Parsing is cheap and answers a syntax error before the question
+            # below; the whole-table check runs in the task that writes.
+            parsed = self._engine.parser.parse(request.expression)
         except (ArithmeticError, FormulaError, TypeError, ValueError) as exc:
             self._set_error(str(exc))
             return
         overwrite = self._overwrite_requested()
-        if overwrite:
+        rows = self._scope_rows()
+        if overwrite and request.name in self._existing_columns:
+            if rows is None:
+                question = (
+                    f"将用当前数据(含最新已保存评分)重新计算并覆盖列"
+                    f"“{request.name}”的现有值;该操作不可撤销。继续?"
+                )
+            else:
+                rest = len(self._preview_source) - self.scope_count
+                question = (
+                    f"将用当前数据(含最新已保存评分)重新计算筛选出的 {self.scope_count:,} 行，"
+                    f"覆盖列“{request.name}”在这些行的现有值；"
+                    f"其余 {rest:,} 行保留原值。该操作不可撤销。继续?"
+                )
             answer = QMessageBox.question(
                 self,
                 "覆盖确认",
-                f"将用当前数据(含最新已保存评分)重新计算并覆盖列"
-                f"“{request.name}”的现有值;该操作不可撤销。继续?",
+                question,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -987,9 +1339,36 @@ class DerivedColumnDialog(QDialog):
         self._pending_request = (revision, ("formula", request))
         self._set_error("")
         self.task_controller.submit(
-            revision,
-            lambda: self._persist_column(request, overwrite),
+            revision, self._formula_commit_job(request, parsed, overwrite, rows)
         )
+
+    def _formula_commit_job(
+        self,
+        request: DerivedColumnFormula,
+        parsed: ParsedFormula,
+        overwrite: bool,
+        rows: tuple[str, ...] | None,
+    ) -> Callable[[], str]:
+        """Check the formula off the GUI thread, then write.
+
+        The check evaluates the rows this dialog computes, as the preview
+        does; a row that fails raises before anything is written.
+        """
+
+        persist = self._persist_column
+        frame, mask, scoped = self._preview_inputs()
+        rows_to_compute = self._rows_to_compute
+
+        def job() -> str:
+            evaluation = FormulaEngine().evaluate(
+                rows_to_compute(frame, mask, scoped), parsed
+            )
+            evaluation.raise_for_errors()
+            if rows is None:
+                return persist(request, overwrite)
+            return persist(request, overwrite, rows=rows)
+
+        return job
 
     def _request_python_apply(self) -> None:
         page = self.python_page
@@ -1005,12 +1384,20 @@ class DerivedColumnDialog(QDialog):
             return
         changes = result.changes
         if page.config.target == "master" and changes is not None and changes.modified:
-            english = page.language.language == "en"
-            columns = (", " if english else "、").join(changes.modified_names)
+            columns = page.language.list_separator().join(changes.modified_names)
+            message = (
+                page.language.tr("python.confirm_modify", columns=columns)
+                if result.scoped_rows is None
+                else page.language.tr(
+                    "python.confirm_modify_rows",
+                    columns=columns,
+                    count=f"{result.scoped_rows:,}",
+                )
+            )
             answer = QMessageBox.question(
                 self,
                 page.apply_label(),
-                page.language.tr("python.confirm_modify", columns=columns),
+                message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -1053,17 +1440,10 @@ class DerivedColumnDialog(QDialog):
                 return
         else:
             name = payload
-            if kind == "assignment":
-                if result != 1:
-                    self._handle_commit_error(
-                        revision,
-                        TypeError("评分者分配任务没有返回成功结果"),
-                    )
-                    return
-            elif result != name:
+            if result != name:
                 self._handle_commit_error(
                     revision,
-                    TypeError("编组任务没有返回正确的列名"),
+                    TypeError("评分者分配任务没有返回正确的列名"),
                 )
                 return
         self._pending_request = None
@@ -1078,6 +1458,32 @@ class DerivedColumnDialog(QDialog):
         self._pending_request = None
         self._set_error(str(error).strip() or type(error).__name__)
 
+    def _background_busy(self) -> bool:
+        """A commit or a preview task is running off the GUI thread."""
+
+        return self.task_controller.busy or self.preview_controller.busy
+
+    @Slot(bool)
+    def _background_busy_changed(self, _busy: bool) -> None:
+        # Either task may start or end: the dialog is busy while any runs.
+        self._set_busy(self._background_busy())
+
+    @Slot(bool)
+    def _preview_busy_changed(self, running: bool) -> None:
+        """A preview task started, or ended (result, error, or the window closed)."""
+
+        # The result line says so where the rows will be.
+        self.result_line.setVisible(not running)
+        self.preview_busy_label.setText(translate_ui_text("正在计算…") if running else "")
+        self.preview_busy_label.setVisible(running)
+        # The wait cursor is this window's only: an application-wide override
+        # could outlive the task once the GUI thread no longer waits for it.
+        if running:
+            self.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            self.unsetCursor()
+        self._background_busy_changed(running)
+
     @Slot(bool)
     def _set_busy(self, busy: bool) -> None:
         for control in (
@@ -1091,6 +1497,7 @@ class DerivedColumnDialog(QDialog):
             control.setEnabled(not busy)
         if not busy:
             self._sync_mode_controls()
+        self._sync_scope_ui()
         self.busyChanged.emit(bool(busy))
 
     def reject(self) -> None:

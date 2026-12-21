@@ -3,8 +3,12 @@
 PyInstaller spec for EasyQC — 跨平台打包 (Linux / macOS / Windows)
 
 用法:
-    pip install pyinstaller
-    pyinstaller easyqc.spec
+    python build.py             # 推荐：由 build.py 设置下面的环境变量
+    或 pyinstaller easyqc.spec   # 直接运行时须自行设置
+
+直接运行时需要的环境变量:
+    EASYQC_LINUX_CURSOR_LIBRARY  # Linux：已验证的光标库
+    EASYQC_PRODUCT_VERSION       # macOS：产品版本，写进 Info.plist
 
 输出:
     dist/EasyQC/           # 目录模式 (推荐 — 启动更快，方便调试)
@@ -47,6 +51,17 @@ if _is_linux:
 elif _linux_cursor_input:
     raise RuntimeError("Linux cursor library input is invalid on this target")
 
+# Product version: build.py resolves it (legacy: easyqc.py; release: release input)
+# and hands it over.  Only the macOS bundle writes it into Info.plist.
+PRODUCT_VERSION_ENV = "EASYQC_PRODUCT_VERSION"
+_product_version = None
+if _is_macos:
+    _product_version = os.environ.get(PRODUCT_VERSION_ENV)
+    if not _product_version:
+        raise RuntimeError(
+            f"Product version input was not provided by build.py: set {PRODUCT_VERSION_ENV}"
+        )
+
 # ============== hidden imports ==============
 hiddenimports = [
     # --- sole Qt GUI ---
@@ -60,8 +75,12 @@ datas = copy_metadata("platformdirs")
 
 # 项目模板文件
 _template = _PROJECT_ROOT / "template" / "hcpall_template.scene"
-if _template.exists():
-    datas.append((str(_template), "template"))
+if not _template.is_file() or _template.is_symlink():
+    raise RuntimeError(
+        f"Project template input is missing or invalid: {_template} "
+        "(the build contract requires this file to exist as a regular file)"
+    )
+datas.append((str(_template), "template"))
 
 # ============== excludes ==============
 excludes = [
@@ -134,8 +153,8 @@ if _is_macos:
         bundle_identifier="edu.bnu.cogneuro.easyqc",
         info_plist={
             "NSHighResolutionCapable": True,
-            "CFBundleShortVersionString": "1.0.0",
-            "CFBundleVersion": "1.0.0",
+            "CFBundleShortVersionString": _product_version,
+            "CFBundleVersion": _product_version,
             "CFBundleName": APP_NAME,
             "CFBundleDisplayName": "EasyQC",
             "CFBundleExecutable": APP_NAME,

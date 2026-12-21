@@ -221,3 +221,183 @@ def test_ignoring_unmatched_rows_still_reports_duplicate_keys(service) -> None:
         options=ImportMatchOptions(key_column="id", unmatched="ignore"),
     )
     assert (summary.ignored_rows, summary.result_rows) == (2, 3)
+
+
+# Matching by list columns, like R's left_join(list, draft, by = c(...)).
+
+SCANS = pd.DataFrame(
+    {
+        "easyqcid": ["s1_a", "s1_b", "s2_a", "s3_a", "s4_a"],
+        "subject": ["S1", "s1 ", "S2", "S3", None],
+        "session": [1, 2, 1, 1, 1],
+    }
+)
+
+
+def _ids() -> list[str]:
+    return SCANS["easyqcid"].tolist()
+
+
+def test_match_by_one_list_column_fills_every_row_of_a_key() -> None:
+    draft = pd.DataFrame({"sub": ["s1", "S2", "S9", " ", "s3"], "age": [20, 30, 40, 50, 60]})
+    options = ImportMatchOptions(join=(("subject", "sub"),))
+    assert options.joins_columns and options.unmatched == "ignore"
+    match = match_import(draft, _ids(), options, list_table=SCANS)
+    assert match.by_columns
+    # Case and surrounding spaces are ignored on both sides by default.
+    assert (match.matched, match.new, match.duplicate, match.blank) == ((0, 1, 4), (2,), (), (3,))
+    assert match.targets[0] == ("s1_a", "s1_b")
+    assert match.list_rows == 4
+    assert match.skipped == (2, 3)
+    # A blank list key never matches; its row only gets blanks.
+    assert match.only_in_list == ("s4_a",)
+
+    frame, _match = prepare_import(draft, _ids(), options, mode="merge_columns", list_table=SCANS)
+    assert frame.to_dict("list") == {
+        "easyqcid": ["s1_a", "s1_b", "s2_a", "s3_a"],
+        "age": [20, 20, 30, 60],
+    }
+
+    strict = ImportMatchOptions(join=(("subject", "sub"),), ignore_case=False, trim=False)
+    exact = match_import(draft, _ids(), strict, list_table=SCANS)
+    assert exact.targets[0] == () and exact.targets[1] == ("s2_a",)
+
+
+def test_match_by_two_columns_needs_every_pair_equal() -> None:
+    draft = pd.DataFrame(
+        {"sub": ["S1", "S1", "S2"], "ses": ["2", 1.0, 2], "fd": [0.2, 0.1, 0.3]}
+    )
+    options = ImportMatchOptions(join=(("subject", "sub"), ("session", "ses")))
+    frame, match = prepare_import(draft, _ids(), options, mode="merge_columns", list_table=SCANS)
+    # "2" matches 2 and 1.0 matches 1; S2 has no session 2.
+    assert frame.to_dict("list") == {"easyqcid": ["s1_a", "s1_b"], "fd": [0.1, 0.2]}
+    assert match.identities == ("S1 + 2", "S1 + 1", "S2 + 2")
+    assert match.new == (2,)
+    # The key columns are not written unless chosen.
+    chosen = ImportMatchOptions(join=options.join, columns=("ses", "fd"))
+    frame, _match = prepare_import(draft, _ids(), chosen, mode="merge_columns", list_table=SCANS)
+    assert list(frame.columns) == ["easyqcid", "ses", "fd"]
+
+
+def test_repeated_keys_block_only_when_they_match_the_list() -> None:
+    options = ImportMatchOptions(join=(("subject", "sub"),))
+    draft = pd.DataFrame({"sub": ["S2", "s2", "S9", "S9"], "age": [30, 31, 1, 2]})
+    match = match_import(draft, _ids(), options, list_table=SCANS)
+    assert (match.duplicate, match.new) == ((0, 1), (2, 3))
+    with pytest.raises(SubjectImportError, match=r"2 行的匹配值重复.*S2"):
+        prepare_import(draft, _ids(), options, mode="merge_columns", list_table=SCANS)
+    # Repeats that match nothing are simply skipped.
+    frame, _match = prepare_import(
+        draft.iloc[1:], _ids(), options, mode="merge_columns", list_table=SCANS
+    )
+    assert frame.to_dict("list") == {"easyqcid": ["s2_a"], "age": [31]}
+
+
+def test_column_match_options_are_checked() -> None:
+    single = ImportMatchOptions(join=(("easyqcid", "id"),))
+    # One easyqcid pair is the usual identity match (new rows may be added).
+    assert (single.join, single.key_column, single.joins_columns) == ((), "id", False)
+    with pytest.raises(SubjectImportError, match="匹配列重复：subject"):
+        ImportMatchOptions(join=(("subject", "a"), ("subject", "b")))
+    with pytest.raises(SubjectImportError, match="匹配列重复：a"):
+        ImportMatchOptions(join=(("subject", "a"), ("session", "a")))
+    with pytest.raises(SubjectImportError, match="匹配列不能为空"):
+        ImportMatchOptions(join=(("subject", ""),))
+    options = ImportMatchOptions(join=(("subject", "sub"),))
+    draft = pd.DataFrame({"sub": ["S1"], "age": [20]})
+    with pytest.raises(SubjectImportError, match="只能用于「合并列」"):
+        prepare_import(draft, _ids(), options, mode="append", list_table=SCANS)
+    with pytest.raises(SubjectImportError, match="质控总名单中没有匹配列 site"):
+        match_import(
+            draft, _ids(), ImportMatchOptions(join=(("site", "sub"),)), list_table=SCANS
+        )
+    with pytest.raises(SubjectImportError, match="导入表中没有匹配列 ses"):
+        match_import(
+            draft,
+            _ids(),
+            ImportMatchOptions(join=(("subject", "sub"), ("session", "ses"))),
+            list_table=SCANS,
+        )
+
+
+@pytest.fixture
+def scan_service(tmp_path):
+    journal = JournalService(author="rater")
+    configuration = ConfigurationService(
+        ProjectService(tmp_path / "projects.json"), TableService(), journal=journal
+    )
+    configuration.create_project("SAMPLE", tmp_path)
+    configuration.import_subjects(
+        SCANS.assign(age=[None, 99, None, None, None]),
+        mode="replace",
+        conflict_policy=None,
+        notify=False,
+    )
+    return configuration, journal
+
+
+def test_configuration_merges_by_list_columns_like_a_left_join(scan_service) -> None:
+    configuration, journal = scan_service
+    before = configuration.subjects()
+    draft = pd.DataFrame(
+        {"sub": ["s1", "S2", "S9", None], "age": [20, 30, 40, 50], "sex": ["F", "M", "F", "M"]}
+    )
+    options = ImportMatchOptions(join=(("subject", "sub"),))
+    summary = configuration.preview_subject_import(
+        draft, mode="merge_columns", conflict_policy="preserve", options=options
+    )
+    assert (summary.matching_identities, summary.new_identities, summary.ignored_rows) == (3, 0, 2)
+    assert summary.result_rows == len(before)
+    changes = configuration.preview_subject_import_changes(
+        draft, mode="merge_columns", conflict_policy="update", options=options
+    )
+    # Blank-to-value counts as a change too, as when matching by easyqcid.
+    assert [(change.column, change.count) for change in changes.columns] == [("age", 3)]
+
+    configuration.import_subjects(
+        draft, mode="merge_columns", conflict_policy="preserve", options=options, notify=False
+    )
+    result = configuration.subjects()
+    assert result["easyqcid"].tolist() == before["easyqcid"].tolist()
+    assert list(result.columns) == ["easyqcid", "subject", "session", "age", "sex"]
+    # "preserve" leaves the existing age column alone; the new column is filled.
+    assert result["age"].tolist()[1] == 99 and result["age"].isna().sum() == 4
+    assert result["sex"].tolist()[:3] == ["F", "F", "M"]
+    assert result["sex"].isna().tolist()[3:] == [True, True]
+    assert result["subject"].tolist()[:2] == ["S1", "s1 "]
+    entry = journal.load(configuration.current_project)[-1]
+    assert "匹配：按 subject = sub（名单列 = 导入表列；没对上的行不写入）（忽略首尾空格、忽略大小写）" in entry.text
+    assert "没匹配上的 2 行未写入" in entry.text
+
+    repeated = pd.DataFrame({"sub": ["S3", "s3"], "age": [1, 2]})
+    with pytest.raises(ConfigurationError, match="匹配值重复"):
+        configuration.import_subjects(
+            repeated, mode="merge_columns", conflict_policy="update", options=options, notify=False
+        )
+    pd.testing.assert_frame_equal(configuration.subjects(), result)
+
+
+def test_leading_zero_code_from_a_file_draft_matches_a_text_list_column(tmp_path) -> None:
+    """M-15: ``0055`` read as 55 matched nothing in a list column saved as text."""
+    configuration = ConfigurationService(ProjectService(tmp_path / "projects.json"), TableService())
+    configuration.create_project("SAMPLE", tmp_path)
+    configuration.replace_subjects(
+        pd.DataFrame({"easyqcid": ["S1", "S2", "S3"], "code": ["0055", "0066", "007"]}),
+        notify=False,
+    )
+    source = tmp_path / "scans.tsv"
+    source.write_text(
+        "easyqcid\tcode\tscore\nX1\t0055\t1\nX2\t0066\t2\nX3\t007\t3\n", encoding="utf-8"
+    )
+    draft = configuration.draft_from_file(source)
+    current = configuration.subjects()
+    options = ImportMatchOptions(join=(("code", "code"),))
+
+    match = match_import(draft, current["easyqcid"].tolist(), options, list_table=current)
+
+    assert (match.matched, match.new) == ((0, 1, 2), ())
+    summary = configuration.import_subjects(
+        draft, mode="merge_columns", conflict_policy="update", options=options, notify=False
+    )
+    assert summary.matching_identities == 3
+    assert configuration.subjects()["score"].tolist() == [1, 2, 3]

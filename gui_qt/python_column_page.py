@@ -81,6 +81,9 @@ class PythonColumnPage(QWidget):
         self.result: PythonScriptResult | None = None
         self.result_code = ""
         self.token: object = None
+        # Set by the new-column dialog: the easyqcids to run on, or None for
+        # the whole table. Read on the Qt thread when a run starts.
+        self.row_scope: Callable[[], tuple[str, ...] | None] | None = None
         self._cancel_event: threading.Event | None = None
         self._revision = 0
         self._history = self._load_history()
@@ -200,6 +203,7 @@ class PythonColumnPage(QWidget):
         self._set_status(self.language.tr("python.running"))
         self._update_changes()
         config = self.config
+        rows = self.row_scope() if self.row_scope is not None else None
 
         def work() -> tuple[PythonScriptResult, object]:
             frame, rules, token = config.source()
@@ -210,11 +214,24 @@ class PythonColumnPage(QWidget):
                 rules=rules,
                 constants=constants,
                 cancel_event=cancel,
+                rows=rows,
             )
             return result, token
 
         self.controller.submit(self._revision, work)
         return True
+
+    def clear_result(self) -> None:
+        """Forget the last run, e.g. after the rows to compute changed."""
+
+        if self.busy:
+            return
+        self._revision += 1
+        self.result = None
+        self.result_code = ""
+        self.token = None
+        self._update_changes()
+        self.resultChanged.emit()
 
     @Slot()
     def stop(self) -> None:
@@ -374,7 +391,7 @@ def python_change_summary(language, changes: PythonTableChanges) -> str:
 
     tr = language.tr
     english = language.language == "en"
-    sep = ", " if english else "、"
+    sep = language.list_separator()
     parts: list[str] = []
     if changes.added:
         parts.append(tr("python.will_add", columns=sep.join(changes.added)))

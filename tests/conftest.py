@@ -2,14 +2,28 @@ from __future__ import annotations
 
 import builtins
 import io
+import logging
 import os
 import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 # Qt tests must be safe to run individually on headless CI/workstations. This
 # test-only default is applied before pytest-qt creates QApplication; product
 # launch never imports tests/conftest.py and therefore keeps the real platform.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+# EasyQC's logger picks its folder once, when ``utils.logger`` is first
+# imported, and the ``viewer-commands`` output of every test follows the same
+# variable (core.command_output). Point both at a folder owned by this pytest
+# session before any EasyQC module is loaded, so a test run never appends to
+# the developer's real log. A caller who set EASYQC_LOG_DIR keeps that value;
+# blank counts as unset, as in utils.logger.resolve_log_dir.
+_TEST_LOG_DIR: Path | None = None
+if not os.environ.get("EASYQC_LOG_DIR", "").strip():
+    _TEST_LOG_DIR = Path(tempfile.mkdtemp(prefix="easyqc-pytest-logs-")).resolve()
+    os.environ["EASYQC_LOG_DIR"] = str(_TEST_LOG_DIR)
 
 import pytest
 
@@ -18,7 +32,6 @@ _EASYQC_ROOT = Path(__file__).resolve().parents[1]
 _PROTECTED_RUNTIME_ROOTS = (
     _EASYQC_ROOT / "projects.json",
     _EASYQC_ROOT / "projects",
-    _EASYQC_ROOT.parent / "easyqc_DEMOQC",
 )
 
 
@@ -174,9 +187,55 @@ def protect_real_runtime_data():
     patcher.undo()
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "empty_new_project: create projects the way the product does, without "
+        "the legacy example module",
+    )
+
+
+@pytest.fixture(autouse=True)
+def legacy_example_module(request, monkeypatch):
+    """Start each test-created project with the former ``example`` module.
+
+    New projects used to contain an empty ``example`` module, and most tests
+    build on it (renaming it into the module they need). The product now
+    creates projects without modules; tests of that behaviour are marked
+    ``empty_new_project`` and see the real, empty start.
+    """
+
+    if request.node.get_closest_marker("empty_new_project"):
+        yield
+        return
+    from core.project_service import ProjectService
+
+    original = ProjectService.new_settings
+
+    def new_settings(self):
+        settings = original(self)
+        if not settings.get("qcmodule"):
+            settings["qcmodule"] = {
+                "1": self.default_module("example", "Example").to_legacy_dict()
+            }
+        return settings
+
+    monkeypatch.setattr(ProjectService, "new_settings", new_settings)
+    yield
+
+
 @pytest.fixture
 def easyqc_root() -> Path:
     return _EASYQC_ROOT
+
+
+@pytest.fixture
+def session_log_dir() -> Path | None:
+    """The temporary folder this session sends EasyQC's logs to.
+
+    None when the caller set EASYQC_LOG_DIR; that value is then left as it is.
+    """
+    return _TEST_LOG_DIR
 
 
 @pytest.fixture
@@ -213,9 +272,29 @@ def sample_project_dir(tmp_path: Path, fixtures_dir: Path) -> Path:
     return project_dir
 
 
-@pytest.fixture
-def demoqc_compat_project_dir(tmp_path: Path, fixtures_dir: Path) -> Path:
-    source_dir = fixtures_dir / "demoqc_compat" / "easyqc_DEMOQC_COMPAT"
-    project_dir = tmp_path / "easyqc_DEMOQC_COMPAT"
-    shutil.copytree(source_dir, project_dir)
-    return project_dir
+def pytest_sessionfinish(session, exitstatus) -> None:
+    """Remove the session's log folder once the run is over."""
+
+    if _TEST_LOG_DIR is None:
+        return
+    # Windows cannot delete a file that is still open, so detach the logger's
+    # own sink first. Anything else in the folder was opened by a test.
+    easyqc_logger = logging.getLogger("EasyQC")
+    for handler in easyqc_logger.handlers[:]:
+        if (
+            isinstance(handler, logging.FileHandler)
+            and Path(handler.baseFilename).parent == _TEST_LOG_DIR
+        ):
+            easyqc_logger.removeHandler(handler)
+            handler.close()
+    try:
+        shutil.rmtree(_TEST_LOG_DIR)
+    except OSError as error:
+        # A test that left one of its own files open keeps the folder on
+        # Windows. Say so instead of failing a finished run, but never hide it.
+        print(
+            "Warning: the temporary EasyQC log folder "
+            f"{_TEST_LOG_DIR} could not be removed ({error}); "
+            "delete it by hand.",
+            file=sys.stderr,
+        )

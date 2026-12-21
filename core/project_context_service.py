@@ -7,7 +7,6 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 import os
-import re
 import threading
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -23,7 +22,7 @@ from core.module_filter import (
     normalize_module_filter,
     resolve_module_filter_identities,
 )
-from core.qc_workflow_service import QcWorkflowService
+from core.qc_workflow_service import QUEUE_TAG_SEPARATOR, QcWorkflowService
 from core.rating_identity import (
     RatingIdentityError,
     validate_easyqcid,
@@ -32,8 +31,9 @@ from core.rating_identity import (
     validate_rating_identity,
 )
 from core.rating_service import LoadedRatingsState, RatingService
-from core.project_service import PreparedProjectLoad, Project
+from core.project_service import PreparedProjectLoad, Project, ProjectService
 from core.table_service import TABLE_ALL
+from utils.file_utils import FileUtils
 from core.table_view_service import TableViewService
 from models.derived_formula import DerivedColumnFormula
 from models.qcmodule import QCModule
@@ -44,7 +44,13 @@ from models.qc_row_context import (
 )
 from models.rating import Rating
 from models.result_association import AssociationSource, ResultAssociationRule
-from core.result_association import parse_association_rules, project_associations
+from core.result_association import (
+    CONFLICT_NAMES,
+    association_table,
+    conflict_message,
+    parse_association_rules,
+    project_associations,
+)
 
 
 class ProjectContextError(RuntimeError):
@@ -69,6 +75,24 @@ class ProjectContextSnapshot:
     association_rules: tuple[ResultAssociationRule, ...] = ()
     association_sources: Mapping[str, tuple[AssociationSource, ...]] = field(default_factory=dict)
     view_revision: int = 0
+    load_warnings: tuple[str, ...] = ()
+    # Columns "结果关联" brings onto the entries, by name, and the table module
+    # code and module filters read: the list's columns plus them.
+    association_columns: tuple[str, ...] = ()
+    module_table: pd.DataFrame | None = None
+
+    def __post_init__(self) -> None:
+        # Without associated columns the list itself is the module table.
+        if self.module_table is None:
+            object.__setattr__(self, "module_table", self.subjects)
+
+    @property
+    def association_values(self) -> pd.DataFrame:
+        """Associated columns keyed by ``easyqcid``; no columns without rules."""
+
+        if not self.association_columns:
+            return pd.DataFrame(index=pd.Index([], name="easyqcid"))
+        return self.module_table.set_index("easyqcid")[list(self.association_columns)]
 
     @property
     def has_project(self) -> bool:
@@ -90,6 +114,32 @@ class PreparedProjectContext:
     long_results_table_view_service: TableViewService
     association_rules: tuple[ResultAssociationRule, ...] = ()
     association_sources: Mapping[str, tuple[AssociationSource, ...]] = field(default_factory=dict)
+    association_columns: tuple[str, ...] = ()
+    module_table: pd.DataFrame | None = None
+    load_warnings: tuple[str, ...] = ()
+
+
+def module_variable_table(
+    subjects: pd.DataFrame,
+    association_values: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """The table module code and module filters read.
+
+    The list's columns plus the associated columns of ``association_values``
+    (keyed by ``easyqcid``, as ``ProjectContextSnapshot.association_values``),
+    joined on ``easyqcid``; an entry without a value is empty. With no
+    associated column this is ``subjects`` itself, not a copy.
+    """
+
+    columns = (
+        () if association_values is None else tuple(map(str, association_values.columns))
+    )
+    if not columns:
+        return subjects
+    table = subjects.copy(deep=True)
+    for column in columns:
+        table[column] = table["easyqcid"].map(association_values[column])
+    return table
 
 
 class ProjectContextService:
@@ -158,9 +208,25 @@ class ProjectContextService:
             modules=(),
             ratings=(),
             rating_positions_by_easyqcid=MappingProxyType({}),
-            table_view_service=TableViewService(subjects),
-            long_results_table_view_service=TableViewService(long_results),
+            table_view_service=self._with_profiles(TableViewService(subjects)),
+            long_results_table_view_service=self._with_profiles(
+                TableViewService(long_results)
+            ),
         )
+
+    def prepare_refresh(self) -> PreparedProjectContext:
+        """Re-read the open project from disk for a user-requested refresh.
+
+        ``prepare_initial`` builds the candidate from the settings held in
+        memory, so a module file or a constant edited outside the application
+        would stay old in the window while ``activate`` hands the service the
+        new ones. The automatic refreshes keep using ``prepare_initial``.
+        """
+
+        current = self.configuration_service.project_service.current_project
+        if current is None:
+            return self.prepare_initial()
+        return self.prepare_project(current.name)
 
     def prepare_project(self, name: str) -> PreparedProjectContext:
         """Read settings, subjects, ratings and Table profiles before activation."""
@@ -217,13 +283,22 @@ class ProjectContextService:
             self._identity = identity
             self._context_revision += 1
         self._view_revision += 1
+        subjects = prepared.subjects.copy(deep=True)
+        # A joined module table is detached like the list; the list alone is
+        # the same object.
+        module_table = (
+            prepared.module_table.copy(deep=True)
+            if prepared.module_table is not None
+            and prepared.module_table is not prepared.subjects
+            else subjects
+        )
         return ProjectContextSnapshot(
             project_names=prepared.project_names,
             project_name=project.name,
             project_path=project_path,
             context_revision=self._context_revision,
             view_revision=self._view_revision,
-            subjects=prepared.subjects.copy(deep=True),
+            subjects=subjects,
             constants=deepcopy(prepared.constants),
             modules=tuple(deepcopy(prepared.modules)),
             ratings=tuple(deepcopy(prepared.ratings)),
@@ -234,6 +309,9 @@ class ProjectContextService:
             ),
             association_rules=prepared.association_rules,
             association_sources=prepared.association_sources,
+            association_columns=prepared.association_columns,
+            module_table=module_table,
+            load_warnings=prepared.load_warnings,
         )
 
     def _prepare_context(self, prepared: PreparedProjectLoad) -> PreparedProjectContext:
@@ -243,8 +321,8 @@ class ProjectContextService:
         modules = settings.get("qcmodule", {})
         if not isinstance(constants, dict):
             raise ConfigurationError("constants must be an object")
-        if not isinstance(modules, dict) or not modules:
-            raise ConfigurationError("At least one QC module is required")
+        if not isinstance(modules, dict):
+            raise ConfigurationError("qcmodule must be an object")
         typed_modules = tuple(
             QCModule.from_legacy_dict(payload)
             for _, payload in sorted(modules.items(), key=lambda item: int(item[0]))
@@ -266,15 +344,44 @@ class ProjectContextService:
         )
         rules = parse_association_rules(settings.get("result_associations", []))
         association_sources = MappingProxyType({})
+        association_values: pd.DataFrame | None = None
+        association_warnings: list[str] = []
         if rules:
-            projection = project_associations(subjects, ratings, rules)
+            # Rules read the results table itself (list + result columns),
+            # never another rule's output.
+            projection = project_associations(table_source, ratings, rules)
+            # What went wrong with the data since the rules were saved (a
+            # target row now matching several sources, generated names that
+            # clash) is shown, not hidden, and never stops the project from
+            # opening: the rules can only be changed in an open project.
+            association_warnings.extend(
+                conflict_message(conflict)
+                if conflict.kind == CONFLICT_NAMES
+                else f"{conflict_message(conflict)}。这些目标行的关联列暂时留空"
+                for conflict in projection.conflicts
+            )
             values_by_identity = projection.columns.set_index("easyqcid")
+            # A list column or a constant named like an associated column
+            # (added after the rule, e.g. by an import or by hand): the list's
+            # column and the constant win, the associated column is left out.
+            hidden = sorted(
+                column for column in map(str, values_by_identity.columns)
+                if column in table_source.columns or column in long_results.columns
+                or column in constants
+            )
+            if hidden:
+                values_by_identity = values_by_identity.drop(columns=hidden)
+                association_warnings.append(
+                    f"这些关联列与名单中的列或常量重名，没有显示：{'、'.join(hidden)}。"
+                    "请在结果关联里改新列名，或改掉名单中的列名、常量名"
+                )
             for column in values_by_identity.columns:
-                if column in table_source.columns or column in long_results.columns:
-                    raise ConfigurationError(f"关联列与现有列重名: {column}")
                 table_source[column] = table_source["easyqcid"].map(values_by_identity[column])
                 long_results[column] = long_results["easyqcid"].map(values_by_identity[column])
             association_sources = MappingProxyType(dict(projection.sources_by_easyqcid))
+            # Module code and module filters read these columns too: joined
+            # onto the list once here, for every module that reads them.
+            association_values = values_by_identity
         return PreparedProjectContext(
             project_load=prepared,
             project_names=tuple(self.configuration_service.project_service.list_all()),
@@ -283,11 +390,64 @@ class ProjectContextService:
             modules=typed_modules,
             ratings=ratings,
             rating_positions_by_easyqcid=self._index_rating_positions(ratings),
-            table_view_service=TableViewService(table_source),
-            long_results_table_view_service=TableViewService(long_results),
+            table_view_service=self._with_profiles(TableViewService(table_source)),
+            long_results_table_view_service=self._with_profiles(
+                TableViewService(long_results)
+            ),
             association_rules=rules,
             association_sources=association_sources,
+            association_columns=(
+                ()
+                if association_values is None
+                else tuple(map(str, association_values.columns))
+            ),
+            module_table=module_variable_table(subjects, association_values),
+            load_warnings=(
+                self._missing_module_files_warning(project, typed_modules)
+                + tuple(association_warnings)
+            ),
         )
+
+    def _missing_module_files_warning(
+        self,
+        project: Project,
+        modules: tuple[QCModule, ...],
+    ) -> tuple[str, ...]:
+        """Report a catalog that lost every module file while the mirror lists some.
+
+        ``modules/`` is authoritative and the ``qcmodule`` section of the
+        settings JSON only mirrors it; deleting the files by hand leaves that
+        mirror intact. Such a project still loads, without any module, and the
+        user is told why. A new project has an empty mirror and says nothing.
+        """
+
+        if modules:
+            return ()
+        raw_settings = FileUtils.safe_json_load(project.settings_path)
+        mirror = (
+            raw_settings.get("qcmodule")
+            if isinstance(raw_settings, dict)
+            else None
+        )
+        if not isinstance(mirror, dict) or not mirror:
+            return ()
+        modules_dir = ProjectService._module_repository(project).root
+        return (
+            f"模块文件不见了：设置里记录着 {len(mirror)} 个模块，modules 目录里一个都没有（{modules_dir}）。",
+        )
+
+    @staticmethod
+    def _with_profiles(service: TableViewService) -> TableViewService:
+        """Return ``service`` with its column profiles computed.
+
+        ``TableViewService.profiles`` is computed by its first reader. Every
+        ``prepare_*`` reads it here, off the GUI thread, so activating the
+        context and building its panels never profiles a table.
+        """
+
+        # Reading the property is the point: it computes and caches them.
+        service.profiles
+        return service
 
     @classmethod
     def _validate_subjects(
@@ -300,7 +460,7 @@ class ProjectContextService:
         if frame.columns.has_duplicates:
             raise ConfigurationError("Subject table contains duplicate columns")
         if "easyqcid" not in frame.columns:
-            raise ConfigurationError("Subject table requires easyqcid")
+            raise ConfigurationError("名单里必须有 easyqcid 这一列。")
         result = frame.copy(deep=True)
         identities = tuple(cls._validated_easyqcid(value) for value in result["easyqcid"])
         duplicates = sorted(
@@ -340,14 +500,7 @@ class ProjectContextService:
         are deliberately not rendered as JSON-like cells.
         """
 
-        subject_columns = [str(column) for column in subjects.columns]
-        rating_value = re.compile(r"\.(?:score\d+|tag\d+|notes|time)$")
-        rating_columns = [
-            str(column)
-            for column in aggregated.columns
-            if str(column) not in subject_columns and rating_value.search(str(column))
-        ]
-        return aggregated.loc[:, subject_columns + rating_columns].copy(deep=True)
+        return association_table(subjects, aggregated)
 
     def _load_rating_state(
         self,
@@ -357,19 +510,18 @@ class ProjectContextService:
         """load_state guarded by a cheap on-disk fingerprint cache.
 
         Parsing every rating JSON dominates dialog-open and refresh latency;
-        the fingerprint (project identity + subjects content hash + per-file
-        mtime_ns/size walk of RatingFiles) lets an unchanged state be reused.
+        the fingerprint (project identity + subjects columns and content
+        hash + per-file mtime_ns/size walk of RatingFiles) lets an unchanged
+        state be reused.
         Rating writes replace files atomically, so any save invalidates it.
         Callers only consume copies of the cached frames (verified: preview,
         derive and prepare_initial all pass them through copy-producing
         projections), so the cached object is never handed out mutated.
         """
 
-        subjects_hash = int(
-            pd.util.hash_pandas_object(
-                subjects.astype(object), index=True
-            ).sum()
-        )
+        # Hash the frame as loaded: astype(object) boxes every numeric cell
+        # and slows this cache key by two orders of magnitude.
+        subjects_hash = int(pd.util.hash_pandas_object(subjects, index=True).sum())
         entries: list[tuple] = []
         rating_dir = project.rating_dir
         if rating_dir.exists():
@@ -387,10 +539,14 @@ class ProjectContextService:
                             stat.st_size,
                         )
                     )
+        # The columns are part of the key: the value hash does not see them,
+        # so two lists that differ only by columns (every header-only list
+        # hashes to 0) would otherwise share one cached rating state.
         fingerprint = (
             str(project.path),
             subjects_hash,
             tuple(sorted(entries)),
+            tuple(map(str, subjects.columns)),
         )
         with self._rating_state_lock:
             cache = self._rating_state_cache
@@ -408,6 +564,7 @@ class ProjectContextService:
         expected_context_revision: int | None = None,
         overwrite: bool = False,
         notify: bool = True,
+        rows: tuple[str, ...] | None = None,
     ) -> str:
         """Persist one master column derived from the current rating results.
 
@@ -416,6 +573,7 @@ class ProjectContextService:
         Input: DerivedColumnFormula plus the context revision the caller
         previewed against; the evaluation frame is rebuilt from current
         subjects and ratings inside Core, never trusted from the GUI.
+        ``rows`` (easyqcids a table filter showed) computes only those rows.
         Output: the persisted column name.
         Side effects: revision-checked write of the master list via
         ConfigurationService; optional subjects-changed publication.
@@ -446,6 +604,7 @@ class ProjectContextService:
             aggregated,
             overwrite=overwrite,
             notify=notify,
+            rows=rows,
         )
 
     def python_master_source(
@@ -587,8 +746,8 @@ class ProjectContextService:
             raise ProjectContextError(
                 f"QC row easyqcid is not in the current project: {identity}"
             )
-        selected_subject = snapshot.subjects.loc[
-            snapshot.subjects["easyqcid"].eq(identity)
+        selected_subject = snapshot.module_table.loc[
+            snapshot.module_table["easyqcid"].eq(identity)
         ].copy(deep=True)
         if selected_subject.empty:
             raise ProjectContextError(
@@ -670,7 +829,9 @@ class ProjectContextService:
             if source_module is not None and not (
                 source.easyqcid == identity and source.rater == source_module.rater
             ):
-                source_row = snapshot.subjects.loc[snapshot.subjects["easyqcid"].eq(source.easyqcid)]
+                source_row = snapshot.module_table.loc[
+                    snapshot.module_table["easyqcid"].eq(source.easyqcid)
+                ]
                 enabled = source.easyqcid in resolve_module_filter_identities(
                     source_row, normalize_module_filter(source_module.to_legacy_dict()),
                 )
@@ -733,8 +894,8 @@ class ProjectContextService:
                 "Historical QC record is ambiguous in the current snapshot"
             )
 
-        matching_rows = snapshot.subjects.loc[
-            snapshot.subjects["easyqcid"].eq(identity)
+        matching_rows = snapshot.module_table.loc[
+            snapshot.module_table["easyqcid"].eq(identity)
         ]
         if len(matching_rows) != 1:
             raise ProjectContextError(
@@ -753,7 +914,7 @@ class ProjectContextService:
         try:
             expression = normalize_module_filter(payload)
             requested = resolve_module_filter_identities(
-                snapshot.subjects,
+                snapshot.module_table,
                 expression,
             )
         except (TypeError, ValueError) as exc:
@@ -770,13 +931,13 @@ class ProjectContextService:
                 f"{identity}"
             )
         source_ids = tuple(
-            self._normalize_identity(value) for value in snapshot.subjects["easyqcid"]
+            self._normalize_identity(value) for value in snapshot.module_table["easyqcid"]
         )
         positions = {
             subject_identity: index
             for index, subject_identity in enumerate(source_ids)
         }
-        ordered_subjects = snapshot.subjects.iloc[
+        ordered_subjects = snapshot.module_table.iloc[
             [positions[subject_identity] for subject_identity in requested]
         ].reset_index(drop=True)
         rating_dir = (
@@ -787,6 +948,7 @@ class ProjectContextService:
         return QcWorkflowService(
             saved_module,
             ordered_subjects,
+            association_columns=snapshot.association_columns,
             rating_dir=rating_dir,
             constants=snapshot.constants,
             rating_service=self.rating_service,
@@ -838,7 +1000,7 @@ class ProjectContextService:
                 raise ProjectContextError(str(exc)) from exc
 
         source_ids = tuple(
-            self._normalize_identity(value) for value in snapshot.subjects["easyqcid"]
+            self._normalize_identity(value) for value in snapshot.module_table["easyqcid"]
         )
         positions = {identity: index for index, identity in enumerate(source_ids)}
         if navigation_ids is None:
@@ -871,7 +1033,7 @@ class ProjectContextService:
                 f"Initial easyqcid is not in the applied QC navigation queue: {initial}"
             )
 
-        ordered_subjects = snapshot.subjects.iloc[
+        ordered_subjects = snapshot.module_table.iloc[
             [positions[identity] for identity in requested]
         ].reset_index(drop=True)
         rater = self._normalize_identity(module.rater)
@@ -888,6 +1050,7 @@ class ProjectContextService:
         return QcWorkflowService(
             module,
             ordered_subjects,
+            association_columns=snapshot.association_columns,
             rating_dir=rating_dir,
             constants=snapshot.constants,
             rating_service=self.rating_service,
@@ -913,8 +1076,16 @@ class ProjectContextService:
             )
         return self._command_executor
 
-    def launch_row_command(self, snapshot, easyqcid, module_name, *, rater_override=None):
-        """Execute one applicable source row; never save a rating or close QC."""
+    def launch_row_command(
+        self, snapshot, easyqcid, module_name, *, rater_override=None, close_previous=False,
+    ):
+        """Execute one applicable source row; never save a rating or close QC.
+
+        Viewers opened this way stay open by default, so several items can be
+        compared; ``close_previous`` first closes the ones opened this way
+        before. The module's "close before relaunch" switch applies to QC
+        sessions, not here.
+        """
         context = self.qc_row_context(snapshot, easyqcid)
         entry = next((m for m in context.modules if m.module_name == module_name), None)
         if entry is None or not entry.enabled:
@@ -932,7 +1103,7 @@ class ProjectContextService:
         # This independent executor may own earlier, uncontrolled commands.
         # A failed new launch must not call the QC session's broad cleanup.
         return executor.start_commands(
-            plan.commands, control=plan.control, shell=plan.shell,
+            plan.commands, control=bool(close_previous), shell=plan.shell,
             shells=plan.shells,
             output_contexts={
                 key: ViewerExecutionContext(
@@ -954,7 +1125,11 @@ class ProjectContextService:
         snapshot: ProjectContextSnapshot,
         module_name: str,
     ) -> tuple[str, ...]:
-        """Resolve one saved module rule against ordinary complete-list columns."""
+        """Resolve one saved module rule against the module table.
+
+        That is the complete list plus the project's associated columns
+        (``结果关联``); the list itself when the project has none.
+        """
 
         self._validate_current_snapshot(snapshot)
         try:
@@ -972,7 +1147,7 @@ class ProjectContextService:
         try:
             expression = normalize_module_filter(module.to_legacy_dict())
             return resolve_module_filter_identities(
-                snapshot.subjects,
+                snapshot.module_table,
                 expression,
             )
         except (TypeError, ValueError) as exc:
@@ -986,8 +1161,12 @@ class ProjectContextService:
         snapshot: ProjectContextSnapshot,
         module: QCModule,
         identities: tuple[str, ...],
-    ) -> dict[str, tuple[str, str]]:
-        """Project accepted rating facts into compact queue display strings."""
+    ) -> dict[str, tuple[str, str, tuple[bool, ...]]]:
+        """Project accepted rating facts into compact queue display values.
+
+        Per identity: score text, checked tag labels, and one bool per module
+        tag (in the module's tag order) for the queue's tag column.
+        """
 
         rater = cls._normalize_identity(module.rater)
         if not rater:
@@ -1033,13 +1212,26 @@ class ProjectContextService:
             values = frame[column].astype("string").fillna("").str.strip()
             scores = cls._join_summary_values(scores, values, " / ")
         tags = pd.Series("", index=frame.index, dtype="string")
+        tag_masks = {}
         for column, label in tag_columns:
+            mask = cls._summary_tag_mask(frame[column])
+            tag_masks[column] = mask
             values = pd.Series("", index=frame.index, dtype="string")
-            values.loc[cls._summary_tag_mask(frame[column])] = str(label).strip()
-            tags = cls._join_summary_values(tags, values, "、")
+            values.loc[mask] = str(label).strip()
+            tags = cls._join_summary_values(tags, values, QUEUE_TAG_SEPARATOR)
+        absent = pd.Series(False, index=frame.index)
+        flag_columns = [
+            tag_masks.get(f"{prefix}tag{key}", absent).tolist()
+            for key in module.tags
+        ]
+        flags = (
+            list(zip(*flag_columns))
+            if flag_columns
+            else [()] * len(frame.index)
+        )
         return {
-            identity: (str(score), str(tag))
-            for identity, score, tag in zip(normalized_ids, scores, tags)
+            identity: (str(score), str(tag), tuple(bool(state) for state in states))
+            for identity, score, tag, states in zip(normalized_ids, scores, tags, flags)
         }
 
     @staticmethod
@@ -1073,4 +1265,5 @@ __all__ = [
     "ProjectContextService",
     "ProjectContextSnapshot",
     "PreparedProjectContext",
+    "module_variable_table",
 ]

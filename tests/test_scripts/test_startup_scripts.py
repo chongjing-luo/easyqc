@@ -389,6 +389,69 @@ def test_linux_bundle_writes_and_verifies_license_provenance_and_cursor(
     assert str(tmp_path) not in provenance
 
 
+# L-42（T64）：ldd 没列出 cursor 时原先先抛 IndexError，
+# “未解析到 cursor ELF”那句中止走不到。
+@pytest.mark.parametrize(
+    "ldd_stdout",
+    [
+        "",
+        "\tlibxkbcommon-x11.so.0 => /lib/x86_64-linux-gnu/libxkbcommon-x11.so.0 "
+        "(0x00007f0000000000)\n",
+    ],
+)
+def test_linux_bundle_aborts_when_ldd_lists_no_cursor_library(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    ldd_stdout: str,
+) -> None:
+    artifact = tmp_path / "EasyQC"
+    internal = artifact / "_internal"
+    plugin = internal / "PySide6/Qt/plugins/platforms/libqxcb.so"
+    plugin.parent.mkdir(parents=True)
+    plugin.write_bytes(b"plugin")
+    packaged_cursor = internal / "libxcb-cursor.so.0"
+    packaged_cursor.write_bytes(b"verified-cursor")
+    source_cursor = tmp_path / "libxcb-cursor.so.0"
+    source_cursor.write_bytes(b"verified-cursor")
+    source_notice = tmp_path / "xcb-util-cursor.txt"
+    source_notice.write_text("complete MIT/X notice\n", encoding="utf-8")
+    runtime_notice = tmp_path / "copyright"
+    runtime_notice.write_bytes(source_notice.read_bytes())
+    runtime = build_script.VerifiedLinuxCursorRuntime(
+        library_path=source_cursor,
+        copyright_path=runtime_notice,
+    )
+
+    monkeypatch.setattr(build_script, "SYSTEM", "Linux")
+    monkeypatch.setattr(build_script, "LINUX_CURSOR_NOTICE", source_notice)
+    monkeypatch.setattr(
+        build_script,
+        "_sha256_file",
+        lambda _path: build_script.LINUX_CURSOR_LIBRARY_SHA256,
+    )
+    monkeypatch.setattr(
+        build_script.subprocess,
+        "run",
+        lambda command, **_kwargs: subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=ldd_stdout,
+            stderr="",
+        ),
+    )
+
+    build_script.write_linux_license_bundle(artifact, runtime)
+
+    with pytest.raises(SystemExit) as stop:
+        build_script.verify_linux_bundle(artifact, runtime)
+
+    output = capsys.readouterr().out
+    assert stop.value.code == 1
+    assert "Linux bundle ldd 未解析到 cursor ELF" in output
+    assert "产物目录之外" not in output
+
+
 def test_linux_bundle_rejects_cursor_symlink_outside_artifact(
     tmp_path: Path,
     monkeypatch,

@@ -203,6 +203,7 @@ def test_qc_row_menu_switches_shell_text_to_english_without_translating_data(
         "Existing QC records",
         "Execute command only",
         "Open QC page and execute command",
+        "Debug commands",
     ]
     assert menu.module_actions["AnatQC"].text() == "Anatomical quality"
     assert menu.module_actions["FuncQC"].toolTip() == (
@@ -210,7 +211,7 @@ def test_qc_row_menu_switches_shell_text_to_english_without_translating_data(
     )
 
 
-def test_five_actions_dispatch_distinct_callbacks_and_disable_missing(qtbot):
+def test_six_actions_dispatch_distinct_callbacks_and_disable_missing(qtbot):
     calls = []
     context = _context("SUB001")
     menu = QcRowContextMenu(
@@ -219,20 +220,28 @@ def test_five_actions_dispatch_distinct_callbacks_and_disable_missing(qtbot):
         on_copy=lambda: calls.append(("copy", None)),
         on_execute=lambda entry: calls.append(("execute", entry)),
         on_open_execute=lambda entry: calls.append(("both", entry)),
+        on_debug=lambda entry: calls.append(("debug", entry)),
     )
     qtbot.addWidget(menu)
     assert [action.text() for action in menu.actions()] == [
-        "复制", "打开质控页", "已有质控记录", "仅执行命令", "打开质控页并执行命令",
+        "复制", "打开质控页", "已有质控记录", "仅执行命令", "打开质控页并执行命令", "调试命令",
     ]
     menu.copy_action.trigger()
     menu.execute_actions["AnatQC"].trigger()
     menu.open_execute_actions["AnatQC"].trigger()
-    assert calls == [("copy", None), ("execute", context.modules[0]), ("both", context.modules[0])]
+    menu.debug_actions["AnatQC"].trigger()
+    assert calls == [
+        ("copy", None),
+        ("execute", context.modules[0]),
+        ("both", context.modules[0]),
+        ("debug", context.modules[0]),
+    ]
     missing = QcRowContextMenu(context, on_module=lambda _: None, on_record=lambda _: None)
     qtbot.addWidget(missing)
     assert not missing.copy_action.isEnabled()
     assert not missing.execute_menu.isEnabled()
     assert not missing.open_execute_menu.isEnabled()
+    assert not missing.debug_menu.isEnabled()
 
 
 def test_linked_sources_are_exact_read_only_entries_inside_existing_menus(qtbot):
@@ -245,7 +254,7 @@ def test_linked_sources_are_exact_read_only_entries_inside_existing_menus(qtbot)
     qtbot.addWidget(menu)
     assert isinstance(context.linked_modules, tuple)
     assert isinstance(context.linked_records, tuple)
-    assert len(menu.actions()) == 5
+    assert len(menu.actions()) == 6
     action = menu.linked_module_actions[("SOURCE001", "AnatQC", "alice")]
     assert all(value in action.text() for value in ("SOURCE001", "Anatomical quality", "alice"))
     action.trigger()

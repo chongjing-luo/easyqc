@@ -67,6 +67,9 @@ def test_first_import_generates_identity_and_commits_from_full_window(
     qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
     qtbot.waitUntil(lambda: "easyqcid" in page.draft.columns)
     qtbot.waitUntil(lambda: not dialog.task_controller.busy and not dialog.isVisible())
+    # The new column asked for a background match recalculation; writing
+    # stays disabled until it has arrived.
+    qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy)
     assert page.apply_button.isEnabled()
     assert page.draft["easyqcid"].tolist() == expected
     assert configuration.subjects().empty

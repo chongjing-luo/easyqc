@@ -22,7 +22,10 @@ def _field_name(value: object, label: str) -> str:
         or not normalized.isidentifier()
         or keyword.iskeyword(normalized)
     ):
-        raise ValueError(f"{label}必须是有效字段名")
+        raise ValueError(
+            f"{label}必须是有效字段名"
+            "（只能包含字母、数字和下划线，不能以数字开头，也不能是 Python 关键字）"
+        )
     return normalized
 
 

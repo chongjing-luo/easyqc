@@ -15,7 +15,8 @@ Every write holds the shared project writer lock, re-reads the file, applies
 one change and atomically replaces the file, so concurrent writers on a shared
 project folder do not overwrite each other. A damaged file is reported and is
 never overwritten. Automatic recording never raises: a failure is remembered in
-:attr:`JournalService.last_auto_error` so the table operation itself succeeds.
+:attr:`JournalService.last_auto_error` so the table operation itself succeeds,
+and :attr:`JournalService.on_auto_error` is told its reason once.
 """
 
 from __future__ import annotations
@@ -221,7 +222,7 @@ _AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
         "import.source": "来源：{source}",
         "import.mode.replace": "方式：替换现有名单",
         "import.mode.append": "方式：追加行；冲突处理：{policy}",
-        "import.mode.merge_columns": "方式：按 easyqcid 合并列；冲突处理：{policy}",
+        "import.mode.merge_columns": "方式：合并列；冲突处理：{policy}",
         "policy.deduplicate": "去除重复",
         "policy.replace": "用导入行替换",
         "policy.preserve": "保留已有值",
@@ -230,6 +231,8 @@ _AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
         "import.new_columns": "新增列：{names}",
         "import.steps": "临时区步骤：",
         "import.match": "匹配：按 {column}",
+        "import.match_join": "匹配：按 {pairs}（名单列 = 导入表列；没对上的行不写入）",
+        "import.match_pair": "{list} = {draft}",
         "import.match_rules": "（{rules}）",
         "import.rule.trim": "忽略首尾空格",
         "import.rule.case": "忽略大小写",
@@ -240,11 +243,16 @@ _AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
         "column.formula": "公式：{expression}",
         "column.formula_results": "公式（引用评分结果）：{expression}",
         "column.overwrite": "覆盖了已有的同名列",
-        "column.group": "分组：每组 {size} 行，{order}",
-        "group.sequential": "按当前行顺序编号",
-        "group.reverse": "从最后一行开始编号",
-        "group.random": "随机分组",
-        "group.random_seed": "随机分组（种子 {seed}）",
+        "scope.blank": "只计算了筛选出的 {count} 行（共 {total} 行），其余行留空",
+        "scope.kept": "只重新计算了筛选出的 {count} 行（共 {total} 行），其余行保留原值",
+        "scope.python": "只对筛选出的 {count} 行运行（共 {total} 行）；其余行：新增的列留空，修改的列保留原值",
+        "scope.assign_blank": "只分配了筛选出的 {count} 行（共 {total} 行），其余行留空",
+        "scope.assign_kept": "只重新分配了筛选出的 {count} 行（共 {total} 行），其余行保留原来的分配，均衡时计入了它们已分到的数量",
+        "assign.raters": "评分者分配：{names}，每条 {per_item} 人",
+        "assign.seed": "随机种子 {seed}",
+        "assign.no_seed": "随机（未设种子，不能重现）",
+        "assign.strata": "按 {column} 分层",
+        "assign.join": "；",
         "column.delete": "删除 {count} 列：{names}",
         "row.title": "{count} 行",
         "row.list": "easyqcid：{names}",
@@ -295,7 +303,7 @@ _AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
         "import.source": "Source: {source}",
         "import.mode.replace": "Mode: replace the current list",
         "import.mode.append": "Mode: append rows; conflicts: {policy}",
-        "import.mode.merge_columns": "Mode: merge columns by easyqcid; conflicts: {policy}",
+        "import.mode.merge_columns": "Mode: merge columns; conflicts: {policy}",
         "policy.deduplicate": "skip duplicates",
         "policy.replace": "replace with imported rows",
         "policy.preserve": "keep existing values",
@@ -304,6 +312,8 @@ _AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
         "import.new_columns": "New columns: {names}",
         "import.steps": "Staging steps:",
         "import.match": "Matched by {column}",
+        "import.match_join": "Matched by {pairs} (list column = imported column; unmatched rows not written)",
+        "import.match_pair": "{list} = {draft}",
         "import.match_rules": " ({rules})",
         "import.rule.trim": "ignoring surrounding spaces",
         "import.rule.case": "ignoring case",
@@ -314,11 +324,16 @@ _AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
         "column.formula": "Formula: {expression}",
         "column.formula_results": "Formula (uses rating results): {expression}",
         "column.overwrite": "Replaced the existing column of the same name",
-        "column.group": "Groups: {size} rows each, {order}",
-        "group.sequential": "numbered in current row order",
-        "group.reverse": "numbered from the last row",
-        "group.random": "random groups",
-        "group.random_seed": "random groups (seed {seed})",
+        "scope.blank": "Computed only the {count} filtered rows (of {total}); the other rows were left blank",
+        "scope.kept": "Recomputed only the {count} filtered rows (of {total}); the other rows kept their values",
+        "scope.python": "Ran on the {count} filtered rows only (of {total}); other rows: new columns left blank, changed columns kept their values",
+        "scope.assign_blank": "Assigned only the {count} filtered rows (of {total}); the other rows were left blank",
+        "scope.assign_kept": "Reassigned only the {count} filtered rows (of {total}); the other rows kept their raters, and what they were given counted towards the balance",
+        "assign.raters": "Rater assignment: {names}, {per_item} per row",
+        "assign.seed": "random seed {seed}",
+        "assign.no_seed": "random (no seed, cannot be repeated)",
+        "assign.strata": "balanced within {column}",
+        "assign.join": "; ",
         "column.delete": "Deleted {count} columns: {names}",
         "row.title": "{count} rows",
         "row.list": "easyqcid: {names}",
@@ -377,6 +392,7 @@ class JournalService:
         language: str = "zh_CN",
         clock: Callable[[], datetime] | None = None,
         lock_timeout: float = 3.0,
+        on_auto_error: Callable[[str], None] | None = None,
     ) -> None:
         self._author = default_author()
         self.author = author or ""
@@ -386,6 +402,11 @@ class JournalService:
         self._lock_timeout = max(float(lock_timeout), 0.0)
         self._state = threading.Lock()
         self._last_auto_error = ""
+        self._reported_auto_error = ""
+        # Told the reason of an automatic entry that could not be written, once
+        # per reason, and "" once one is written again. Called on the thread
+        # that made the change; it must not raise.
+        self.on_auto_error: Callable[[str], None] | None = on_auto_error
 
     # ------------------------------------------------------------------ settings
     @property
@@ -548,6 +569,8 @@ class JournalService:
 
         A failure is logged and kept in :attr:`last_auto_error` so the caller's
         table operation, which has already succeeded, is not reported as failed.
+        :attr:`on_auto_error` hears each failure reason once, and hears an empty
+        reason once an entry is written again after a failure.
         """
 
         if project is None:
@@ -579,14 +602,37 @@ class JournalService:
             message = str(exc).strip() or type(exc).__name__
             with self._state:
                 self._last_auto_error = message
+                # Said once per reason: again only when the reason changes.
+                new_reason = message != self._reported_auto_error
+                self._reported_auto_error = message
             try:
                 log_warning(f"工作日志自动记录失败: {message}", "JournalService")
             except Exception:  # pragma: no cover - logging must not raise either
                 pass
+            if new_reason:
+                self._report_auto_error(message)
             return None
         with self._state:
+            recorded_again = bool(self._reported_auto_error)
             self._last_auto_error = ""
+            self._reported_auto_error = ""
+        if recorded_again:
+            self._report_auto_error("")
         return entry
+
+    def _report_auto_error(self, message: str) -> None:
+        """Hand the listener a failure reason it has not heard, or an empty
+        reason once the journal can be written to again."""
+
+        if self.on_auto_error is None:
+            return
+        try:
+            self.on_auto_error(message)
+        except Exception as exc:  # noqa: BLE001 - the listener must not fail the change that was made
+            try:
+                log_warning(f"工作日志自动记录失败的情况没有报给界面: {exc}", "JournalService")
+            except Exception:  # pragma: no cover - logging must not raise either
+                pass
 
     # ---------------------------------------------------------- automatic texts
     def _t(self, key: str, **values: Any) -> str:
@@ -612,6 +658,7 @@ class JournalService:
         new_columns: Sequence[str] = (),
         steps: Sequence[str] = (),
         key_column: str | None = None,
+        join: Sequence[tuple[str, str]] = (),
         trim: bool = False,
         ignore_case: bool = False,
         ignored_rows: int = 0,
@@ -653,7 +700,16 @@ class JournalService:
                 for name, enabled in (("import.rule.trim", trim), ("import.rule.case", ignore_case))
                 if enabled
             ]
-            text = self._t("import.match", column=key_column)
+            text = (
+                self._t(
+                    "import.match_join",
+                    pairs=self._names(
+                        [self._t("import.match_pair", list=left, draft=right) for left, right in join]
+                    ),
+                )
+                if join
+                else self._t("import.match", column=key_column)
+            )
             if rules:
                 text += self._t("import.match_rules", rules=self._names(rules))
             lines.append(text)
@@ -695,12 +751,21 @@ class JournalService:
         *,
         uses_results: bool = False,
         overwrite: bool = False,
+        scope: tuple[int, int] | None = None,
     ) -> JournalEntry | None:
+        """Record one formula column; ``scope`` is (computed rows, all rows)."""
+
         key = "column.formula_results" if uses_results else "column.formula"
         lines = [self._t(key, expression=expression)]
         if overwrite:
             lines.append(self._t("column.overwrite"))
+        if scope is not None:
+            lines.append(self._scope_text("scope.kept" if overwrite else "scope.blank", scope))
         return self.record(project, "column.add", name, "\n".join(lines))
+
+    def _scope_text(self, key: str, scope: tuple[int, int]) -> str:
+        count, total = scope
+        return self._t(key, count=f"{int(count):,}", total=f"{int(total):,}")
 
     def record_python_run(
         self,
@@ -709,8 +774,13 @@ class JournalService:
         *,
         added: Sequence[str] = (),
         modified: Sequence[str] = (),
+        scope: tuple[int, int] | None = None,
     ) -> JournalEntry | None:
-        """Record one Python-window write: which columns changed and the code."""
+        """Record one Python-window write: which columns changed and the code.
+
+        ``scope`` is (rows the script saw, all rows) when only the filtered
+        rows were run.
+        """
 
         names = [*added, *modified]
         lines: list[str] = []
@@ -718,6 +788,8 @@ class JournalService:
             lines.append(self._t("python.added", names=self._names(added)))
         if modified:
             lines.append(self._t("python.modified", names=self._names(modified)))
+        if scope is not None:
+            lines.append(self._scope_text("scope.python", scope))
         lines.append(self._t("python.code"))
         body = str(code).strip()
         room = MAX_TEXT_LENGTH - len("\n".join(lines)) - 2
@@ -731,24 +803,33 @@ class JournalService:
             "\n".join(lines),
         )
 
-    def record_column_group(
+    def record_rater_assignment(
         self,
         project: Project | None,
         name: str,
+        raters: Sequence[str],
         *,
-        size: int,
-        order: str,
+        per_item: int,
         seed: int | None,
+        strata: str | None,
+        overwrite: bool = False,
+        scope: tuple[int, int] | None = None,
     ) -> JournalEntry | None:
-        key = f"group.{order}"
-        if order == "random" and seed is not None:
-            order_text = self._t("group.random_seed", seed=seed)
-        elif key in _AUTO_TEXT[self._language]:
-            order_text = self._t(key)
-        else:
-            order_text = order
-        text = self._t("column.group", size=f"{size:,}", order=order_text)
-        return self.record(project, "column.add", name, text)
+        """Record a rater-assignment column with what is needed to repeat it."""
+
+        lines = [self._t("assign.raters", names=self._names(raters), per_item=per_item)]
+        details = [
+            self._t("assign.no_seed") if seed is None else self._t("assign.seed", seed=seed)
+        ]
+        if strata:
+            details.append(self._t("assign.strata", column=strata))
+        lines.append(self._t("assign.join").join(details))
+        if overwrite:
+            lines.append(self._t("column.overwrite"))
+        if scope is not None:
+            key = "scope.assign_kept" if overwrite else "scope.assign_blank"
+            lines.append(self._scope_text(key, scope))
+        return self.record(project, "column.add", name, "\n".join(lines))
 
     def record_column_delete(
         self,
@@ -1074,9 +1155,9 @@ class JournalService:
                 continue
             current = JournalEntry.from_json(item, position=index + 1)
             if current != expected:
-                raise JournalConflictError("这条记录已被他人修改，已重新载入")
+                raise JournalConflictError("这条记录已被他人修改，本次修改未保存")
             return index
-        raise JournalConflictError("这条记录已被他人删除，已重新载入")
+        raise JournalConflictError("这条记录已被他人删除，本次修改未保存")
 
     def _transaction(self, project: Project, change: Callable[[list[dict[str, Any]]], Any]):
         if not isinstance(project, Project):

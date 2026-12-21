@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.field_help import install_field_help, install_item_help
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
 from models.table_view_state import (
     FORMULA_FILTER_OPERATOR,
@@ -244,6 +245,11 @@ class FilterConditionRow(QFrame):
             "可以使用内置函数和“设置 › 函数库”中的自定义函数。"
         )
 
+        install_field_help(self.operator_combo, "help.filter.operator")
+        install_item_help(self.operator_combo, self._operator_help)
+        install_field_help(self.enabled_checkbox, "help.filter.enabled")
+        install_field_help(self.membership_edit, "help.filter.membership")
+
         for widget in (
             self.literal_edit,
             self.choice_combo,
@@ -326,6 +332,13 @@ class FilterConditionRow(QFrame):
             self.column_combo.addItem(profile.name, profile.name)
         self.column_combo.insertSeparator(self.column_combo.count())
         self.column_combo.addItem("用公式筛选…", FORMULA_COLUMN_KEY)
+
+    def _operator_help(self, row: int, language) -> str:
+        code = self.operator_combo.itemData(row)
+        if code is None:
+            return ""
+        key = "formula" if code == FORMULA_FILTER_OPERATOR else str(code)
+        return language.tr(f"help.filter.op.{key}")
 
     def _refresh_operators(self) -> None:
         current = self.operator_combo.currentData()

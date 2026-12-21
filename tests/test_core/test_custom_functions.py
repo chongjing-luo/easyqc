@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from core.custom_functions import (
+    CustomFunction,
     CustomFunctionError,
     compile_custom_function,
     custom_function_registry,
@@ -148,6 +149,162 @@ def test_row_mode_skips_empty_values_and_marks_row_errors(frame):
     assert not wrapped.has_errors
 
 
+def _record_calls(name: str, arity: int) -> list[tuple]:
+    """Install a row-mode stand-in that notes each call and returns text."""
+
+    calls: list[tuple] = []
+
+    def stand_in(*values):
+        calls.append(values)
+        return str(values[0])
+
+    custom_function_registry.install(
+        [
+            CustomFunction(
+                name=name,
+                source="",
+                mode="row",
+                parameters=tuple(f"a{number}" for number in range(arity)),
+                min_args=arity,
+                max_args=arity,
+                variadic=False,
+                description="",
+                function=stand_in,
+            )
+        ]
+    )
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("column", "expected_values"),
+    (
+        (
+            pd.Series(
+                [pd.Timestamp("2026-01-02"), pd.NaT, pd.Timestamp("2026-02-03")],
+                index=[3, 5, 8],
+                dtype="datetime64[ns]",
+            ),
+            ["2026-01-02 00:00:00", pd.NA, "2026-02-03 00:00:00"],
+        ),
+        (
+            pd.Series(
+                [pd.Timedelta("1D"), pd.NaT, pd.Timedelta("2D")],
+                index=[3, 5, 8],
+                dtype="timedelta64[ns]",
+            ),
+            ["1 days 00:00:00", pd.NA, "2 days 00:00:00"],
+        ),
+    ),
+    ids=("datetime", "timedelta"),
+)
+def test_row_mode_skips_nat_without_calling_the_function(column, expected_values):
+    calls = _record_calls("SEEN", 1)
+
+    result = FormulaEngine().evaluate(pd.DataFrame({"value": column}), "SEEN([value])")
+
+    assert calls == [(column.iloc[0],), (column.iloc[2],)]
+    assert result.values.tolist() == expected_values
+    assert result.values.index.tolist() == [3, 5, 8]
+    assert str(result.values.dtype) == "string"
+    assert result.errors.isna().all()
+    assert not result.has_errors
+
+
+def test_row_mode_leaves_an_all_nat_column_empty():
+    calls = _record_calls("SEEN", 1)
+    frame = pd.DataFrame({"day": pd.Series([pd.NaT, pd.NaT], dtype="datetime64[ns]")})
+
+    result = FormulaEngine().evaluate(frame, "SEEN([day])")
+
+    assert calls == []
+    assert result.values.isna().tolist() == [True, True]
+    assert str(result.values.dtype) == "string"
+    assert result.errors.isna().all()
+
+
+@pytest.mark.parametrize(
+    ("formula", "expected_calls", "expected_values"),
+    (
+        (
+            "PAIR([day], [label])",
+            [(pd.Timestamp("2026-01-02"), "a"), (pd.Timestamp("2026-02-03"), "c")],
+            ["2026-01-02 00:00:00", pd.NA, "2026-02-03 00:00:00"],
+        ),
+        (
+            "PAIR([label], [day])",
+            [("a", pd.Timestamp("2026-01-02")), ("c", pd.Timestamp("2026-02-03"))],
+            ["a", pd.NA, "c"],
+        ),
+    ),
+    ids=("day-first", "label-first"),
+)
+def test_row_mode_skips_the_row_when_only_one_argument_is_nat(
+    formula, expected_calls, expected_values
+):
+    calls = _record_calls("PAIR", 2)
+    frame = pd.DataFrame(
+        {
+            "day": pd.Series(
+                [pd.Timestamp("2026-01-02"), pd.NaT, pd.Timestamp("2026-02-03")],
+                index=[3, 5, 8],
+                dtype="datetime64[ns]",
+            ),
+            "label": ["a", "b", "c"],
+        },
+        index=[3, 5, 8],
+    )
+
+    result = FormulaEngine().evaluate(frame, formula)
+
+    assert calls == expected_calls
+    assert result.values.tolist() == expected_values
+    assert result.values.index.tolist() == [3, 5, 8]
+    assert result.errors.isna().all()
+    assert not result.has_errors
+
+
+@pytest.mark.parametrize(
+    "column",
+    (
+        pd.Series([1.5, np.nan, 2.5], dtype="float64"),
+        pd.Series(["a", None, "c"], dtype=object),
+        pd.Series(["a", pd.NA, "c"], dtype="string"),
+        pd.Series([1, pd.NA, 3], dtype="Int64"),
+    ),
+    ids=("float-nan", "object-none", "string-na", "int64-na"),
+)
+def test_row_mode_still_skips_nan_none_and_nullable_na_cells(column):
+    calls = _record_calls("SEEN", 1)
+
+    result = FormulaEngine().evaluate(pd.DataFrame({"value": column}), "SEEN([value])")
+
+    assert calls == [(column.iloc[0],), (column.iloc[2],)]
+    assert result.values.tolist() == [str(column.iloc[0]), pd.NA, str(column.iloc[2])]
+    assert str(result.values.dtype) == "string"
+    assert result.errors.isna().all()
+
+
+@pytest.mark.parametrize(
+    "column",
+    (
+        pd.Series(["", "a", ""], dtype=object),
+        pd.Series(["", "a", ""], dtype="string"),
+        pd.Series([0, 1, 0], dtype="int64"),
+        pd.Series([False, True, False], dtype="bool"),
+    ),
+    ids=("empty-text", "empty-string-dtype", "zero", "false"),
+)
+def test_row_mode_passes_empty_text_zero_and_false_to_the_function(column):
+    calls = _record_calls("SEEN", 1)
+
+    result = FormulaEngine().evaluate(pd.DataFrame({"value": column}), "SEEN([value])")
+
+    assert calls == [(column.iloc[0],), (column.iloc[1],), (column.iloc[2],)]
+    assert result.values.tolist() == [str(value) for value in column.tolist()]
+    assert result.errors.isna().all()
+
+
 def test_row_mode_result_types_and_literal_arguments(frame):
     _install(
         ("def TWICE(x, k=2):\n    return x * k", "row"),
@@ -197,6 +354,60 @@ def test_column_mode_scalars_lengths_and_errors(frame):
         engine.evaluate(frame, "BOOM([n])")
     with pytest.raises(FormulaValidationError, match="不能返回表格"):
         engine.evaluate(frame, "TABLE([n])")
+
+
+def test_column_mode_refuses_a_series_that_is_not_aligned_by_index(frame):
+    # Same length but other labels: taking the values by position would put
+    # them on the wrong rows without any sign. Both indexes here are
+    # RangeIndex objects, but neither is a new 0..k-1 one.
+    _install(
+        ("def REVERSED(value):\n    return value.iloc[::-1]", "column"),
+        ("def SHIFTED(value):\n    return value.set_axis(value.index + 100)", "column"),
+        ("def HEAD(value):\n    return value.iloc[:2]", "column"),
+        ("def DOUBLED(value):\n    return value * 2", "column"),
+    )
+    engine = FormulaEngine()
+    for name in ("REVERSED", "SHIFTED"):
+        with pytest.raises(FormulaValidationError) as raised:
+            engine.evaluate(frame, f"{name}([n])")
+        assert str(raised.value) == f"自定义函数 {name} 返回的序列要与输入的列一一对应（索引相同）"
+    with pytest.raises(FormulaValidationError) as raised:
+        engine.evaluate(frame, "HEAD([n])")
+    assert str(raised.value) == "自定义函数 HEAD 返回了 2 行，表格有 5 行"
+    assert engine.evaluate(frame, "DOUBLED([n])").values.tolist() == [2, 4, 6, 8, 10]
+
+
+def test_column_mode_takes_a_rebuilt_range_index_by_position(frame):
+    # Rows picked by a filter reach the function with their old labels
+    # (frame.loc[mask]); a function that rebuilds its result cannot know them
+    # and comes back with a new RangeIndex.
+    _install(
+        ("def RESET(value):\n    return value.reset_index(drop=True) * 2", "column"),
+        ("def REVERSED(value):\n    return value.iloc[::-1]", "column"),
+    )
+    rows = frame.loc[[4, 1, 3]]
+    engine = FormulaEngine()
+
+    result = engine.evaluate(rows, "RESET([n])")
+
+    assert result.values.index.tolist() == [4, 1, 3]
+    assert result.values.tolist() == [10, 4, 8]
+    # Labels that were moved around are no new RangeIndex and stay refused.
+    assert not isinstance(rows["n"].iloc[::-1].index, pd.RangeIndex)
+    with pytest.raises(FormulaValidationError) as raised:
+        engine.evaluate(rows, "REVERSED([n])")
+    assert str(raised.value) == "自定义函数 REVERSED 返回的序列要与输入的列一一对应（索引相同）"
+
+
+def test_column_mode_still_refuses_a_range_index_of_another_length(frame):
+    _install(
+        ("def HEAD(value):\n    return value.iloc[:2].reset_index(drop=True)", "column"),
+    )
+
+    with pytest.raises(FormulaValidationError) as raised:
+        FormulaEngine().evaluate(frame, "HEAD([n])")
+
+    assert str(raised.value) == "自定义函数 HEAD 返回了 2 行，表格有 5 行"
 
 
 def test_column_mode_sees_blank_for_rows_with_upstream_errors(frame):

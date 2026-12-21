@@ -1,0 +1,187 @@
+"""``easyqc.spec`` must refuse to build without the project template it bundles.
+
+``build.py`` registers ``template/hcpall_template.scene`` as a required file of
+the build contract, so the spec must not skip it silently.  The spec's own
+logic is under test, not its text: ``spec_project`` executes the real spec with
+``SPECPATH`` pointing at a temporary project root, the PyInstaller classes
+replaced by stand-ins that record their arguments, and the Linux cursor input
+``build.py`` would provide.  Neither a PyInstaller install nor a build is
+needed.
+
+The same harness covers the second input ``build.py`` hands over: the product
+version the macOS bundle writes into its ``Info.plist``.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
+
+import pytest
+
+import build as build_script
+
+TEMPLATE_PATH = Path("template") / "hcpall_template.scene"
+TEMPLATE_PATTERN = re.escape(str(TEMPLATE_PATH))
+PRODUCT_VERSION_ENV = "EASYQC_PRODUCT_VERSION"
+
+
+class _PyInstallerCall(NamedTuple):
+    """Arguments one PyInstaller class was called with."""
+
+    args: tuple
+    kwargs: dict
+
+
+class _SpecRun(NamedTuple):
+    """One execution of the spec: the names it bound and the PyInstaller calls."""
+
+    namespace: dict
+    calls: dict
+
+
+class _RecordingClass:
+    """Stand-in for a PyInstaller spec class.
+
+    It remembers its arguments and answers with an object that offers the
+    attributes the spec reads from ``Analysis`` (``a.pure``, ``a.datas``, ...).
+    """
+
+    def __init__(self, name: str, calls: dict) -> None:
+        self._name = name
+        self._calls = calls
+
+    def __call__(self, *args: object, **kwargs: object) -> SimpleNamespace:
+        self._calls[self._name] = _PyInstallerCall(args, kwargs)
+        return SimpleNamespace(
+            pure=[], zipped_data=[], scripts=[], binaries=[], zipfiles=[], datas=[]
+        )
+
+
+class _SpecProject:
+    """A temporary project root that the real ``easyqc.spec`` is executed against."""
+
+    def __init__(
+        self, easyqc_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.root = tmp_path / "project"
+        self.root.mkdir()
+        self._tmp_path = tmp_path
+        self._monkeypatch = monkeypatch
+        self._spec_path = easyqc_root / "easyqc.spec"
+        self._spec_text = self._spec_path.read_text(encoding="utf-8")
+
+    def run(self) -> _SpecRun:
+        """Executes the spec; returns what it bound and the PyInstaller calls it made."""
+        calls: dict[str, _PyInstallerCall] = {}
+        namespace = {"SPECPATH": str(self.root)}
+        for name in ("Analysis", "PYZ", "EXE", "COLLECT", "BUNDLE"):
+            namespace[name] = _RecordingClass(name, calls)
+        self._replace_module(
+            "PyInstaller.utils.hooks",
+            copy_metadata=lambda name: [(f"{name}-0.0.0.dist-info", f"{name}-0.0.0.dist-info")],
+        )
+        if sys.platform.startswith("linux"):
+            self._provide_linux_cursor_library()
+        exec(compile(self._spec_text, str(self._spec_path), "exec"), namespace)
+        return _SpecRun(namespace, calls)
+
+    def _replace_module(self, name: str, **attributes) -> None:
+        """Makes ``import name`` inside the spec resolve to a stand-in module."""
+        stand_in = types.ModuleType(name)
+        for attribute, value in attributes.items():
+            setattr(stand_in, attribute, value)
+        self._monkeypatch.setitem(sys.modules, name, stand_in)
+
+    def _provide_linux_cursor_library(self) -> None:
+        """Hands the spec the cursor input ``build.py`` provides for a Linux build.
+
+        The approved library is not available to a test: the file only has the
+        expected name, and ``hashlib`` is a stand-in that answers with the
+        approved digest.
+        """
+        cursor = self._tmp_path / build_script.LINUX_CURSOR_SONAME
+        cursor.write_bytes(b"\0")
+        self._monkeypatch.setenv(build_script.LINUX_CURSOR_ENV, str(cursor))
+        approved = SimpleNamespace(hexdigest=lambda: build_script.LINUX_CURSOR_LIBRARY_SHA256)
+        self._replace_module("hashlib", sha256=lambda payload: approved)
+
+
+@pytest.fixture
+def spec_project(easyqc_root: Path, tmp_path: Path, monkeypatch) -> _SpecProject:
+    """Temporary project root plus ``run()``, which executes the real spec against it."""
+    return _SpecProject(easyqc_root, tmp_path, monkeypatch)
+
+
+def test_spec_fails_when_project_template_is_missing(spec_project: _SpecProject) -> None:
+    with pytest.raises(RuntimeError, match=TEMPLATE_PATTERN):
+        spec_project.run()
+
+
+def test_spec_bundles_project_template_when_present(spec_project: _SpecProject) -> None:
+    template = spec_project.root / TEMPLATE_PATH
+    template.parent.mkdir()
+    template.write_bytes(b"x")
+
+    datas = spec_project.run().namespace["datas"]
+
+    assert (str(template), "template") in datas
+
+
+def test_spec_fails_when_project_template_is_a_symlink(spec_project: _SpecProject) -> None:
+    target = spec_project.root / "other.scene"
+    target.write_bytes(b"x")
+    template = spec_project.root / TEMPLATE_PATH
+    template.parent.mkdir()
+    template.symlink_to(target)
+
+    with pytest.raises(RuntimeError, match=TEMPLATE_PATTERN):
+        spec_project.run()
+
+
+def _write_project_template(root: Path) -> None:
+    template = root / TEMPLATE_PATH
+    template.parent.mkdir()
+    template.write_bytes(b"x")
+
+
+@pytest.mark.parametrize("version", ["1.2.0", "3.4.5"])
+def test_macos_bundle_carries_the_product_version_build_py_provides(
+    spec_project: _SpecProject, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv(PRODUCT_VERSION_ENV, version)
+    _write_project_template(spec_project.root)
+
+    info_plist = spec_project.run().calls["BUNDLE"].kwargs["info_plist"]
+
+    assert info_plist["CFBundleShortVersionString"] == version
+    assert info_plist["CFBundleVersion"] == version
+
+
+def test_macos_spec_refuses_to_build_without_a_product_version(
+    spec_project: _SpecProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv(PRODUCT_VERSION_ENV, raising=False)
+
+    with pytest.raises(RuntimeError, match=PRODUCT_VERSION_ENV):
+        spec_project.run()
+
+
+@pytest.mark.parametrize("platform_name", ["linux", "win32"])
+def test_spec_ignores_the_product_version_outside_macos(
+    spec_project: _SpecProject, monkeypatch: pytest.MonkeyPatch, platform_name: str
+) -> None:
+    """build.py sets the variable on every platform; only the macOS bundle reads it."""
+    monkeypatch.setattr(sys, "platform", platform_name)
+    monkeypatch.setenv(PRODUCT_VERSION_ENV, "not a version")
+    _write_project_template(spec_project.root)
+
+    calls = spec_project.run().calls
+
+    assert "BUNDLE" not in calls

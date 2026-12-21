@@ -26,11 +26,88 @@ def test_command_only_keeps_qc_closed_and_output_close_keeps_executor(qtbot, tmp
     qtbot.waitUntil(lambda: bool(launched) and not window.row_command_controller.busy)
     assert window.qc_controller is None
     assert launched[0][0][1] == "SUB002"
-    assert window.command_output_window is not None
-    assert not window.command_output_window.isVisible()
+    # Quiet on success: only a failure watcher, no window.
+    assert window.row_command_watcher is not None
+    assert window.row_command_watcher.timer.isActive()
+    assert window.shared_debug_dialogs == {}
     assert not executor.closed
     window.close()
     assert executor.closed
+
+
+def test_command_only_keeps_earlier_viewers_open_unless_switched(qtbot, tmp_path, monkeypatch):
+    """Right-click "仅执行命令" twice leaves both images open (for comparing);
+    the settings switch makes it close the earlier ones first. The module's
+    own "close before relaunch" plays no part here."""
+
+    from gui_qt.qc_preferences import set_row_commands_close_previous
+
+    window, services = _window(qtbot, tmp_path)
+    launched = []
+    monkeypatch.setattr(
+        services.project_context_service,
+        "launch_row_command",
+        lambda *args, **kwargs: launched.append(kwargs),
+    )
+    context = services.project_context_service.qc_row_context(window.current_context, "SUB002")
+    module = context.modules[0]
+    revision = window.current_context.context_revision
+    window._execute_qc_row_module("SUB002", module, revision)
+    qtbot.waitUntil(lambda: len(launched) == 1 and not window.row_command_controller.busy)
+    window._execute_qc_row_module("SUB003", module, revision)
+    qtbot.waitUntil(lambda: len(launched) == 2 and not window.row_command_controller.busy)
+    assert [kwargs["close_previous"] for kwargs in launched] == [False, False]
+
+    set_row_commands_close_previous(window.settings, True)
+    window._execute_qc_row_module("SUB002", module, revision)
+    qtbot.waitUntil(lambda: len(launched) == 3 and not window.row_command_controller.busy)
+    assert launched[-1]["close_previous"] is True
+
+
+def test_open_and_execute_twice_keeps_the_first_window_and_its_viewer(qtbot, tmp_path, monkeypatch):
+    """Right-click "打开质控页并执行命令" on two items: each opens its own QC
+    window on its own executor, so the first item's image stays open."""
+
+    from core.code_executor import CodeExecutor
+
+    started = []
+    closed = []
+    monkeypatch.setattr(
+        CodeExecutor,
+        "start_commands",
+        lambda self, commands, control=False, **_kwargs: started.append(self) or [],
+    )
+    monkeypatch.setattr(CodeExecutor, "close_current_processes", lambda self: closed.append(self))
+    window, services = _window(qtbot, tmp_path)
+    context = services.project_context_service.qc_row_context(window.current_context, "SUB002")
+    module = context.modules[0]
+    revision = window.current_context.context_revision
+    window._open_execute_qc_row_module("SUB002", module, revision)
+    qtbot.waitUntil(lambda: len(started) == 1 and not window.qc_filter_task_controller.busy)
+    first = window.qc_controller
+    window._open_execute_qc_row_module("SUB003", module, revision)
+    qtbot.waitUntil(lambda: len(started) == 2 and not window.qc_filter_task_controller.busy)
+    assert window.qc_controller is not first
+    assert first in window.qc_controllers and first.isVisible()
+    assert first.workflow.current_easyqcid == "SUB002"
+    assert started[0] is not started[1]
+    assert started[0] not in closed
+    for controller in list(window.qc_controllers):
+        controller.close()
+
+
+def test_list_debug_window_runs_follow_the_right_click_switch(qtbot, tmp_path):
+    from gui_qt.qc_preferences import set_row_commands_close_previous
+
+    window, services = _window(qtbot, tmp_path)
+    module_name = window.current_context.modules[0].name
+    dialog = window._open_shared_command_debug(module_name, "SUB002")
+    assert dialog is not None
+    assert dialog.runner.control is False
+    # Read at each run, so a change made while the window is open applies.
+    set_row_commands_close_previous(window.settings, True)
+    assert dialog.runner.control is True
+    dialog.reject()
 
 
 def test_open_module_alone_does_not_execute_but_combined_action_executes_once(qtbot, tmp_path, monkeypatch):
@@ -56,7 +133,11 @@ def test_association_entrypoints_exist_and_dialog_applies_rules(qtbot, tmp_path)
     window.association_action.trigger()
     dialog = window.association_dialog
     assert dialog.isVisible()
-    rule = ResultAssociationRule("example", "Related", "AnatQC", "rater1", "site", "site", (("score1", "linked.score"),))
+    rule = ResultAssociationRule(
+        "example", "Related", (("site", "site"),), (("AnatQC.rater1.score1", "linked.score"),),
+    )
+    # The editor gets the results table without the links' own outputs.
+    assert "linked.score" not in dialog._columns
     dialog.applyRequested.emit((rule,))
     qtbot.waitUntil(lambda: not window.context_task_controller.busy)
     assert services.configuration_service.result_associations()[0].name == "Related"
@@ -73,7 +154,7 @@ def test_stale_command_action_never_dispatches(qtbot, tmp_path, monkeypatch):
     assert window.shell_error_label.text()
 
 
-def test_row_command_failure_surfaces_output_window(qtbot, tmp_path, monkeypatch):
+def test_row_command_failure_opens_the_debugger_on_that_entry(qtbot, tmp_path, monkeypatch):
     window, services = _window(qtbot, tmp_path)
     executor = _Output()
     services.project_context_service._command_executor = executor
@@ -93,7 +174,10 @@ def test_row_command_failure_surfaces_output_window(qtbot, tmp_path, monkeypatch
         window.current_context.context_revision,
     )
     qtbot.waitUntil(lambda: not window.row_command_controller.busy)
-    assert window.command_output_window.isVisible()
+    dialog = window.shared_debug_dialogs[context.modules[0].module_name]
+    assert dialog.isVisible()
+    assert dialog.current_entry_id() == "SUB001"
+    assert dialog.result_tabs.currentWidget() is dialog.output_stack
     assert "viewer launch failed" in window.shell_error_label.text()
-    window.command_output_window.close()
     window.close()
+    assert window.shared_debug_dialogs == {}

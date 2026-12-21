@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui_qt.field_help import install_field_help
 from gui_qt.i18n import LanguageController, translate_ui_text
 from models.table_view_state import ColumnViewState
 
@@ -36,6 +38,8 @@ class ColumnsPanel(QWidget):
         self.setObjectName("columnsPanel")
         self.language = language
         self._widths = initial.widths
+        # Columns that are blank in every filtered row (marked in the list).
+        self._empty_columns: frozenset[str] = frozenset()
         self._build_ui()
         self.set_state(initial)
 
@@ -51,7 +55,23 @@ class ColumnsPanel(QWidget):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
+        self.hide_empty_check = QCheckBox("筛选后隐藏整列为空的列", self)
+        self.hide_empty_check.setObjectName("hideEmptyColumns")
+        self.hide_empty_check.setAccessibleName("筛选后隐藏整列为空的列")
+        self.hide_empty_check.setChecked(True)
+        layout.addWidget(self.hide_empty_check)
+        self.hide_empty_hint = QLabel(
+            "设了筛选时，筛选出的行里整列为空的列不显示，导出也不含；"
+            "easyqcid、固定列和筛选条件用到的列照常显示。",
+            self,
+        )
+        self.hide_empty_hint.setObjectName("hideEmptyColumnsHint")
+        self.hide_empty_hint.setProperty("role", "secondary")
+        self.hide_empty_hint.setWordWrap(True)
+        layout.addWidget(self.hide_empty_hint)
+
         self.search_edit = QLineEdit(self)
+        install_field_help(self.search_edit, "help.columns.search")
         self.search_edit.setPlaceholderText("搜索列")
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.setAccessibleName("搜索表格列")
@@ -80,6 +100,7 @@ class ColumnsPanel(QWidget):
         self.move_up_button = QPushButton("上移", self)
         self.move_down_button = QPushButton("下移", self)
         self.pin_button = QPushButton("固定", self)
+        install_field_help(self.pin_button, "help.columns.pin")
         self.unpin_button = QPushButton("取消固定", self)
         for button, name in (
             (self.move_up_button, "上移所选列"),
@@ -100,6 +121,7 @@ class ColumnsPanel(QWidget):
         layout.addWidget(self.error_label)
 
         self.search_edit.textChanged.connect(self._refresh_search)
+        self.hide_empty_check.toggled.connect(self._hide_empty_toggled)
         self.list_widget.itemSelectionChanged.connect(self._refresh_controls)
         self.select_all_button.clicked.connect(
             lambda _checked=False: self.set_all_visible(True)
@@ -123,6 +145,29 @@ class ColumnsPanel(QWidget):
     @property
     def error_text(self) -> str:
         return self.error_label.text()
+
+    def hide_empty(self) -> bool:
+        """Whether the draft hides columns that are blank in every filtered row."""
+
+        return self.hide_empty_check.isChecked()
+
+    def set_hide_empty(self, enabled: bool) -> None:
+        self.hide_empty_check.setChecked(bool(enabled))
+
+    def set_empty_columns(self, columns) -> None:
+        """Mark the columns that are blank in every row the filter shows."""
+
+        self._empty_columns = frozenset(str(column) for column in columns)
+        self._refresh_item_texts()
+
+    @Slot(bool)
+    def _hide_empty_toggled(self, _checked: bool) -> None:
+        self._refresh_item_texts()
+
+    def _refresh_item_texts(self) -> None:
+        for row in range(self.list_widget.count()):
+            item = self.list_widget.item(row)
+            self._set_item_text(item, str(item.data(COLUMN_ROLE)), bool(item.data(PINNED_ROLE)))
 
     def set_error(self, message: str) -> None:
         self.error_label.setText(str(message))
@@ -211,18 +256,23 @@ class ColumnsPanel(QWidget):
     ) -> None:
         item.setData(COLUMN_ROLE, column)
         item.setData(PINNED_ROLE, pinned)
-        item.setText(
-            self._ui_text(f"{column}   · 已固定")
-            if pinned
-            else column
-        )
-        item.setData(Qt.ItemDataRole.AccessibleTextRole, item.text())
+        self._set_item_text(item, column, pinned)
         flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
         if not pinned:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
         item.setFlags(flags)
         if pinned:
             item.setCheckState(Qt.CheckState.Checked)
+
+    def _set_item_text(self, item: QListWidgetItem, column: str, pinned: bool) -> None:
+        if pinned:
+            text = self._ui_text(f"{column}   · 已固定")
+        elif column in self._empty_columns and self.hide_empty_check.isChecked():
+            text = self._ui_text(f"{column}   · 筛选后为空，未显示")
+        else:
+            text = column
+        item.setText(text)
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, text)
 
     def _ui_text(self, source: str) -> str:
         if self.language is not None:

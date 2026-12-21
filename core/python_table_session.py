@@ -14,6 +14,10 @@ limited per table by :class:`PythonTableRules` and checked here:
   cannot be deleted; rating result columns are read-only and never written;
 * import draft — anything, as long as ``df`` is still a table;
 * results view — add columns only; rows stay.
+
+With ``rows`` (the easyqcids a table filter showed) the script sees only
+those rows as ``df``; its result is put back into the whole table, where the
+other rows are blank in new columns and keep their values in changed ones.
 """
 
 from __future__ import annotations
@@ -27,16 +31,20 @@ import threading
 import time
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
 
 from core.custom_functions import custom_function_registry
+from core.row_scope import merge_column, row_mask
 
 
 SOURCE_NAME = "<easyqc-python>"
+# The file name compile_custom_function gives every custom function
+# (core/custom_functions.py); _user_traceback shows the same frames.
+CUSTOM_FUNCTION_SOURCE_PREFIX = "<custom-function"
 MAX_OUTPUT_CHARS = 100_000
 MAX_CODE_CHARS = 100_000
 IDENTITY_COLUMN = "easyqcid"
@@ -123,6 +131,8 @@ class PythonScriptResult:
     changes: PythonTableChanges | None = None
     rule_error: str = ""
     frame: pd.DataFrame | None = field(default=None, compare=False, repr=False)
+    # Rows the script saw when it ran on the filtered rows only (else None).
+    scoped_rows: int | None = None
 
     @property
     def applicable(self) -> bool:
@@ -160,13 +170,19 @@ def run_python_script(
     rules: PythonTableRules,
     constants: Mapping[str, Any] | None = None,
     cancel_event: threading.Event | None = None,
+    rows: tuple[str, ...] | None = None,
 ) -> PythonScriptResult:
-    """Run ``code`` on a copy of ``frame`` and check the result against ``rules``."""
+    """Run ``code`` on a copy of ``frame`` and check the result against ``rules``.
+
+    ``rows`` limits ``df`` to those easyqcids (see the module docstring).
+    """
 
     if not isinstance(frame, pd.DataFrame):
         raise TypeError("frame must be a DataFrame")
     if not isinstance(code, str):
         raise TypeError("code must be text")
+    if rows is not None:
+        return _run_on_rows(frame, code, rules, constants, cancel_event, rows)
     original = frame.copy(deep=True).reset_index(drop=True)
     if IDENTITY_COLUMN in original.columns:
         original[IDENTITY_COLUMN] = original[IDENTITY_COLUMN].astype("string")
@@ -189,6 +205,63 @@ def run_python_script(
     except PythonTableRuleError as exc:
         return PythonScriptResult(outcome, rule_error=str(exc))
     return PythonScriptResult(outcome, changes=changes, frame=candidate)
+
+
+def _run_on_rows(
+    frame: pd.DataFrame,
+    code: str,
+    rules: PythonTableRules,
+    constants: Mapping[str, Any] | None,
+    cancel_event: threading.Event | None,
+    rows: tuple[str, ...],
+) -> PythonScriptResult:
+    """Run on the chosen rows, then put the result back into the whole table."""
+
+    if not rules.keep_rows:
+        raise PythonTableRuleError("只有行数不变的表格才能只计算筛选出的行")
+    full = frame.copy(deep=True).reset_index(drop=True)
+    mask = row_mask(full, rows)
+    count = int(mask.sum())
+    result = run_python_script(
+        full.loc[mask],
+        code,
+        rules=rules,
+        constants=constants,
+        cancel_event=cancel_event,
+    )
+    if result.frame is None or result.changes is None:
+        return replace(result, scoped_rows=count)
+    if IDENTITY_COLUMN in full.columns:
+        full[IDENTITY_COLUMN] = full[IDENTITY_COLUMN].astype("string")
+    candidate = full.drop(columns=list(rules.readonly_columns & set(full.columns)))
+    for name in result.changes.modified_names:
+        candidate[name] = merge_column(result.frame[name], mask, base=candidate[name]).array
+    for name in result.changes.added:
+        candidate[name] = merge_column(result.frame[name], mask).array
+    changes = replace(result.changes, rows_before=len(full), rows_after=len(full))
+    return replace(result, changes=changes, frame=candidate, scoped_rows=count)
+
+
+def run_python_namespace(
+    code: str,
+    namespace: dict[str, Any],
+    cancel_event: threading.Event | None = None,
+) -> PythonRunOutcome:
+    """Run ``code`` in ``namespace`` (changed in place) with the usual names.
+
+    Adds ``pd``, ``np``, ``re``, ``math`` and the custom formula functions
+    where ``namespace`` does not already define them. Used by callers that
+    need their own starting variables, such as the QC list code generator.
+    """
+
+    if not isinstance(code, str):
+        raise TypeError("code must be text")
+    namespace.setdefault("__name__", "__easyqc_python__")
+    for name, value in (("pd", pd), ("np", np), ("re", re), ("math", math)):
+        namespace.setdefault(name, value)
+    for function in custom_function_registry.functions():
+        namespace.setdefault(function.name, function.function)
+    return _execute(code, namespace, cancel_event)
 
 
 def _execute(
@@ -364,7 +437,12 @@ def _cancel_tracer(cancel_event: threading.Event | None):
     def global_trace(frame, event, arg):  # noqa: ARG001
         if cancel_event.is_set():
             raise PythonRunCancelled()
-        if frame.f_code.co_filename == SOURCE_NAME:
+        # The script's own frames and those of the custom functions it calls
+        # are checked line by line, so Stop also ends a loop inside a custom
+        # function. Frames of other modules are not traced: that would slow
+        # down every pandas call the script makes.
+        filename = frame.f_code.co_filename
+        if filename == SOURCE_NAME or filename.startswith(CUSTOM_FUNCTION_SOURCE_PREFIX):
             return local
         return None
 
@@ -376,7 +454,7 @@ def _user_traceback() -> str:
     frames = [
         frame
         for frame in traceback.extract_tb(tb)
-        if frame.filename == SOURCE_NAME or frame.filename.startswith("<自定义函数")
+        if frame.filename == SOURCE_NAME or frame.filename.startswith("<custom-function")
     ]
     lines = []
     if frames:
@@ -398,13 +476,60 @@ def _display_repr(value: Any) -> str:
             return f"<repr failed: {type(exc).__name__}: {exc}>"
 
 
+def _boxed_cells(column: pd.Series) -> np.ndarray:
+    """The cells of ``column`` as Python objects, missing cells as ``None``.
+
+    ``Series.to_numpy`` keeps a NaT as ``NaT`` when it boxes a numpy
+    datetime64 / timedelta64 column, and ``NaT != NaT``. It is replaced here,
+    so a missing date against the same missing date is not a changed cell.
+    """
+
+    cells = column.to_numpy(dtype=object, na_value=None)
+    if isinstance(column.dtype, np.dtype) and column.dtype.kind in "mM":
+        cells[np.isnat(column.to_numpy())] = None
+    return cells
+
+
 def _changed_cells(before: pd.Series, after: pd.Series) -> int:
-    left = before.to_numpy(dtype=object, na_value=None)
-    right = after.to_numpy(dtype=object, na_value=None)
+    """Number of cells whose value differs between two columns of equal length.
+
+    Plain numpy float / integer / bool columns are compared as arrays, with
+    two NaNs left out of the count. Every other column is boxed by
+    ``_boxed_cells`` exactly like the per-cell loop below (missing values
+    become ``None``) and compared elementwise by numpy. The loop is the
+    reference and still runs where numpy cannot compare the objects: a cell
+    holding an array, or a value whose comparison raises.
+    """
+
+    left_dtype, right_dtype = before.dtype, after.dtype
+    if (
+        isinstance(left_dtype, np.dtype)
+        and isinstance(right_dtype, np.dtype)
+        and left_dtype.kind == right_dtype.kind
+        and left_dtype.kind in "fiub"
+    ):
+        left = before.to_numpy()
+        right = after.to_numpy()
+        unequal = left != right
+        if left_dtype.kind == "f":
+            unequal &= ~(np.isnan(left) & np.isnan(right))  # NaN != NaN
+        return int(np.count_nonzero(unequal))
+    left = _boxed_cells(before)
+    right = _boxed_cells(after)
+    try:
+        unequal = np.not_equal(left, right)
+    except Exception:  # noqa: BLE001 - exotic objects: the loop decides
+        unequal = None
+    if unequal is not None and unequal.dtype == bool:
+        return int(np.count_nonzero(unequal))
     count = 0
     for old, new in zip(left, right):
-        old_missing = old is None or (isinstance(old, float) and math.isnan(old))
-        new_missing = new is None or (isinstance(new, float) and math.isnan(new))
+        old_missing = (
+            old is None or old is pd.NaT or (isinstance(old, float) and math.isnan(old))
+        )
+        new_missing = (
+            new is None or new is pd.NaT or (isinstance(new, float) and math.isnan(new))
+        )
         if old_missing and new_missing:
             continue
         if old_missing != new_missing:
