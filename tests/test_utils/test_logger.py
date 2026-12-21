@@ -1,5 +1,8 @@
+import io
+import logging
 import os
 import inspect
+import sys
 import time
 from pathlib import Path
 
@@ -224,3 +227,41 @@ def test_logging_status_is_immutable(tmp_path) -> None:
 
     with pytest.raises((AttributeError, TypeError)):
         status.file_logging_enabled = False
+
+
+def test_console_stream_writes_characters_its_encoding_cannot_represent() -> None:
+    """A console that is not UTF-8 (cp1252 on an English Windows) must not turn
+    a log line holding such a character into a logging error on stderr."""
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+
+    logger_module._tolerate_unencodable_console_text(stream)
+
+    assert stream.errors == "backslashreplace"
+    handler = logging.StreamHandler(stream)
+    handler.emit(logging.LogRecord("EasyQC", logging.ERROR, "x.py", 1, "未处理的错误", (), None))
+    assert stream.buffer.getvalue() == "未处理的错误\n".encode("ascii", "backslashreplace")
+
+
+def test_console_stream_that_is_already_tolerant_or_absent_is_left_alone() -> None:
+    tolerant = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="replace")
+
+    logger_module._tolerate_unencodable_console_text(tolerant)
+    logger_module._tolerate_unencodable_console_text(None)
+
+    assert tolerant.errors == "replace"
+
+
+def test_logger_setup_makes_the_console_tolerant(tmp_path, monkeypatch) -> None:
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    EasyQCLogger(project_root=tmp_path)
+
+    assert stream.errors == "backslashreplace"
+    # The console line itself went out, with the character it cannot encode.
+    assert stream.buffer.getvalue().endswith(
+        "EasyQC\u65e5\u5fd7\u7cfb\u7edf\u521d\u59cb\u5316\u5b8c\u6210\n".encode(
+            "ascii", "backslashreplace"
+        )
+    )

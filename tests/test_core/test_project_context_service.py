@@ -164,10 +164,11 @@ def test_project_switch_through_the_context_keeps_hand_edits_to_the_registry(
 
     assert snapshot.project_path == other.path.resolve()
     stored = json.loads(registry.read_text(encoding="utf-8"))
+    # The hand-written POSIX paths come back in the platform's own notation.
     assert stored == {
         "projects": {
-            "ADDED": "/elsewhere/easyqc_ADDED",
-            "OTHER": "/moved/easyqc_OTHER",
+            "ADDED": str(Path("/elsewhere/easyqc_ADDED")),
+            "OTHER": str(Path("/moved/easyqc_OTHER")),
             "THIRD": str(third.path),
         },
         "last_project": "OTHER",

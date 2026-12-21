@@ -539,16 +539,22 @@ def test_posix_exposure_wrapper_with_enterable_root_matches_the_previous_wrapper
     # A missing install root still falls through to ``exec``.  The diagnostic is
     # the shell's own; it cites the script path and the line of the ``exec``.
     shutil.rmtree(Path(paths.install_root))
+    # What ``/bin/sh`` reports for an ``exec`` of a missing path is its own:
+    # dash (Ubuntu) exits 127 with "exec: PATH: not found", bash 3.2 (macOS)
+    # exits 126 with "PATH: cannot execute: No such file or directory".
     for exposed, canonical, arguments in cases:
         expected = _run_launcher(str(previous / exposed.name), *arguments)
         actual = _run_launcher(str(exposed), *arguments)
+        shell_diagnostics = (
+            f"exec: {canonical}: not found\n".encode("utf-8"),
+            f"{canonical}: cannot execute: No such file or directory\n".encode("utf-8"),
+        )
 
-        assert expected.returncode == 127
-        assert actual.returncode == 127
+        assert expected.returncode in (126, 127)
+        assert actual.returncode == expected.returncode
         assert actual.stdout == expected.stdout == b""
-        not_found = f"exec: {canonical}: not found\n".encode("utf-8")
-        assert expected.stderr.endswith(not_found)
-        assert actual.stderr.endswith(not_found)
+        assert expected.stderr.endswith(shell_diagnostics)
+        assert actual.stderr.endswith(shell_diagnostics)
 
 
 @POSIX_INTEGRATION

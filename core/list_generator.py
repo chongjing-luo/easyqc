@@ -340,6 +340,18 @@ def _run_shell(
     timeout: float,
 ) -> ListGeneratorResult:
     command = fill_constant_placeholders(script.code, constants)
+    started = time.perf_counter()
+    if os.name == "nt" and "\n" in command.strip():
+        # cmd.exe runs the first line of a multi-line command and drops the
+        # rest; refuse instead of returning part of the lines.
+        return ListGeneratorResult(
+            "shell",
+            error=(
+                "Windows 的 cmd.exe 只执行多行代码的第一行，后面的行被忽略；"
+                "请把代码写成一行（用 & 连接命令），或改用 Python"
+            ),
+            elapsed=time.perf_counter() - started,
+        )
     environment, skipped = shell_environment(constants)
     names = "、".join(skipped)
     notes = (
@@ -350,7 +362,6 @@ def _run_shell(
         if skipped
         else ()
     )
-    started = time.perf_counter()
     options: dict[str, Any] = {}
     if os.name == "nt":
         options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

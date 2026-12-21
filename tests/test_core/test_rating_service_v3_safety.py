@@ -440,10 +440,10 @@ def _record_stat_calls(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     return calls
 
 
-def test_save_does_not_stat_unrelated_files_in_a_large_rater_directory(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def _large_rater_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A rater directory holding 2,000 unrelated ratings, with a recorder on
+    every stat-family call: service, rating, its target, the others, calls."""
+
     project = _project(tmp_path)
     service = RatingService(project)
     rating = _rating()
@@ -455,17 +455,41 @@ def test_save_does_not_stat_unrelated_files_in_a_large_rater_directory(
     }
     for path in unrelated:
         path.touch()
-    stat_calls = _record_stat_calls(monkeypatch)
+    return service, rating, target, unrelated, _record_stat_calls(monkeypatch)
+
+
+def test_save_does_not_stat_unrelated_files_in_a_large_rater_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    service, rating, target, unrelated, stat_calls = _large_rater_directory(
+        tmp_path, monkeypatch
+    )
 
     assert service.save_rating(rating) == target
 
     # The old check paid one stat per directory entry: 2,000 here.
     assert len([path for path in stat_calls if path in unrelated]) < 10
 
-    # Control for the recorder: a real casefold collision among those files is
-    # still found, and it is the only sibling entry the check looks at.
+
+def test_casefold_collision_is_the_only_sibling_the_save_check_stats(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Control for the recorder: a real casefold collision among the siblings
+    is still found, and it is the only sibling entry the check looks at."""
+
+    service, rating, target, unrelated, stat_calls = _large_rater_directory(
+        tmp_path, monkeypatch
+    )
+    assert service.save_rating(rating) == target
+
     colliding = target.with_name("AnatQC-rater_1-SUB001-SESSION-1.json")
     colliding.write_text("{}", encoding="utf-8")
+    if target.read_text(encoding="utf-8") == "{}":
+        # One file on a case-insensitive filesystem (macOS, Windows): a name
+        # that differs from the target's by case alone cannot exist beside it.
+        pytest.skip("filesystem is case-insensitive")
     stat_calls.clear()
     with pytest.raises(RatingIdentityConflictError):
         service.save_rating(rating)

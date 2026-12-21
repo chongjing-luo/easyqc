@@ -324,7 +324,9 @@ def test_uncaught_slot_exception_shows_a_real_dialog_and_the_loop_continues(
         qapp.removeEventFilter(closer)
 
     assert slot.exploded
-    assert seen == [(DIALOG_TITLE, DIALOG_WITH_LOG_FILE), "loop continued"]
+    # macOS shows a message box as a native alert, which has no window title.
+    shown_title = "" if sys.platform == "darwin" else DIALOG_TITLE
+    assert seen == [(shown_title, DIALOG_WITH_LOG_FILE), "loop continued"]
 
 
 def test_dialog_names_no_log_file_when_there_is_none(qapp, monkeypatch):

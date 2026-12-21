@@ -447,6 +447,43 @@ def test_github_failure_inventory_chunks_preserve_every_test_identifier() -> Non
     assert all(len(message) <= 3800 for _kind, message in payloads)
 
 
+def test_github_failure_digest_shows_every_failure_without_captured_output() -> None:
+    """Only the first failure keeps a full excerpt, which hides the others when
+    a suite fails in many places.  The digest carries each failure's own
+    lines, so one run tells everywhere what to look at."""
+
+    module = importlib.import_module("scripts.run_platform_verification")
+    lines = ["=== FAILURES ==="]
+    for index in range(12):
+        lines += [
+            f"E   AssertionError: assert {index} == expected",
+            f"      detail of failure {index}",
+            "----------------------------- Captured stdout call -----------------------------",
+            f"noisy output of failure {index}",
+            "------------------------------ Captured log call -------------------------------",
+            f"WARNING  noisy log of failure {index}",
+            f"/repo/tests/test_x.py:{10 + index}: AssertionError: assert {index} == expected",
+        ]
+    lines.append("=========================== short test summary info ============================")
+    data = ("\n".join(lines) + "\n").encode()
+
+    payloads = module._github_failure_annotation_payloads(data)
+
+    digests = [
+        message for kind, message in payloads if kind.startswith("failure digest ")
+    ]
+    assert 1 <= len(digests) <= 3
+    digest = "\n".join(digests)
+    assert all(f"assert {index} == expected" in digest for index in range(12))
+    assert "/repo/tests/test_x.py:21:" in digest  # the last failure's location
+    assert "noisy" not in digest
+    assert "short test summary" not in digest
+    assert all(len(message) <= 3500 for message in digests)
+    # The other payloads are as before.
+    assert any(kind == "first failure excerpt" for kind, _message in payloads)
+    assert any(kind == "diagnostic tail" for kind, _message in payloads)
+
+
 def test_automated_runner_hashes_large_child_streams_without_embedding_them(
     easyqc_root: Path,
     tmp_path: Path,
