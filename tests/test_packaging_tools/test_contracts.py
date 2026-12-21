@@ -377,3 +377,24 @@ def test_validation_rejects_tampering_after_release_input_load(
 
     with pytest.raises(ReleaseContractError, match="source.archive SHA-256"):
         validate_release_inputs(bundle)
+
+
+def test_every_lock_carries_the_excel_readers_the_app_loads_by_name() -> None:
+    """pandas imports xlrd and openpyxl only when a workbook is opened, so a frozen
+    build needs them installed.  ``requirements.txt`` has carried them since
+    2026-10-22; the locks are what CI and the build environments install from, so
+    every lock of every target must carry them and openpyxl's own dependency, or
+    the installed app cannot open Excel files."""
+    lock_root = (
+        Path(__file__).resolve().parents[2] / "packaging" / "locks" / "python-3.10.17"
+    )
+
+    for target in ("linux-x86_64", "windows-x86_64", "macos-arm64"):
+        for scope in ("runtime", "build", "test"):
+            text = (lock_root / target / f"{scope}.txt").read_text(encoding="utf-8")
+            pinned = {
+                line.split("==")[0]
+                for line in text.splitlines()
+                if "==" in line and not line.lstrip().startswith("--")
+            }
+            assert {"et-xmlfile", "openpyxl", "xlrd"} <= pinned, (target, scope)

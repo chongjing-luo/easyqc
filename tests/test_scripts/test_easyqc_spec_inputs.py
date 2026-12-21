@@ -14,6 +14,7 @@ version the macOS bundle writes into its ``Info.plist``.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import sys
 import types
@@ -28,6 +29,7 @@ import build as build_script
 TEMPLATE_PATH = Path("template") / "hcpall_template.scene"
 TEMPLATE_PATTERN = re.escape(str(TEMPLATE_PATH))
 PRODUCT_VERSION_ENV = "EASYQC_PRODUCT_VERSION"
+_REAL_FIND_SPEC = importlib.util.find_spec
 
 
 class _PyInstallerCall(NamedTuple):
@@ -74,6 +76,10 @@ class _SpecProject:
         self._monkeypatch = monkeypatch
         self._spec_path = easyqc_root / "easyqc.spec"
         self._spec_text = self._spec_path.read_text(encoding="utf-8")
+        # Packages the spec asked PyInstaller to collect, in order; those in
+        # ``missing_packages`` are reported by importlib as not installed.
+        self.collected: list[str] = []
+        self.missing_packages: set[str] = set()
 
     def run(self) -> _SpecRun:
         """Executes the spec; returns what it bound and the PyInstaller calls it made."""
@@ -84,11 +90,26 @@ class _SpecProject:
         self._replace_module(
             "PyInstaller.utils.hooks",
             copy_metadata=lambda name: [(f"{name}-0.0.0.dist-info", f"{name}-0.0.0.dist-info")],
+            collect_submodules=self._collect_submodules,
         )
+        # The spec asks importlib whether a package is installed before it asks
+        # PyInstaller to collect it: those in ``missing_packages`` are absent.
+        self._monkeypatch.setattr(importlib.util, "find_spec", self._find_spec)
         if sys.platform.startswith("linux"):
             self._provide_linux_cursor_library()
         exec(compile(self._spec_text, str(self._spec_path), "exec"), namespace)
         return _SpecRun(namespace, calls)
+
+    def _collect_submodules(self, name: str) -> list[str]:
+        """Stand-in for PyInstaller's collector: the package and one submodule."""
+        self.collected.append(name)
+        return [name, f"{name}._stand_in"]
+
+    def _find_spec(self, name: str, *args: object, **kwargs: object):
+        """``importlib.util.find_spec`` with the missing packages absent."""
+        if name in self.missing_packages:
+            return None
+        return _REAL_FIND_SPEC(name, *args, **kwargs)
 
     def _replace_module(self, name: str, **attributes) -> None:
         """Makes ``import name`` inside the spec resolve to a stand-in module."""
@@ -185,3 +206,30 @@ def test_spec_ignores_the_product_version_outside_macos(
     calls = spec_project.run().calls
 
     assert "BUNDLE" not in calls
+
+
+def test_spec_collects_the_excel_readers_pandas_loads_by_name(
+    spec_project: _SpecProject,
+) -> None:
+    """pandas imports xlrd and openpyxl by name only when a workbook is opened, so
+    PyInstaller's static analysis never sees them.  Without them a frozen app
+    cannot open .xls / .xlsx although pandas itself is bundled."""
+    _write_project_template(spec_project.root)
+
+    hidden = spec_project.run().calls["Analysis"].kwargs["hiddenimports"]
+
+    assert spec_project.collected == ["xlrd", "openpyxl"]
+    assert {"xlrd", "xlrd._stand_in", "openpyxl", "openpyxl._stand_in"} <= set(hidden)
+
+
+@pytest.mark.parametrize("package", ["xlrd", "openpyxl"])
+def test_spec_refuses_to_build_when_an_excel_reader_is_not_installed(
+    spec_project: _SpecProject, package: str
+) -> None:
+    """A build environment without the readers (an outdated build lock) must stop
+    here and say why, not turn out an installer that cannot open Excel files."""
+    _write_project_template(spec_project.root)
+    spec_project.missing_packages.add(package)
+
+    with pytest.raises(RuntimeError, match="Excel readers .*packaging/locks"):
+        spec_project.run()
