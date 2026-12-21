@@ -1946,22 +1946,65 @@ def test_column_fit_reads_whole_columns_and_never_cell_by_cell(qtbot, monkeypatc
     assert _column_widths(workspace) == _pre_fix_widths(workspace)
 
 
+def _stepping_texts(view, header: str, budget: int) -> tuple[str, str, str]:
+    """Three texts one visible step apart, the widest still within ``budget``
+    pixels of this view's font.
+
+    Whatever font a platform measures with, ``v`` plus dots widens by whole
+    dots: a count is taken only when it measures strictly wider than the one
+    before it.  The middle text sits past the header's own width and around
+    the middle of the budget, so the step above it stays below the maximum.
+    """
+
+    metrics = view.fontMetrics()
+
+    def text(dots: int) -> str:
+        return "v" + "." * dots
+
+    header_floor = (
+        int(view.horizontalHeader().fontMetrics().horizontalAdvance(header) * 1.08) + 18
+    )
+    middle = (header_floor + budget) // 2
+    dots = 1
+    while metrics.horizontalAdvance(text(dots)) < middle:
+        dots += 1
+    below = dots - 1
+    while below > 0 and metrics.horizontalAdvance(text(below)) >= metrics.horizontalAdvance(
+        text(dots)
+    ):
+        below -= 1
+    above = dots + 1
+    while metrics.horizontalAdvance(text(above)) <= metrics.horizontalAdvance(text(dots)):
+        above += 1
+    assert metrics.horizontalAdvance(text(above)) <= budget, (
+        "one dot wider than the middle of the budget already exceeds the maximum: "
+        "this font leaves the fit no room to grow"
+    )
+    return text(below), text(dots), text(above)
+
+
 def test_column_fit_samples_the_first_rows_and_no_more(qtbot):
     # No pixel is asserted: every comparison is between widths of one view.
     # The fit's constants are a contract, not a setting: the widths people see
     # depend on them, so a change must be a deliberate one.
     assert (FIT_SAMPLE_ROWS, FIT_MIN_WIDTH, FIT_MAX_WIDTH, FIT_PADDING) == (120, 56, 340, 38)
+    # The texts follow the font the view measures with.  Fixed ones do not:
+    # 35 dots were below the maximum on Linux/offscreen and reached it on the
+    # Windows runner (platform verification run 88).
+    probe = _shown_workspace(
+        qtbot, pd.DataFrame({"easyqcid": ["SUB0000"], "growing": ["v"]}), size=(1600, 760)
+    )
+    shorter, sampled_last, wider = _stepping_texts(
+        probe.table_view, "growing", FIT_MAX_WIDTH - FIT_PADDING
+    )
+    probe.close()
     rows = WIDE_ROWS
     source = pd.DataFrame(
         {
             "easyqcid": [f"SUB{index:04d}" for index in range(rows)],
-            # From row 86 on the text widens by one dot per row, so the width
-            # grows with every row sampled near 120.  At rows 119 to 121 the
-            # text is clearly wider than the header and, whatever the font, well
-            # below the maximum: with a wide font 60 dots at row 120 reached it.
-            "growing": [
-                "v" + "." * (index - 85) if index >= 86 else "v" for index in range(rows)
-            ],
+            # Rows 0 to 118 hold the same text; the 120th row (index 119) is
+            # one step wider and the 121st one step more.
+            "growing": [shorter] * 119 + [sampled_last] + [wider] * (rows - 120),
         }
     )
     workspace = _shown_workspace(qtbot, source, size=(1600, 760))

@@ -164,16 +164,21 @@ def test_project_switch_through_the_context_keeps_hand_edits_to_the_registry(
 
     assert snapshot.project_path == other.path.resolve()
     stored = json.loads(registry.read_text(encoding="utf-8"))
-    # The hand-written POSIX paths come back in the platform's own notation.
+    # On disk the hand-written paths stay in POSIX notation on every platform.
     assert stored == {
         "projects": {
-            "ADDED": str(Path("/elsewhere/easyqc_ADDED")),
-            "OTHER": str(Path("/moved/easyqc_OTHER")),
+            "ADDED": "/elsewhere/easyqc_ADDED",
+            "OTHER": "/moved/easyqc_OTHER",
             "THIRD": str(third.path),
         },
         "last_project": "OTHER",
     }
-    assert services.project_service.registry.to_legacy_dict() == stored
+    # In memory a path is a Path, in the platform's own notation: compare by location.
+    in_memory = services.project_service.registry.to_legacy_dict()
+    assert {name: Path(path) for name, path in in_memory["projects"].items()} == {
+        name: Path(path) for name, path in stored["projects"].items()
+    }
+    assert in_memory["last_project"] == stored["last_project"]
 
 
 def test_last_project_snapshot_prepares_subjects_ratings_and_table_service(tmp_path) -> None:

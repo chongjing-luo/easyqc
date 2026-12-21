@@ -619,6 +619,17 @@ def _disk_registry(registry_path) -> dict:
     return json.loads(registry_path.read_text(encoding="utf-8"))
 
 
+def _by_location(registry: dict) -> dict:
+    """The registry with every path as a ``Path``: a folder written by hand in
+    POSIX notation and the same folder in the platform's own notation (Windows)
+    are one entry."""
+
+    return {
+        "projects": {name: Path(path) for name, path in registry["projects"].items()},
+        "last_project": registry["last_project"],
+    }
+
+
 def _write_registry_by_hand(registry_path, edit) -> bytes:
     """Apply one hand edit to ``projects.json`` and return the bytes written."""
 
@@ -687,14 +698,14 @@ def test_registry_write_keeps_hand_edits_and_the_sessions_own_changes(
         assert "ALPHA" not in stored["projects"]
         assert "ALPHA" not in service.list_all()
     elif edit is _add_entry:
-        # Written by hand in POSIX notation; the service writes the path back
-        # in the platform's own notation (\elsewhere\easyqc_EPSILON on Windows).
-        assert stored["projects"]["EPSILON"] == str(Path("/elsewhere/easyqc_EPSILON"))
+        # On disk the path stays as it was written by hand, in POSIX notation
+        # on every platform.
+        assert stored["projects"]["EPSILON"] == "/elsewhere/easyqc_EPSILON"
         assert service.registry.projects["EPSILON"].path == Path(
             "/elsewhere/easyqc_EPSILON"
         )
     else:
-        assert stored["projects"]["ALPHA"] == str(Path("/moved/easyqc_ALPHA"))
+        assert stored["projects"]["ALPHA"] == "/moved/easyqc_ALPHA"
         assert service.registry.projects["ALPHA"].path == Path("/moved/easyqc_ALPHA")
     # Entries nobody touched are as they were.
     assert stored["projects"]["BETA"] == str(tmp_path / "beta-root" / "easyqc_BETA")
@@ -707,7 +718,7 @@ def test_registry_write_keeps_hand_edits_and_the_sessions_own_changes(
         assert stored["projects"]["DELTA"] == str(
             tmp_path / "delta-root" / "easyqc_DELTA"
         )
-    assert service.registry.to_legacy_dict() == stored
+    assert _by_location(service.registry.to_legacy_dict()) == _by_location(stored)
 
 
 def test_registry_state_follows_a_merged_write(tmp_path) -> None:

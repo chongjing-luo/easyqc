@@ -2,7 +2,9 @@ import io
 import logging
 import os
 import inspect
+import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -229,39 +231,112 @@ def test_logging_status_is_immutable(tmp_path) -> None:
         status.file_logging_enabled = False
 
 
-def test_console_stream_writes_characters_its_encoding_cannot_represent() -> None:
-    """A console that is not UTF-8 (cp1252 on an English Windows) must not turn
-    a log line holding such a character into a logging error on stderr."""
+def _strict_console(encoding: str) -> io.TextIOWrapper:
+    """A console that refuses every character its encoding cannot hold, as an
+    English Windows console (cp1252) does.  ``newline=""`` keeps ``\\n`` as
+    written on every platform."""
 
-    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+    return io.TextIOWrapper(
+        io.BytesIO(), encoding=encoding, errors="strict", newline=""
+    )
 
-    logger_module._tolerate_unencodable_console_text(stream)
 
-    assert stream.errors == "backslashreplace"
-    handler = logging.StreamHandler(stream)
-    handler.emit(logging.LogRecord("EasyQC", logging.ERROR, "x.py", 1, "未处理的错误", (), None))
+def _emit_to_console(handler: logging.Handler, message: str) -> None:
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler.emit(logging.LogRecord("EasyQC", logging.ERROR, "x.py", 1, message, (), None))
+
+
+def test_console_handler_writes_characters_its_encoding_cannot_represent() -> None:
+    """A log line holding a character the console cannot encode must reach it
+    as an escape, not become a ``--- Logging error ---`` on stderr."""
+
+    stream = _strict_console("ascii")
+    _emit_to_console(logger_module._ConsoleHandler(stream), "未处理的错误")
+
     assert stream.buffer.getvalue() == "未处理的错误\n".encode("ascii", "backslashreplace")
+    # Only the line was adapted; the stream is as it was.
+    assert (stream.encoding, stream.errors) == ("ascii", "strict")
 
 
-def test_console_stream_that_is_already_tolerant_or_absent_is_left_alone() -> None:
-    tolerant = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="replace")
+def test_console_handler_writes_a_line_unchanged_to_a_console_that_can_hold_it() -> None:
+    stream = _strict_console("utf-8")
+    _emit_to_console(logger_module._ConsoleHandler(stream), "未处理的错误")
 
-    logger_module._tolerate_unencodable_console_text(tolerant)
-    logger_module._tolerate_unencodable_console_text(None)
-
-    assert tolerant.errors == "replace"
+    assert stream.buffer.getvalue() == "未处理的错误\n".encode("utf-8")
 
 
-def test_logger_setup_makes_the_console_tolerant(tmp_path, monkeypatch) -> None:
-    stream = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+def test_logger_setup_keeps_the_console_and_still_writes_to_it(tmp_path, monkeypatch) -> None:
+    stream = _strict_console("ascii")
     monkeypatch.setattr(sys, "stdout", stream)
 
     EasyQCLogger(project_root=tmp_path)
 
-    assert stream.errors == "backslashreplace"
+    assert (stream.encoding, stream.errors) == ("ascii", "strict")
     # The console line itself went out, with the character it cannot encode.
     assert stream.buffer.getvalue().endswith(
-        "EasyQC\u65e5\u5fd7\u7cfb\u7edf\u521d\u59cb\u5316\u5b8c\u6210\n".encode(
-            "ascii", "backslashreplace"
-        )
+        "EasyQC日志系统初始化完成\n".encode("ascii", "backslashreplace")
     )
+
+
+_CONSOLE_CHILD = textwrap.dedent(
+    """
+    import sys
+
+    print("STREAM", type(sys.stdout).__name__, sys.stdout.encoding, sys.stdout.errors, flush=True)
+
+    from utils.logger import logger
+
+    logger.error("未处理的错误")
+    """
+)
+
+
+@pytest.mark.parametrize("console", ["cp1252", "the runner's own"])
+def test_console_line_reaches_a_console_that_cannot_hold_it(tmp_path, console) -> None:
+    """The real thing, in a fresh interpreter whose stdout is a pipe.
+
+    With a cp1252 console the line arrives as escapes and stderr holds no
+    logging error.  The second case takes the console as the runner provides
+    it: cp1252 on the Windows runner, where the lines logged through the
+    stream's own encoding failed in CI (platform verification run 88).
+    """
+
+    environment = dict(
+        os.environ,
+        PYTHONPATH=str(Path(__file__).resolve().parents[2]),
+        PYTHONDONTWRITEBYTECODE="1",
+        EASYQC_LOG_DIR=str(tmp_path / "logs"),
+    )
+    environment.pop("PYTHONIOENCODING", None)
+    forced = console == "cp1252"
+    if forced:
+        environment["PYTHONIOENCODING"] = "cp1252:strict"
+    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+        directory = tmp_path / "redirected" / name.lower()
+        directory.mkdir(parents=True, exist_ok=True)
+        environment[name] = str(directory)
+    completed = subprocess.run(
+        [sys.executable, "-c", _CONSOLE_CHILD],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+
+    stderr = completed.stderr.decode("utf-8", "backslashreplace")
+    assert completed.returncode == 0, stderr
+    # The child reports the console it was given, before EasyQC is imported.
+    _, stream_type, encoding, errors = completed.stdout.split(b"\n", 1)[0].decode("ascii").split(" ")
+    assert stream_type == "TextIOWrapper"
+    if forced:
+        assert (encoding, errors) == ("cp1252", "strict")
+    output = completed.stdout.decode(encoding, "backslashreplace")
+    lines = output.split("\n")
+    escaped = "ERROR - \\u672a\\u5904\\u7406\\u7684\\u9519\\u8bef"
+    plain = "ERROR - 未处理的错误"
+    assert escaped in lines or plain in lines, output
+    assert "Logging error" not in stderr, stderr + output
+    if forced:
+        # cp1252 has no glyphs for these characters: they arrive as escapes.
+        assert escaped in lines, output
