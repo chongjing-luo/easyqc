@@ -91,3 +91,25 @@ def test_native_installer_workflow_reports_failures_in_annotations() -> None:
         assert 'status="${PIPESTATUS[0]}"' in step, name
         assert "::error" in step, name
         assert 'exit "$status"' in step, name
+
+
+def test_native_installer_workflow_attaches_the_installers_to_the_release_of_a_tag() -> None:
+    """The manual sends users to the Releases page for installers, and run artifacts
+    expire.  Once every platform has built, the installers are attached to the
+    release of the tag that was pushed: only then, and in a job of its own, so the
+    build jobs keep read-only access."""
+    text = _workflow_text()
+
+    assert "  publish:" in text
+    build, publish = text.split("  build:", 1)[1].split("  publish:", 1)
+
+    assert "needs: build" in publish
+    assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in publish
+    assert "contents: write" in publish
+    assert "contents: write" not in build
+    assert "GH_TOKEN: ${{ github.token }}" in publish
+    assert "scripts/publish_release_assets.py" in publish
+    downloads = re.findall(r"uses:\s*(actions/download-artifact@\S+)", publish)
+    assert downloads, "the publish job must download what the build jobs uploaded"
+    for action in downloads:
+        assert re.search(r"@[0-9a-f]{40}$", action), action

@@ -235,3 +235,39 @@ jobs:
           path: dist/native/${{ matrix.target }}/
           if-no-files-found: error
           retention-days: 30
+
+  # 运行的 Artifacts 30 天后过期；用户手册让人到 Releases 页面取安装包。三个平台都
+  # 构建并安装验证通过之后，把安装包、校验和和清单挂到这次推送的标签的 Release 上。
+  # 手动触发的运行不发布。只有这一个任务有写权限。
+  publish:
+    name: Attach the installers to the release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: EasyQC-*-linux-x86_64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release/linux-x86_64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: EasyQC-*-windows-x86_64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release/windows-x86_64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: EasyQC-*-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release/macos-arm64
+
+      - name: Attach the installers to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 脚本先核对每个安装包与随它构建的校验和、清单一致，再发布；任何不符都以非零状态退出。
+          python3 scripts/publish_release_assets.py --tag "$GITHUB_REF_NAME" --directory release
