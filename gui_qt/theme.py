@@ -1,5 +1,10 @@
 """Semantic EasyQC Qt theme: calm clinical palette, native fonts and window chrome.
 
+EasyQC has one, light, look on every system. A desktop in dark mode would
+otherwise lend its white text to whatever the stylesheet does not colour, on
+the light backgrounds it does: ``apply_easyqc_theme`` therefore also sets the
+application palette and asks the system for its light appearance.
+
 The theme is one application stylesheet managed between two marker comments so
 host rules survive re-application.  Indicator images (combo arrows, check marks,
 radio dots) are painted with QtGui at runtime and cached as PNG files in the
@@ -18,7 +23,7 @@ from pathlib import Path
 from string import Template
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -1379,6 +1384,17 @@ def build_theme_stylesheet() -> str:
 
 
 THEME_STYLESHEET = THEME_TEMPLATE.template
+_PALETTE_ROLES = (
+    QPalette.ColorRole.Window,
+    QPalette.ColorRole.WindowText,
+    QPalette.ColorRole.Base,
+    QPalette.ColorRole.Text,
+    QPalette.ColorRole.Button,
+    QPalette.ColorRole.ButtonText,
+    QPalette.ColorRole.PlaceholderText,
+    QPalette.ColorRole.Highlight,
+    QPalette.ColorRole.HighlightedText,
+)
 
 
 def configure_application_identity(app: QApplication) -> None:
@@ -1501,10 +1517,66 @@ def _install_combo_box_presentation(app: QApplication) -> None:
             configure_combo_box_presentation(widget)
 
 
+def light_palette() -> QPalette:
+    """The colours of everything the stylesheet leaves to the palette."""
+
+    role = QPalette.ColorRole
+    palette = QPalette(QColor(PALETTE["canvas"]))
+    for target, token in (
+        (role.Window, "canvas"),
+        (role.WindowText, "text"),
+        (role.Base, "surface"),
+        (role.AlternateBase, "surface_subtle"),
+        (role.Text, "text"),
+        (role.PlaceholderText, "text_tertiary"),
+        (role.Button, "surface"),
+        (role.ButtonText, "text"),
+        (role.ToolTipBase, "surface"),
+        (role.ToolTipText, "text"),
+        (role.Highlight, "primary_soft_strong"),
+        (role.HighlightedText, "text"),
+        (role.Link, "primary"),
+        (role.LinkVisited, "primary"),
+        (role.Accent, "primary"),
+    ):
+        palette.setColor(target, QColor(PALETTE[token]))
+    for target in (role.WindowText, role.Text, role.ButtonText, role.HighlightedText):
+        palette.setColor(
+            QPalette.ColorGroup.Disabled, target, QColor(PALETTE["text_disabled"])
+        )
+    return palette
+
+
+def _use_light_colors(app: QApplication) -> None:
+    """Keep the system's dark mode out of EasyQC.
+
+    The colour scheme covers what the system draws (title bars, file dialogs)
+    but some Linux desktops ignore the request, so the palette is set as well.
+    Unchanged colours are not set again: that would repolish every widget.
+    """
+
+    hints = app.styleHints()
+    if hints.colorScheme() != Qt.ColorScheme.Light:
+        hints.setColorScheme(Qt.ColorScheme.Light)
+    palette = light_palette()
+    current = app.palette()
+    if any(
+        current.color(group, role) != palette.color(group, role)
+        for group in (
+            QPalette.ColorGroup.Active,
+            QPalette.ColorGroup.Inactive,
+            QPalette.ColorGroup.Disabled,
+        )
+        for role in _PALETTE_ROLES
+    ):
+        app.setPalette(palette)
+
+
 def apply_easyqc_theme(app: QApplication) -> None:
     """Apply the focused EasyQC widget theme once per application."""
 
     _install_combo_box_presentation(app)
+    _use_light_colors(app)
     theme = build_theme_stylesheet()
     managed_theme = (
         f"{_THEME_BLOCK_START}\n{theme}\n{_THEME_BLOCK_END}"
