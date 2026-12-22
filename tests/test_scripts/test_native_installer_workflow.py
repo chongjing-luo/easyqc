@@ -104,6 +104,17 @@ def test_native_installer_workflow_reports_failures_in_annotations() -> None:
     assert "Windows setup failed" in handler
     assert "--line" in handler and "--log" in handler
     assert re.search(r"^\s*throw\s*$", handler, flags=re.MULTILINE), "the handler must rethrow"
+    # The packaged program has no console (easyqc.spec: console=False).  Called
+    # with & it is not waited for and $LASTEXITCODE stays unset — run 11 failed
+    # on an empty exit code — so the launch check starts it with Start-Process,
+    # waits and reads ExitCode; its output is redirected to a file so that the
+    # program has a stdout to print --help to.
+    assert (
+        "Start-Process -FilePath $app -ArgumentList '--help' -Wait -PassThru"
+        in windows
+    )
+    assert "-RedirectStandardOutput" in windows
+    assert "if ($LASTEXITCODE" not in windows
     publishing = text.rsplit("name: Attach the installers to the release", 1)[1]
     assert 'tee "$RUNNER_TEMP/' in publishing
     assert "scripts/ci_annotations.py" in publishing
