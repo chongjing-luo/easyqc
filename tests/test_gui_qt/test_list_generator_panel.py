@@ -237,7 +237,7 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     dialog = editor.open_save_dialog()
     dialog.scope_buttons[SCOPE_INSTALLATION].setChecked(True)
     dialog.name_edit.setText("one id")
-    dialog.description_edit.setText("demo")
+    dialog.description_edit.setPlainText("demo")
     assert dialog.save()
     assert [s.to_dict() for s in templates.list_generators()] == [
         {"name": "one id", "language": "python",
@@ -316,13 +316,177 @@ def test_installation_panel_lists_and_deletes(qtbot, tmp_path, monkeypatch) -> N
     assert panel.template_list.count() == 2
     panel.template_list.setCurrentRow(1)
     assert panel.selected_name() == "a"
-    assert panel.description_label.text() == "note"
+    assert panel.description_edit.toPlainText() == "note"
     assert "所有项目都能使用" in panel.message_label.text()
     monkeypatch.setattr(panel, "_confirm_delete", lambda _name: False)
     assert not panel.delete_selected()
     monkeypatch.setattr(panel, "_confirm_delete", lambda _name: True)
     assert panel.delete_selected()
     assert [script.name for script in templates.list_generators()] == ["b"]
+
+
+def _two_templates(page, configuration, templates):
+    configuration.save_list_generator_template(
+        ListGeneratorScript("python", "df = 1").named("first", "needs DATA_ROOT\nsecond line")
+    )
+    configuration.save_list_generator_template(ListGeneratorScript("shell", "ls").named("second"))
+    templates.save_list_generator(ListGeneratorScript("python", "df = 3").named("shared"))
+    return configuration.list_generator_templates()
+
+
+def test_name_and_remark_are_edited_in_the_manager(qtbot, tmp_path) -> None:
+    page, configuration, templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    first, second = _two_templates(page, configuration, templates)
+    assert editor.load_template(first, SCOPE_PROJECT)
+    panel = editor.open_templates_dialog().panel
+    assert panel.selected_name() == "first" and not panel.save_button.isEnabled()
+
+    panel.description_edit.setPlainText("新的备注")
+    panel.name_edit.setText("renamed")
+    assert panel.save_button.isEnabled()
+    panel.save_button.click()
+    assert [s.to_dict() for s in configuration.list_generator_templates()] == [
+        {"name": "renamed", "language": "python", "code": "df = 1", "description": "新的备注"},
+        {"name": "second", "language": "shell", "code": "ls"},
+    ]
+    assert panel.selected_name() == "renamed" and not panel.save_button.isEnabled()
+    # The editor follows: its button, the remark and the next "save as".
+    assert editor.templates_button.text() == "模板：renamed"
+    assert editor.remark_label.text() == "备注：新的备注"
+
+    panel.name_edit.setText("SECOND")
+    panel.save_button.click()
+    assert "已存在" in panel.error_label.text()
+    assert panel.has_edits() and len(configuration.list_generator_templates()) == 2
+    panel.discard_edits()
+
+    panel.set_scope(SCOPE_INSTALLATION)
+    panel.description_edit.setPlainText("for all")
+    assert panel.save_changes()
+    assert templates.list_generators()[0].description == "for all"
+
+
+def test_unsaved_edits_are_not_lost_silently(qtbot, tmp_path, monkeypatch) -> None:
+    page, configuration, templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    _two_templates(page, configuration, templates)
+    dialog = editor.open_templates_dialog()
+    panel = dialog.panel
+    answers = []
+    monkeypatch.setattr(panel, "_ask_unsaved", lambda: answers.pop())
+    buttons = QMessageBox.StandardButton
+
+    panel.description_edit.setPlainText("typed")
+    answers.append(buttons.Cancel)
+    panel.template_list.setCurrentRow(1)
+    assert panel.selected_name() == "first"
+    assert panel.description_edit.toPlainText() == "typed"
+    answers.append(buttons.Cancel)
+    panel.set_scope(SCOPE_INSTALLATION)
+    assert panel.scope == SCOPE_PROJECT
+    answers.append(buttons.Cancel)
+    dialog.close()
+    assert dialog.isVisible()
+
+    answers.append(buttons.Save)
+    panel.template_list.setCurrentRow(1)
+    assert panel.selected_name() == "second" and panel.name_edit.text() == "second"
+    assert configuration.list_generator_templates()[0].description == "typed"
+
+    panel.description_edit.setPlainText("dropped")
+    answers.append(buttons.Discard)
+    dialog.close()
+    assert editor.templates_dialog is None and answers == []
+    assert configuration.list_generator_templates()[1].description == ""
+
+
+def test_the_button_names_the_loaded_template(qtbot, tmp_path, monkeypatch) -> None:
+    page, configuration, templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    first, _second = _two_templates(page, configuration, templates)
+    assert editor.templates_button.text() == "模板" and editor.remark_label.isHidden()
+    assert editor.templates_button.width() >= 200
+    editor._fill_templates_menu()
+    next(a for a in editor.templates_menu.actions() if a.text().startswith("first")).trigger()
+    assert editor.templates_button.text() == "模板：first"
+    assert editor.templates_button.toolTip() == "first\nneeds DATA_ROOT\nsecond line"
+    assert editor.remark_label.text() == "备注：needs DATA_ROOT …"
+    editor.set_code("df = 2")
+    assert editor.templates_button.text() == "模板：first（已修改）"
+
+    # Saving over it starts from its own remark and place.
+    dialog = editor.open_save_dialog()
+    assert dialog.description_edit.toPlainText() == first.description
+    monkeypatch.setattr(dialog, "_confirm_overwrite", lambda _scope, _name: True)
+    assert dialog.save()
+    assert configuration.list_generator_templates()[0].description == first.description
+    assert editor.templates_button.text() == "模板：first"
+
+    # Typing the name of a template whose remark was not shown keeps the remark.
+    editor.set_code("")
+    assert editor.templates_button.text() == "模板"
+    editor.shell_button.click()
+    editor.set_code("ls new")
+    dialog = editor.open_save_dialog()
+    dialog.name_edit.setText("first")
+    monkeypatch.setattr(dialog, "_confirm_overwrite", lambda _scope, _name: True)
+    assert dialog.save()
+    saved = configuration.list_generator_templates()[0]
+    assert (saved.code, saved.description) == ("ls new", first.description)
+
+
+def test_another_project_lets_go_of_the_last_ones_templates(qtbot, tmp_path) -> None:
+    page, configuration, templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    first, _second = _two_templates(page, configuration, templates)
+    editor.load_template(first, SCOPE_PROJECT)
+    dialog = editor.open_templates_dialog()
+    dialog.panel.description_edit.setPlainText("belongs to the first project")
+    (tmp_path / "other").mkdir()
+    configuration.create_project("OTHER", tmp_path / "other")
+    page.refresh_current(pd.DataFrame({"easyqcid": ["X"]}))
+    assert editor.templates_dialog is None
+    assert editor.templates_button.text() == "模板" and editor.code() == "df = 1"
+    assert configuration.list_generator_templates() == ()
+
+
+def test_the_large_window_shows_the_same_code_and_output(qtbot, tmp_path) -> None:
+    page, _configuration, _templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    editor.set_code("for i in range(60): print(i)\nraise ValueError('last line')")
+    window = editor.open_code_window()
+    assert window.pane.code_edit.toPlainText() == editor.code()
+    window.pane.code_edit.appendPlainText("# from the window")
+    assert editor.code().endswith("# from the window")
+    window.run_button.click()
+    assert window.stop_button.isVisible() and window.pane.code_edit.isReadOnly()
+    _wait(page, qtbot)
+    assert not window.pane.code_edit.isReadOnly() and not window.stop_button.isVisible()
+    for output in (editor.output_edit, window.pane.output_edit):
+        assert output.isVisible() and "last line" in output.toPlainText()
+        # A failed run opens at the error, which is printed last.
+        bar = output.verticalScrollBar()
+        assert bar.maximum() > 0 and bar.value() == bar.maximum()
+    assert window.status_label.text() == editor.status_label.text() != ""
+    window.close()
+    assert editor.code_window is None and "last line" in editor.output_edit.toPlainText()
+    editor.set_code("df = 1")
+
+
+def test_the_code_box_uses_the_free_height_and_low_windows_scroll(qtbot, tmp_path) -> None:
+    page, _configuration, _templates = _page(qtbot, tmp_path)
+    page.resize(1100, 1000)
+    editor = _code_mode(page)
+    bar = page.settings_scroll.verticalScrollBar()
+    qtbot.waitUntil(lambda: editor.code_edit.height() > 350, timeout=3000)
+    assert bar.maximum() == 0
+    page.resize(1100, 520)
+    qtbot.waitUntil(lambda: bar.maximum() > 0, timeout=3000)
+    assert editor.code_edit.height() >= 110
+    assert page.dock.geometry().bottom() <= page.height()
+    page.text_mode_button.click()
+    assert page.source_stack.height() <= 130
 
 
 def test_editor_texts_follow_the_language(qtbot, tmp_path) -> None:

@@ -22,6 +22,7 @@ from core.list_generator import (
     ListGeneratorError,
     ListGeneratorResult,
     ListGeneratorScript,
+    edit_template,
     remove_template,
     run_list_generator,
     templates_from_list,
@@ -538,6 +539,25 @@ class ConfigurationService:
         except ListGeneratorError as exc:
             raise ConfigurationError(str(exc)) from exc
         candidate[LIST_GENERATORS_KEY] = stored
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved"
+        )
+
+    def edit_list_generator_template(
+        self, name: str, *, new_name: str, description: str,
+    ) -> None:
+        """Change one project template's name and description, not its code."""
+
+        expected, candidate = self._settings_candidate_with_state()
+        try:
+            candidate[LIST_GENERATORS_KEY] = edit_template(
+                templates_from_list(candidate.get(LIST_GENERATORS_KEY)),
+                name,
+                new_name=new_name,
+                description=description,
+            )
+        except ListGeneratorError as exc:
+            raise ConfigurationError(str(exc)) from exc
         self._commit_settings_candidate(
             candidate, expected, change_event="settings_saved"
         )

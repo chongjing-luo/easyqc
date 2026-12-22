@@ -8,19 +8,36 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from shiboken6 import isValid
 
 from core.app_services import AppServices, build_app_services
 from core.cli_service import resolve_qcpage_launch
+from core.code_executor import build_external_process_environment
+from core.terminal_environment import terminal_environment
 from gui_qt.error_hooks import install_error_hooks
 from gui_qt.main_window import QtMainWindow
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
+from gui_qt.qc_preferences import environment_options
 from gui_qt.qc_workspace import QtQcControllerWindow
 from gui_qt.startup_screen import QtStartupScreen
 from gui_qt.theme import apply_easyqc_theme, configure_application_identity
 from utils.logger import get_logging_status
+from utils.ui_language import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+
+
+def start_reading_terminal_environment() -> None:
+    """Collect external commands' variables in the background, as set.
+
+    Called by the two GUI launchers before any window exists, so the variables
+    are usually there when the first viewer is opened.
+    """
+
+    settings = QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+    terminal_environment.start(
+        build_external_process_environment(), environment_options(settings)
+    )
 
 
 def schedule_qt_startup_warning(window, message: str | None) -> None:
@@ -153,6 +170,7 @@ def launch_qt(
     """Compose Core services and run the routed Qt product shell."""
 
     install_error_hooks()
+    start_reading_terminal_environment()
     services = build_app_services(registry_path)
     return run_qt_application(argv, services)
 
@@ -215,6 +233,7 @@ def launch_qt_qc(
     """Compose Core services and launch one direct Qt QC session."""
 
     install_error_hooks()
+    start_reading_terminal_environment()
     resolved_registry_path = (
         Path(registry_path)
         if registry_path is not None

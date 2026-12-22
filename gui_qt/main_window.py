@@ -2226,7 +2226,10 @@ class QtMainWindow(QMainWindow):
             QtCommandDebugDialog,
             SharedRunner,
         )
-        from gui_qt.module_command_editor import module_command_groups
+        from gui_qt.module_command_editor import (
+            module_command_groups,
+            module_command_software,
+        )
 
         dialog = self.shared_debug_dialogs.get(module_name)
         if dialog is not None:
@@ -2254,6 +2257,8 @@ class QtMainWindow(QMainWindow):
                 (index, code, mode)
                 for index, (code, mode) in enumerate(module_command_groups(module), start=1)
             ],
+            software=dict(enumerate(module_command_software(module), start=1)),
+            software_library=self.services.template_service,
             source=CommandDebugSource(
                 subjects=snapshot.subjects,
                 constants=dict(snapshot.constants),
@@ -2268,7 +2273,9 @@ class QtMainWindow(QMainWindow):
                 control=lambda: row_commands_close_previous(self.settings),
                 rater=rater,
             ),
-            save=lambda groups: self._save_module_commands_from_debug(module_name, groups, dialog),
+            save=lambda groups, software: self._save_module_commands_from_debug(
+                module_name, groups, dialog, software
+            ),
             entry=identity,
             parent=self,
         )
@@ -2294,7 +2301,7 @@ class QtMainWindow(QMainWindow):
         for dialog in dialogs:
             dialog.discard()
 
-    def _save_module_commands_from_debug(self, module_name, groups, parent):
+    def _save_module_commands_from_debug(self, module_name, groups, parent, software=()):
         """Save a debugger's command groups to the module; effective at once.
 
         Refused while the module page has unsaved edits of this module. Open
@@ -2303,23 +2310,27 @@ class QtMainWindow(QMainWindow):
         """
 
         saved = self.config_workspace.save_module_commands(
-            module_name, tuple(groups), parent=parent
+            module_name, tuple(groups), parent=parent, software=tuple(software)
         )
         if saved is None:
             return False
-        from gui_qt.module_command_editor import module_command_groups
+        from gui_qt.module_command_editor import (
+            module_command_groups,
+            module_command_software,
+        )
 
         saved_groups = module_command_groups(saved)
+        saved_software = module_command_software(saved)
         for controller in list(self.qc_controllers):
             if controller.workflow.current_module.name != module_name:
                 continue
             controller.workflow.replace_viewer_commands(saved)
             dialog = controller.command_debug_dialog
             if dialog is not None and dialog is not parent:
-                dialog.set_saved_groups(saved_groups)
+                dialog.set_saved_groups(saved_groups, saved_software)
         shared = self.shared_debug_dialogs.get(module_name)
         if shared is not None and shared is not parent:
-            shared.set_saved_groups(saved_groups)
+            shared.set_saved_groups(saved_groups, saved_software)
         self._set_error("")
         # Refresh the project views without closing QC windows (the save
         # sent no change event, which would have closed them).
@@ -2439,6 +2450,7 @@ class QtMainWindow(QMainWindow):
                 ),
             )
         replacement.command_debug_save = self._save_module_commands_from_debug
+        replacement.software_library = self.services.template_service
         replacement.closed.connect(
             lambda controller=replacement: self._qc_controller_closed(controller)
         )

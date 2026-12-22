@@ -40,7 +40,10 @@ from typing import Any, Mapping
 
 import pandas as pd
 
-from core.code_executor import build_external_process_environment
+from core.code_executor import (
+    build_external_process_environment,
+    external_command_environment,
+)
 from core.python_table_session import (
     MAX_CODE_CHARS,
     MAX_OUTPUT_CHARS,
@@ -162,6 +165,33 @@ def upsert_template(
     return result
 
 
+def edit_template(
+    templates: tuple[ListGeneratorScript, ...],
+    name: str,
+    *,
+    new_name: str,
+    description: str,
+) -> list[dict[str, str]]:
+    """The stored list with one template's name and description changed.
+
+    Its code and its place in the list stay as they are.
+    """
+
+    key = str(name).strip().casefold()
+    result = []
+    found = False
+    for existing in templates:
+        if existing.name.casefold() == key:
+            existing = existing.named(new_name, description)
+            found = True
+        elif existing.name.casefold() == str(new_name).strip().casefold():
+            raise ListGeneratorError(f"代码模板已存在: {existing.name}")
+        result.append(existing.to_dict())
+    if not found:
+        raise ListGeneratorError(f"代码模板不存在: {name}")
+    return result
+
+
 def remove_template(
     templates: tuple[ListGeneratorScript, ...],
     name: str,
@@ -209,12 +239,17 @@ def shell_environment(
     constants: Mapping[str, Any],
     environ: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], tuple[str, ...]]:
-    """The child environment plus the constants that were not passed in it."""
+    """The child environment plus the constants that were not passed in it.
 
-    environment = build_external_process_environment(environ)
+    A constant is kept out of a variable EasyQC itself was started with, but
+    goes before one that was only read from the user's terminal.
+    """
+
+    inherited = build_external_process_environment(environ)
+    environment = external_command_environment() if environ is None else dict(inherited)
     skipped = []
     for name, value in constants.items():
-        if not _ENV_NAME.match(str(name)) or name in environment:
+        if not _ENV_NAME.match(str(name)) or name in inherited:
             skipped.append(str(name))
             continue
         environment[str(name)] = str(value)
@@ -502,6 +537,7 @@ __all__ = [
     "ListGeneratorScript",
     "fill_constant_placeholders",
     "parse_shell_output",
+    "edit_template",
     "remove_template",
     "run_list_generator",
     "shell_environment",

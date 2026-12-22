@@ -1,12 +1,15 @@
 """Code source of the QC list import page: write, run and keep list-making code.
 
 ``ListGeneratorEditor`` is the "代码生成" source: a Python / Shell switch, the
-code, a menu of saved templates, a menu that inserts constants and the output
-of the last run. The import page runs the code through 「读取并预览」.
+code, a menu of saved templates (its button names the loaded one), a menu that
+inserts constants and the output of the last run. The import page runs the code
+through 「读取并预览」. ``ListGeneratorCodeWindow`` shows the same code and output
+in a window of its own, for long code.
 
 Templates live in two places, both reached through ``ListGeneratorTemplates``:
 the project settings ("本项目") and the installation template library ("所有
-项目"). ``ListGeneratorTemplatesPanel`` lists, shows and deletes them; it is
+项目"). ``ListGeneratorTemplatesPanel`` lists and deletes them and edits their
+name and remark; it is
 used by the "管理模板…" dialog here and, for the installation library only,
 by the cross-project settings page.
 """
@@ -15,7 +18,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import QSize, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QFontDatabase, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -59,6 +62,7 @@ from gui_qt.theme import (
     set_button_role,
     set_label_tone,
     set_tool_button,
+    size_window_to_screen,
 )
 from utils.logger import log_error
 
@@ -121,6 +125,18 @@ class ListGeneratorTemplates:
         else:
             self.templates.save_list_generator(script, overwrite=overwrite)
 
+    def edit(self, scope: str, name: str, *, new_name: str, description: str) -> None:
+        """Change a template's name and remark; its code stays."""
+
+        if scope not in self.available_scopes():
+            raise ConfigurationError(_tr("listgen.scope_unavailable"))
+        change = (
+            self.configuration.edit_list_generator_template
+            if scope == SCOPE_PROJECT
+            else self.templates.edit_list_generator
+        )
+        change(name, new_name=new_name, description=description)
+
     def delete(self, scope: str, name: str) -> bool:
         if scope not in self.available_scopes():
             return False
@@ -141,6 +157,74 @@ def _monospace_edit(parent: QWidget, *, read_only: bool) -> QPlainTextEdit:
     edit.setTabStopDistance(edit.fontMetrics().horizontalAdvance(" ") * 4)
     edit.setReadOnly(read_only)
     return edit
+
+
+def _remark_edit(parent: QWidget, *, lines: int = 3) -> QPlainTextEdit:
+    """A small box for a template's remark; Tab leaves it."""
+
+    edit = QPlainTextEdit(parent)
+    edit.setTabChangesFocus(True)
+    edit.setFixedHeight(edit.fontMetrics().lineSpacing() * lines + 22)
+    edit.setPlaceholderText(_tr("listgen.save.description_placeholder"))
+    protect_user_text(edit, "text")
+    return edit
+
+
+class _CodeAndOutput(QSplitter):
+    """The code above what it printed; the divider between them can be moved.
+
+    With ``source`` it is a second view of the same two texts.
+    """
+
+    OUTPUT_LINES = 12  # The output opens as tall as its text, up to this.
+
+    def __init__(self, parent: QWidget, source: "_CodeAndOutput | None" = None) -> None:
+        super().__init__(Qt.Orientation.Vertical, parent)
+        self.setChildrenCollapsible(False)
+        self._moved = False
+        self.code_edit = _monospace_edit(self, read_only=False)
+        self.code_edit.setMinimumHeight(110)
+        self.output_edit = _monospace_edit(self, read_only=True)
+        self.output_edit.setMinimumHeight(56)
+        if source is not None:
+            self.code_edit.setDocument(source.code_edit.document())
+            self.output_edit.setDocument(source.output_edit.document())
+            self.code_edit.setPlaceholderText(source.code_edit.placeholderText())
+        else:
+            self.output_edit.setMaximumBlockCount(5_000)
+        self.addWidget(self.code_edit)
+        self.addWidget(self.output_edit)
+        self.setStretchFactor(0, 1)
+        self.setStretchFactor(1, 0)
+        self.output_edit.hide()
+        self.splitterMoved.connect(self._remember_moved)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        """The height asked for in a low window; a higher one gives more."""
+
+        hint = super().sizeHint()
+        return QSize(hint.width(), 150 if self.output_edit.isHidden() else 270)
+
+    @Slot(int, int)
+    def _remember_moved(self, _position: int, _index: int) -> None:
+        self._moved = True
+
+    def show_output(self, *, at_end: bool) -> None:
+        """Show the output text if there is any, at its start or its end."""
+
+        text = self.output_edit.toPlainText()
+        first = self.output_edit.isHidden()
+        self.output_edit.setVisible(bool(text))
+        if not text:
+            return
+        if not self._moved or first:
+            lines = max(2, min(self.OUTPUT_LINES, text.count("\n") + 1))
+            wanted = self.output_edit.fontMetrics().lineSpacing() * lines + 20
+            # The code keeps at least half of the room.
+            wanted = min(wanted, max(56, self.height() // 2))
+            self.setSizes([max(1, self.height() - wanted), wanted])
+        bar = self.output_edit.verticalScrollBar()
+        bar.setValue(bar.maximum() if at_end else 0)
 
 
 class SaveListGeneratorTemplateDialog(QDialog):
@@ -170,10 +254,10 @@ class SaveListGeneratorTemplateDialog(QDialog):
         self.name_edit.setObjectName("listGeneratorTemplateName")
         self.name_edit.setPlaceholderText(_tr("listgen.save.name_placeholder"))
         protect_user_text(self.name_edit, "text")
-        self.description_edit = QLineEdit(description, self)
+        self.description_edit = _remark_edit(self)
         self.description_edit.setObjectName("listGeneratorTemplateDescription")
-        self.description_edit.setPlaceholderText(_tr("listgen.save.description_placeholder"))
-        protect_user_text(self.description_edit, "text")
+        self.description_edit.setPlainText(description)
+        self._description_given = bool(description)
         form.addRow(_tr("listgen.save.name"), self.name_edit)
         form.addRow(_tr("listgen.save.description"), self.description_edit)
         scope_row = QHBoxLayout()
@@ -205,7 +289,7 @@ class SaveListGeneratorTemplateDialog(QDialog):
         self.buttons.accepted.connect(self.save)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
-        self.resize(460, self.sizeHint().height())
+        self.resize(520, self.sizeHint().height())
 
     def selected_scope(self) -> str | None:
         for scope, button in self.scope_buttons.items():
@@ -234,9 +318,14 @@ class SaveListGeneratorTemplateDialog(QDialog):
             self.set_error(_tr("listgen.scope_unavailable"))
             return False
         try:
-            named = self.script.named(self.name_edit.text(), self.description_edit.text())
+            named = self.script.named(
+                self.name_edit.text(), self.description_edit.toPlainText()
+            )
             existing = self.store.find(scope, named.name)
             overwrite = existing is not None
+            if overwrite and not named.description and not self._description_given:
+                # The stored remark was never shown here, so it is not dropped.
+                named = named.named(named.name, existing.description)
             if overwrite and not self._confirm_overwrite(scope, existing.name):
                 return False
             self.store.save(scope, named, overwrite=overwrite)
@@ -249,10 +338,11 @@ class SaveListGeneratorTemplateDialog(QDialog):
 
 
 class ListGeneratorTemplatesPanel(QWidget):
-    """List saved list-making code by scope; show it, delete it, maybe load it."""
+    """List saved list-making code by scope; edit its name and remark, delete it,
+    maybe load it."""
 
     loadRequested = Signal(object)  # ListGeneratorScript
-    changed = Signal()
+    templateChanged = Signal(str, str, str)  # scope, name before, name now ("" = deleted)
 
     NAME_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 
@@ -297,31 +387,60 @@ class ListGeneratorTemplatesPanel(QWidget):
         splitter.setChildrenCollapsible(False)
         self.template_list = QListWidget(splitter)
         self.template_list.setObjectName("listGeneratorTemplateList")
+        # Long names wrap instead of running out of the list.
+        self.template_list.setWordWrap(True)
+        self.template_list.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.template_list.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.template_list.setMinimumWidth(200)
         protect_user_text(self.template_list, "items")
         detail = QWidget(splitter)
         detail_layout = QVBoxLayout(detail)
         detail_layout.setContentsMargins(0, 0, 0, 0)
-        self.description_label = QLabel("", detail)
-        self.description_label.setObjectName("listGeneratorTemplateDescriptionLabel")
-        self.description_label.setWordWrap(True)
-        protect_user_text(self.description_label, "text")
-        detail_layout.addWidget(self.description_label)
+        form = QFormLayout()
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self.name_label = QLabel(detail)
+        self.name_edit = QLineEdit(detail)
+        self.name_edit.setObjectName("listGeneratorTemplateEditName")
+        protect_user_text(self.name_edit, "text")
+        self.description_label = QLabel(detail)
+        self.description_edit = _remark_edit(detail)
+        self.description_edit.setObjectName("listGeneratorTemplateEditDescription")
+        self.name_label.setBuddy(self.name_edit)
+        self.description_label.setBuddy(self.description_edit)
+        form.addRow(self.name_label, self.name_edit)
+        form.addRow(self.description_label, self.description_edit)
+        detail_layout.addLayout(form)
         self.code_view = _monospace_edit(detail, read_only=True)
         self.code_view.setObjectName("listGeneratorTemplateCode")
         detail_layout.addWidget(self.code_view, 1)
         splitter.addWidget(self.template_list)
         splitter.addWidget(detail)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([280, 620])
         layout.addWidget(splitter, 1)
 
+        self.error_label = QLabel("", self)
+        self.error_label.setObjectName("listGeneratorTemplatesError")
+        self.error_label.setWordWrap(True)
+        set_label_tone(self.error_label, "error")
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
+
         actions = QHBoxLayout()
-        actions.addStretch(1)
         self.delete_button = QPushButton(self)
         self.delete_button.setObjectName("listGeneratorTemplateDelete")
         set_tool_button(self.delete_button, "trash")
         self.delete_button.clicked.connect(self.delete_selected)
         actions.addWidget(self.delete_button)
+        actions.addStretch(1)
+        self.save_button = QPushButton(self)
+        self.save_button.setObjectName("listGeneratorTemplateSaveChanges")
+        set_button_role(self.save_button, "secondary")
+        self.save_button.clicked.connect(self.save_changes)
+        actions.addWidget(self.save_button)
         self.load_button = QPushButton(self)
         self.load_button.setObjectName("listGeneratorTemplateLoad")
         set_button_role(self.load_button, "primary")
@@ -330,7 +449,10 @@ class ListGeneratorTemplatesPanel(QWidget):
         actions.addWidget(self.load_button)
         layout.addLayout(actions)
 
-        self.template_list.currentRowChanged.connect(lambda _row: self._show_selected())
+        self._shown: ListGeneratorScript | None = None
+        self.name_edit.textChanged.connect(self._sync_actions)
+        self.description_edit.textChanged.connect(self._sync_actions)
+        self.template_list.currentRowChanged.connect(lambda _row: self._selection_changed())
         self.template_list.itemDoubleClicked.connect(lambda _item: self.load_selected())
         get_or_create_language_controller().languageChanged.connect(self.retranslate_ui)
         self.retranslate_ui()
@@ -342,12 +464,16 @@ class ListGeneratorTemplatesPanel(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802
         # Templates may have been saved elsewhere (the import page) meanwhile.
-        self.refresh()
+        if not self.has_edits():
+            self.refresh()
         super().showEvent(event)
 
     def set_scope(self, scope: str) -> None:
         if scope not in self.scopes:
             raise ValueError(f"unknown template scope: {scope}")
+        if scope != self._scope and not self.leave_edits():
+            self.scope_buttons[self._scope].setChecked(True)
+            return
         self._scope = scope
         self.refresh()
 
@@ -355,6 +481,10 @@ class ListGeneratorTemplatesPanel(QWidget):
     def retranslate_ui(self, *_args) -> None:
         for scope, button in self.scope_buttons.items():
             button.setText(scope_label(scope))
+        self.name_label.setText(_tr("listgen.save.name"))
+        self.description_label.setText(_tr("listgen.save.description"))
+        self.description_edit.setPlaceholderText(_tr("listgen.save.description_placeholder"))
+        self.save_button.setText(_tr("listgen.manage.save"))
         self.delete_button.setText(_tr("listgen.manage.delete"))
         self.load_button.setText(_tr("listgen.manage.load"))
         self.code_view.setPlaceholderText(_tr("listgen.manage.select"))
@@ -373,7 +503,10 @@ class ListGeneratorTemplatesPanel(QWidget):
             scripts = ()
             self._error = str(exc)
         for script in scripts:
-            item = QListWidgetItem(f"{script.name}  ·  {LANGUAGE_LABELS[script.language]}")
+            # No-break spaces: a long name wraps, the language is not left alone.
+            item = QListWidgetItem(
+                f"{script.name}\u00a0·\u00a0{LANGUAGE_LABELS[script.language]}"
+            )
             item.setData(self.NAME_ROLE, script.name)
             item.setToolTip(script.description or script.name)
             self.template_list.addItem(item)
@@ -407,11 +540,97 @@ class ListGeneratorTemplatesPanel(QWidget):
 
     def _show_selected(self) -> None:
         script = self.selected_script()
-        self.description_label.setText(script.description if script else "")
-        self.description_label.setVisible(bool(script and script.description))
+        self._shown = script
+        self.set_error("")
+        self.name_edit.setText(script.name if script else "")
+        self.description_edit.setPlainText(script.description if script else "")
         self.code_view.setPlainText(script.code if script else "")
-        self.delete_button.setEnabled(script is not None)
-        self.load_button.setEnabled(script is not None)
+        for widget in (self.name_edit, self.description_edit):
+            widget.setEnabled(script is not None)
+        self._sync_actions()
+
+    @Slot()
+    def _sync_actions(self) -> None:
+        self.delete_button.setEnabled(self._shown is not None)
+        self.load_button.setEnabled(self._shown is not None)
+        self.save_button.setEnabled(self.has_edits())
+
+    def set_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.setVisible(bool(message))
+
+    # ---- name and remark ---------------------------------------------------
+
+    def has_edits(self) -> bool:
+        """Whether the shown name or remark differs from the stored one."""
+
+        shown = self._shown
+        return shown is not None and (
+            self.name_edit.text().strip(), self.description_edit.toPlainText().strip()
+        ) != (shown.name, shown.description)
+
+    @Slot()
+    def save_changes(self) -> bool:
+        """Store the shown name and remark; False when nothing was stored."""
+
+        if not self.has_edits():
+            return False
+        before, name = self._shown.name, self.name_edit.text().strip()
+        try:
+            self.store.edit(
+                self._scope, before, new_name=name,
+                description=self.description_edit.toPlainText(),
+            )
+        except _template_errors() as exc:
+            self.set_error(translate_ui_text(str(exc)))
+            return False
+        self.refresh(select=name)
+        self.templateChanged.emit(self._scope, before, name)
+        return True
+
+    def discard_edits(self) -> None:
+        self._show_selected()
+
+    def _ask_unsaved(self) -> QMessageBox.StandardButton:
+        return QMessageBox.question(
+            self,
+            _tr("listgen.manage.unsaved_title"),
+            _tr("listgen.manage.unsaved", name=self._shown.name),
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+
+    def leave_edits(self) -> bool:
+        """Before another template is shown: save or drop edits, or stay (False)."""
+
+        if not self.has_edits():
+            return True
+        answer = self._ask_unsaved()
+        if answer == QMessageBox.StandardButton.Save:
+            return self.save_changes()
+        if answer == QMessageBox.StandardButton.Discard:
+            self.discard_edits()
+            return True
+        return False
+
+    def _selection_changed(self) -> None:
+        if not self.has_edits():
+            self._show_selected()
+            return
+        chosen, shown = self.selected_name(), self._shown.name
+        # The edited template stays selected while the question is open.
+        self._select(shown)
+        if self.leave_edits():
+            self.refresh(select=chosen)
+
+    def _select(self, name: str) -> None:
+        self.template_list.blockSignals(True)
+        for row in range(self.template_list.count()):
+            if self.template_list.item(row).data(self.NAME_ROLE) == name:
+                self.template_list.setCurrentRow(row)
+        self.template_list.blockSignals(False)
 
     def _confirm_delete(self, name: str) -> bool:
         answer = QMessageBox.question(
@@ -431,25 +650,26 @@ class ListGeneratorTemplatesPanel(QWidget):
         try:
             deleted = self.store.delete(self._scope, name)
         except _template_errors() as exc:
-            self._error = str(exc)
-            self._update_message()
+            self.set_error(translate_ui_text(str(exc)))
             return False
         self.refresh()
         if deleted:
-            self.changed.emit()
+            self.templateChanged.emit(self._scope, name, "")
         return deleted
 
     @Slot()
     def load_selected(self) -> bool:
+        if not self.loadable or not self.leave_edits():
+            return False
         script = self.selected_script()
-        if script is None or not self.loadable:
+        if script is None:
             return False
         self.loadRequested.emit(script)
         return True
 
 
 class ListGeneratorTemplatesDialog(QDialog):
-    """Both template scopes with load and delete, opened from the editor."""
+    """Both template scopes with edit, load and delete, opened from the editor."""
 
     def __init__(
         self,
@@ -471,7 +691,66 @@ class ListGeneratorTemplatesDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.panel.loadRequested.connect(lambda _script: self.accept())
-        self.resize(760, 460)
+        self.resize(940, 620)
+
+    def reject(self) -> None:
+        # Also reached by Esc and by the window's close button.
+        if self.panel.leave_edits():
+            super().reject()
+
+    def close_without_asking(self) -> None:
+        self.panel.discard_edits()
+        super().reject()
+
+
+class ListGeneratorCodeWindow(QDialog):
+    """The editor's code and output in a large window; the same text, not a copy."""
+
+    def __init__(self, editor: "ListGeneratorEditor") -> None:
+        super().__init__(editor)
+        make_independent(self)
+        self.editor = editor
+        self.setObjectName("listGeneratorCodeWindow")
+        layout = QVBoxLayout(self)
+        layout.setSpacing(CONTROL_SPACING)
+        self.pane = _CodeAndOutput(self, editor.pane)
+        self.pane.code_edit.setObjectName("listGeneratorWindowCode")
+        self.pane.output_edit.setObjectName("listGeneratorWindowOutput")
+        layout.addWidget(self.pane, 1)
+        row = QHBoxLayout()
+        self.status_label = QLabel(self)
+        self.status_label.setProperty("role", "secondary")
+        self.status_label.setWordWrap(True)
+        row.addWidget(self.status_label, 1)
+        self.stop_button = QPushButton(self)
+        set_button_role(self.stop_button, "quiet")
+        self.stop_button.clicked.connect(editor.stopRequested)
+        row.addWidget(self.stop_button)
+        self.run_button = QPushButton(self)
+        set_button_role(self.run_button, "primary")
+        self.run_button.setAutoDefault(False)
+        self.run_button.clicked.connect(editor.runRequested)
+        row.addWidget(self.run_button)
+        layout.addLayout(row)
+        editor.add_run_shortcuts(self.pane.code_edit)
+        self.pane.code_edit.textChanged.connect(self.sync)
+        self.sync()
+        size_window_to_screen(self, width_ratio=0.7, height_ratio=0.8)
+
+    @Slot()
+    def sync(self) -> None:
+        """Follow the editor: language, title, running state and status."""
+
+        editor = self.editor
+        self.setWindowTitle(editor.window_title())
+        self.pane.code_edit.setPlaceholderText(editor.code_edit.placeholderText())
+        self.pane.code_edit.setReadOnly(editor.running)
+        self.status_label.setText(editor.status_label.text())
+        self.run_button.setText(_tr("listgen.window.run"))
+        self.run_button.setEnabled(not editor.running and bool(editor.code().strip()))
+        self.stop_button.setText(editor.stop_button.text())
+        self.stop_button.setEnabled(editor.stop_button.isEnabled())
+        self.stop_button.setVisible(editor.running)
 
 
 class ListGeneratorEditor(QWidget):
@@ -492,9 +771,12 @@ class ListGeneratorEditor(QWidget):
         self._language = "python"
         self._buffers = {"python": "", "shell": ""}
         self._running = False
-        self._loaded_template: tuple[str, str] | None = None  # (name, code)
+        self._output_at_end = False
+        # The template the code came from: (its scope if known, the template).
+        self._loaded: tuple[str | None, ListGeneratorScript] | None = None
         self.save_dialog: SaveListGeneratorTemplateDialog | None = None
         self.templates_dialog: ListGeneratorTemplatesDialog | None = None
+        self.code_window: ListGeneratorCodeWindow | None = None
         self.setObjectName("listGeneratorEditor")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -523,7 +805,10 @@ class ListGeneratorEditor(QWidget):
         self.templates_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.templates_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         set_tool_button(self.templates_button, "layers")
+        self.templates_button.setMinimumWidth(200)
+        protect_user_text(self.templates_button, "text", "toolTip")
         self.templates_menu = QMenu(self.templates_button)
+        self.templates_menu.setToolTipsVisible(True)
         self.templates_menu.aboutToShow.connect(self._fill_templates_menu)
         self.templates_button.setMenu(self.templates_menu)
         toolbar.addWidget(self.templates_button)
@@ -543,6 +828,11 @@ class ListGeneratorEditor(QWidget):
         self.stop_button.clicked.connect(self.stopRequested)
         self.stop_button.hide()
         toolbar.addWidget(self.stop_button)
+        self.window_button = QPushButton(self)
+        self.window_button.setObjectName("listGeneratorWindowButton")
+        set_tool_button(self.window_button, "open-external")
+        self.window_button.clicked.connect(lambda _checked=False: self.open_code_window())
+        toolbar.addWidget(self.window_button)
         layout.addLayout(toolbar)
 
         self.hint_label = QLabel("", self)
@@ -552,11 +842,22 @@ class ListGeneratorEditor(QWidget):
         self.hint_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.hint_label)
 
-        self.code_edit = _monospace_edit(self, read_only=False)
+        self.remark_label = QLabel("", self)
+        self.remark_label.setObjectName("listGeneratorLoadedRemark")
+        self.remark_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.remark_label.setProperty("role", "secondary")
+        self.remark_label.setWordWrap(True)
+        protect_user_text(self.remark_label, "text")
+        self.remark_label.hide()
+        layout.addWidget(self.remark_label)
+
+        self.pane = _CodeAndOutput(self)
+        self.pane.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.code_edit = self.pane.code_edit
         self.code_edit.setObjectName("listGeneratorCode")
-        self.code_edit.setMinimumHeight(150)
-        self.code_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        layout.addWidget(self.code_edit, 1)
+        self.output_edit = self.pane.output_edit
+        self.output_edit.setObjectName("listGeneratorOutput")
+        layout.addWidget(self.pane, 1)
 
         self.status_label = QLabel("", self)
         self.status_label.setObjectName("listGeneratorStatus")
@@ -564,20 +865,13 @@ class ListGeneratorEditor(QWidget):
         self.status_label.setWordWrap(True)
         self.status_label.hide()
         layout.addWidget(self.status_label)
-        self.output_edit = _monospace_edit(self, read_only=True)
-        self.output_edit.setObjectName("listGeneratorOutput")
-        self.output_edit.setMaximumBlockCount(5_000)
-        self.output_edit.hide()
-        layout.addWidget(self.output_edit)
-
-        for sequence in ("Ctrl+Return", "Ctrl+Enter"):
-            shortcut = QShortcut(QKeySequence(sequence), self.code_edit)
-            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-            shortcut.activated.connect(self.runRequested)
+        self.add_run_shortcuts(self.code_edit)
+        self.code_edit.textChanged.connect(self._sync_loaded_template)
         install_field_help(self.language_track, "help.import.code_language")
         install_field_help(self.templates_button, "help.import.code_templates")
         install_field_help(self.constants_button, "help.import.code_constants")
         install_field_help(self.code_edit, "help.import.code")
+        install_field_help(self.window_button, "help.import.code_window")
         get_or_create_language_controller().languageChanged.connect(self.retranslate_ui)
         self.python_button.setChecked(True)
         self.retranslate_ui()
@@ -587,6 +881,68 @@ class ListGeneratorEditor(QWidget):
     @property
     def language(self) -> str:
         return self._language
+
+    @property
+    def running(self) -> bool:
+        return self._running
+
+    def add_run_shortcuts(self, edit: QPlainTextEdit) -> None:
+        for sequence in ("Ctrl+Return", "Ctrl+Enter"):
+            shortcut = QShortcut(QKeySequence(sequence), edit)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(self.runRequested)
+
+    def _set_status(self, text: str) -> None:
+        self.status_label.setText(text)
+        self.status_label.setVisible(bool(text))
+        self._sync_window()
+
+    def _sync_window(self) -> None:
+        if self.code_window is not None:
+            self.code_window.sync()
+
+    def loaded_template(self) -> ListGeneratorScript | None:
+        """The template the shown code came from; ``None`` for own code."""
+
+        if self._loaded is None or not self.code().strip():
+            return None
+        script = self._loaded[1]
+        return script if script.language == self._language else None
+
+    @Slot()
+    def _sync_loaded_template(self) -> None:
+        """Name the loaded template on its button, with its remark below."""
+
+        script = self.loaded_template()
+        if script is None:
+            text, tip, remark = _tr("listgen.templates"), "", ""
+        else:
+            name = self.templates_button.fontMetrics().elidedText(
+                script.name, Qt.TextElideMode.ElideRight, 300
+            )
+            changed = script.code != self.code()
+            text = _tr(
+                "listgen.templates.changed" if changed else "listgen.templates.loaded",
+                name=name,
+            )
+            tip = "\n".join(part for part in (script.name, script.description) if part)
+            # One line here; the tooltip has the whole remark.
+            first, _newline, more = script.description.partition("\n")
+            if more:
+                first += " …"
+            remark = _tr("listgen.templates.remark", text=first) if first else ""
+        self.templates_button.setText(text)
+        self.templates_button.setToolTip(tip)
+        self.remark_label.setText(remark)
+        self.remark_label.setVisible(bool(remark))
+        self._sync_window()
+
+    def window_title(self) -> str:
+        script = self.loaded_template()
+        parts = [_tr("listgen.window.title"), LANGUAGE_LABELS[self._language]]
+        if script is not None:
+            parts.append(script.name)
+        return " · ".join(parts)
 
     def code(self) -> str:
         return self.code_edit.toPlainText()
@@ -604,8 +960,9 @@ class ListGeneratorEditor(QWidget):
 
         language = LANGUAGE_LABELS[self._language]
         code = self.code()
-        if self._loaded_template is not None and self._loaded_template[1] == code:
-            label = _tr("journal.source.code_template", language=language, name=self._loaded_template[0])
+        template = self.loaded_template()
+        if template is not None and template.code == code:
+            label = _tr("journal.source.code_template", language=language, name=template.name)
         else:
             label = _tr("journal.source.code", language=language)
         detail = code.strip()
@@ -640,15 +997,16 @@ class ListGeneratorEditor(QWidget):
         self.stop_button.setEnabled(self._running)
         self.stop_button.setText(_tr("listgen.stop"))
         if self._running:
-            self.status_label.setText(_tr("listgen.running"))
-            self.status_label.show()
+            self._set_status(_tr("listgen.running"))
         elif self.status_label.text() == _tr("listgen.running"):
             # The run ended without a result to show (e.g. a settings error).
             self.clear_result()
+        self._sync_window()
 
     def set_stopping(self) -> None:
         self.stop_button.setEnabled(False)
         self.stop_button.setText(_tr("python.stopping"))
+        self._sync_window()
 
     def show_result(self, result: ListGeneratorResult) -> None:
         """Show what the last run printed and how it ended."""
@@ -668,30 +1026,28 @@ class ListGeneratorEditor(QWidget):
             )
         else:
             status = _tr("listgen.result.failed", language=language, seconds=seconds)
-        self.status_label.setText(status)
-        self.status_label.show()
+        self._set_status(status)
         parts = [translate_ui_text(note) for note in result.notes]
         if result.output.strip():
             parts.append(result.output.rstrip())
         if result.error and not result.cancelled:
             # The full error (a traceback for Python) sits next to the code.
             parts.append(translate_ui_text(result.error.rstrip()))
-        text = "\n".join(parts)
-        self.output_edit.setPlainText(text)
-        # As tall as the output, up to about eight lines (then it scrolls).
-        lines = max(2, min(8, text.count("\n") + 1))
-        self.output_edit.setFixedHeight(
-            self.output_edit.fontMetrics().lineSpacing() * lines
-            + 2 * self.output_edit.frameWidth()
-            + 16
-        )
-        self.output_edit.setVisible(bool(parts))
+        self.output_edit.setPlainText("\n".join(parts))
+        # An error is the last thing printed; everything else reads from the top.
+        self._output_at_end = bool(result.error) and not result.cancelled
+        for pane in self._panes():
+            pane.show_output(at_end=self._output_at_end)
+
+    def _panes(self) -> tuple[_CodeAndOutput, ...]:
+        window = self.code_window
+        return (self.pane,) if window is None else (self.pane, window.pane)
 
     def clear_result(self) -> None:
-        self.status_label.clear()
-        self.status_label.hide()
+        self._set_status("")
         self.output_edit.clear()
-        self.output_edit.hide()
+        for pane in self._panes():
+            pane.output_edit.hide()
 
     # ---- menus -------------------------------------------------------------
 
@@ -699,8 +1055,14 @@ class ListGeneratorEditor(QWidget):
         menu = self.templates_menu
         menu.clear()
         for scope in self.store.available_scopes():
-            header = menu.addSection(scope_label(scope))
+            # A plain disabled entry: the style sheet draws no section titles.
+            if menu.actions():
+                menu.addSeparator()
+            header = menu.addAction(scope_label(scope))
             header.setEnabled(False)
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
             try:
                 scripts = self.store.scripts(scope)
             except _template_errors() as exc:
@@ -715,7 +1077,7 @@ class ListGeneratorEditor(QWidget):
                 protect_user_text(action, "text", "toolTip")
                 action.setToolTip(script.description or script.name)
                 action.triggered.connect(
-                    lambda _checked=False, value=script: self.load_template(value)
+                    lambda _checked=False, value=script, where=scope: self.load_template(value, where)
                 )
         menu.addSeparator()
         save = menu.addAction(_tr("listgen.templates.save"))
@@ -779,7 +1141,7 @@ class ListGeneratorEditor(QWidget):
         )
         return answer == QMessageBox.StandardButton.Yes
 
-    def load_template(self, script: ListGeneratorScript) -> bool:
+    def load_template(self, script: ListGeneratorScript, scope: str | None = None) -> bool:
         if self._running:
             return False
         if script.language != self._language:
@@ -787,8 +1149,9 @@ class ListGeneratorEditor(QWidget):
         current = self.code().strip()
         if current and current != script.code.strip() and not self._confirm_replace(script.name):
             return False
+        self._loaded = (scope, script)
         self.set_code(script.code)
-        self._loaded_template = (script.name, script.code)
+        self._sync_loaded_template()
         self.clear_result()
         return True
 
@@ -798,37 +1161,94 @@ class ListGeneratorEditor(QWidget):
         except ListGeneratorError:
             return None
         name = description = ""
-        if self._loaded_template is not None:
-            name = self._loaded_template[0]
+        scope = None
+        if self.loaded_template() is not None:
+            scope, template = self._loaded
+            name, description = template.name, template.description
         if self.save_dialog is not None:
             self.save_dialog.close()
         dialog = SaveListGeneratorTemplateDialog(
-            self.store, script, self, name=name, description=description,
+            self.store, script, self, name=name, description=description, scope=scope,
         )
         dialog.saved.connect(self._template_saved)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.destroyed.connect(lambda _obj=None: setattr(self, "save_dialog", None))
+        dialog.finished.connect(lambda _result: setattr(self, "save_dialog", None))
         self.save_dialog = dialog
         show_window(dialog)
         return dialog
 
     @Slot(str, str)
     def _template_saved(self, scope: str, name: str) -> None:
-        self._loaded_template = (name, self.code())
-        self.status_label.setText(
-            _tr("listgen.save.done", name=name, scope=scope_label(scope))
-        )
-        self.status_label.show()
+        self._loaded = (scope, self.store.find(scope, name))
+        self._sync_loaded_template()
+        self._set_status(_tr("listgen.save.done", name=name, scope=scope_label(scope)))
+
+    @Slot(str, str, str)
+    def _template_changed(self, scope: str, before: str, name: str) -> None:
+        """The loaded template was renamed, got another remark or was deleted."""
+
+        if self._loaded is None or self._loaded[0] != scope or self._loaded[1].name != before:
+            return
+        stored = self.store.find(scope, name) if name else None
+        self._loaded = None if stored is None else (scope, stored)
+        self._sync_loaded_template()
+
+    def open_code_window(self) -> ListGeneratorCodeWindow:
+        if self.code_window is None:
+            window = ListGeneratorCodeWindow(self)
+            window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            window.finished.connect(lambda _result: setattr(self, "code_window", None))
+            self.code_window = window
+        show_window(self.code_window)
+        self.code_window.pane.show_output(at_end=self._output_at_end)
+        self.code_window.pane.code_edit.setFocus()
+        return self.code_window
+
+    def project_changed(self) -> None:
+        """Another project is open: let go of the last one's templates.
+
+        Its template windows would save into the new project.
+        """
+
+        self._close(self.save_dialog, self.templates_dialog)
+        if self._loaded is not None and self._loaded[0] != SCOPE_INSTALLATION:
+            self._loaded = None
+            self._sync_loaded_template()
+
+    def close_windows(self) -> None:
+        self._close(self.save_dialog, self.templates_dialog, self.code_window)
+
+    @staticmethod
+    def _close(*dialogs: QDialog | None) -> None:
+        """Close windows without asking about unsaved edits."""
+
+        for dialog in dialogs:
+            if dialog is None:
+                continue
+            try:
+                if isinstance(dialog, ListGeneratorTemplatesDialog):
+                    dialog.close_without_asking()
+                else:
+                    dialog.reject()
+            except RuntimeError:  # already deleted on close
+                pass
 
     def open_templates_dialog(self) -> ListGeneratorTemplatesDialog | None:
         if not self.store.available_scopes():
             return None
-        if self.templates_dialog is not None:
-            self.templates_dialog.close()
-        dialog = ListGeneratorTemplatesDialog(self.store, self)
-        dialog.panel.loadRequested.connect(self.load_template)
+        if self.templates_dialog is not None and self.templates_dialog.isVisible():
+            show_window(self.templates_dialog)
+            return self.templates_dialog
+        scope, script = self._loaded or (None, None)
+        dialog = ListGeneratorTemplatesDialog(self.store, self, scope=scope)
+        if scope is not None:
+            dialog.panel.refresh(select=script.name)
+        dialog.panel.loadRequested.connect(
+            lambda script, panel=dialog.panel: self.load_template(script, panel.scope)
+        )
+        dialog.panel.templateChanged.connect(self._template_changed)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.destroyed.connect(lambda _obj=None: setattr(self, "templates_dialog", None))
+        dialog.finished.connect(lambda _result: setattr(self, "templates_dialog", None))
         self.templates_dialog = dialog
         show_window(dialog)
         return dialog
@@ -838,10 +1258,11 @@ class ListGeneratorEditor(QWidget):
     def _retranslate_language_texts(self) -> None:
         self.hint_label.setText(_tr(f"listgen.hint.{self._language}"))
         self.code_edit.setPlaceholderText(_tr(f"listgen.placeholder.{self._language}"))
+        self._sync_loaded_template()
 
     @Slot()
     def retranslate_ui(self, *_args) -> None:
-        self.templates_button.setText(_tr("listgen.templates"))
+        self.window_button.setText(_tr("listgen.window.open"))
         self.constants_button.setText(_tr("listgen.constants"))
         self.stop_button.setText(_tr("listgen.stop"))
         self.language_track.setAccessibleName(_tr("listgen.language"))
@@ -851,6 +1272,7 @@ class ListGeneratorEditor(QWidget):
 
 
 __all__ = [
+    "ListGeneratorCodeWindow",
     "ListGeneratorEditor",
     "ListGeneratorTemplates",
     "ListGeneratorTemplatesDialog",

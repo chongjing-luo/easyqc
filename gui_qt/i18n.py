@@ -1223,6 +1223,206 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         ),
     },
     "cross.language_tab": {"zh_CN": "语言", "en": "Language"},
+    "environment.tab": {"zh_CN": "环境变量", "en": "Environment"},
+    "environment.intro": {
+        "zh_CN": (
+            "查看器和 Shell 命令启动时得到的环境变量（PATH、FSLDIR、FREESURFER_HOME 等）。按自动读取、环境文件、代码的顺序执行，"
+            "后面的覆盖前面的；只影响外部命令，不影响 EasyQC 自己。只保存在本机，对所有项目生效。"
+        ),
+        "en": (
+            "The environment variables viewers and Shell commands are started with (PATH, FSLDIR, "
+            "FREESURFER_HOME …). The automatic step, the environment file and the code run in this order, each going over the one before. "
+            "Only external commands are affected, not EasyQC itself. Kept on this computer, for all projects."
+        ),
+    },
+    "environment.automatic_group": {"zh_CN": "1. 自动读取", "en": "1. Automatic"},
+    "environment.enable": {
+        "zh_CN": "让外部命令使用终端里的环境变量",
+        "en": "Give external commands the environment variables of your terminal",
+    },
+    "environment.hint.posix": {
+        "zh_CN": (
+            "默认勾选：EasyQC 启动时在后台运行你的 shell，由它自己决定读哪些设置文件"
+            "（~/.bashrc、~/.profile、~/.bash_profile、~/.zshrc 等）。终端里能用的程序，从桌面图标启动时也能找到。"
+            "改了这些文件之后点「重新读取」。"
+        ),
+        "en": (
+            "Checked by default: when EasyQC starts it runs your shell in the background and leaves it to "
+            "the shell which files it reads (~/.bashrc, ~/.profile, ~/.bash_profile, ~/.zshrc …). Programs that "
+            "work in a terminal are then found too when EasyQC was opened from a desktop icon. After changing "
+            "these files, click “Read again”."
+        ),
+    },
+    "environment.hint.windows": {
+        "zh_CN": (
+            "默认勾选：读取 Windows 里保存的系统和用户环境变量。在系统设置里新增变量或 PATH 目录之后点「重新读取」，"
+            "不用重启 EasyQC；改了已有变量的值要重启 EasyQC 才生效。"
+        ),
+        "en": (
+            "Checked by default: reads the system and user environment variables saved in Windows. After adding a "
+            "variable or a PATH folder in the system settings, click “Read again” instead of restarting EasyQC; a "
+            "changed value of an existing variable needs a restart."
+        ),
+    },
+    "environment.reload": {"zh_CN": "重新读取", "en": "Read again"},
+    "environment.show": {"zh_CN": "查看变量…", "en": "Show variables…"},
+    "environment.custom_group": {
+        "zh_CN": "2. 环境文件和代码（可选）",
+        "en": "2. Environment file and code (optional)",
+    },
+    "environment.custom_hint": {
+        "zh_CN": (
+            "自动读取缺了什么，在这里补。先执行环境文件，再执行代码；点「应用」才执行。"
+            "代码以你的权限在本机执行，并以明文保存，不要写密码。"
+        ),
+        "en": (
+            "Add here what the automatic step misses. The environment file runs first, then the code, when you "
+            "click “Apply”. The code runs with your rights on this computer and is stored as plain text: do not "
+            "put passwords in it."
+        ),
+    },
+    "environment.file": {"zh_CN": "环境文件", "en": "Environment file"},
+    "environment.file_placeholder.posix": {
+        "zh_CN": "例如 /opt/lab/env.sh；~/.bashrc 等已由第 1 步读取，不用填",
+        "en": "e.g. /opt/lab/env.sh; ~/.bashrc and the like are read in step 1",
+    },
+    "environment.file_placeholder.windows": {
+        "zh_CN": "例如 D:\\lab\\env.bat（.bat 或 .cmd）",
+        "en": "e.g. D:\\lab\\env.bat (.bat or .cmd)",
+    },
+    "environment.browse": {"zh_CN": "浏览…", "en": "Browse…"},
+    "environment.choose_file": {"zh_CN": "选择环境文件", "en": "Choose an environment file"},
+    "environment.code": {"zh_CN": "代码", "en": "Code"},
+    "environment.code_placeholder.posix": {
+        "zh_CN": (
+            "例如：\n"
+            "export FREESURFER_HOME=/opt/freesurfer\n"
+            "export PATH=\"$FREESURFER_HOME/bin:$PATH\"\n"
+            "module load fsl"
+        ),
+        "en": (
+            "For example:\n"
+            "export FREESURFER_HOME=/opt/freesurfer\n"
+            "export PATH=\"$FREESURFER_HOME/bin:$PATH\"\n"
+            "module load fsl"
+        ),
+    },
+    "environment.code_placeholder.windows": {
+        "zh_CN": (
+            "例如：\n"
+            "set \"PATH=D:\\MRIcroGL;%PATH%\"\n"
+            "call D:\\miniconda3\\condabin\\conda.bat activate fsleyes"
+        ),
+        "en": (
+            "For example:\n"
+            "set \"PATH=D:\\MRIcroGL;%PATH%\"\n"
+            "call D:\\miniconda3\\condabin\\conda.bat activate fsleyes"
+        ),
+    },
+    "environment.apply": {"zh_CN": "应用", "en": "Apply"},
+    "environment.discard": {"zh_CN": "放弃修改", "en": "Discard changes"},
+    "environment.unapplied": {"zh_CN": "有未应用的修改", "en": "Changes not applied yet"},
+    "environment.output": {"zh_CN": "输出", "en": "Output"},
+    "environment.custom.running": {"zh_CN": "正在执行…", "en": "Running…"},
+    "environment.custom.ready": {
+        "zh_CN": "已生效，改动了 {count} 个变量：{names}",
+        "en": "In effect; {count} variables changed: {names}",
+    },
+    "environment.custom.ready_none": {
+        "zh_CN": "已执行，没有改动任何变量。变量前面要写 {keyword}。",
+        "en": "Run, but no variable changed. Variables need {keyword} in front.",
+    },
+    "environment.custom.stage.file": {"zh_CN": "环境文件", "en": "the environment file"},
+    "environment.custom.stage.code": {"zh_CN": "代码", "en": "the code"},
+    "environment.custom.stage.both": {"zh_CN": "环境文件和代码", "en": "the environment file and the code"},
+    "environment.custom.no_file": {
+        "zh_CN": "没有生效：找不到环境文件。",
+        "en": "Not in effect: the environment file was not found.",
+    },
+    "environment.custom.timeout": {
+        "zh_CN": "没有生效：{stage}超过 {seconds} 秒没有执行完。",
+        "en": "Not in effect: {stage} took longer than {seconds} seconds.",
+    },
+    "environment.custom.error": {
+        "zh_CN": "没有生效：{stage}执行出错，见下面的输出。",
+        "en": "Not in effect: {stage} ended with an error; see the output below.",
+    },
+    "environment.custom.no_result": {
+        "zh_CN": "没有生效：{stage}中途退出了 shell（例如写了 exit）。",
+        "en": "Not in effect: {stage} ended the shell early (for example with exit).",
+    },
+    "environment.custom.no_shell": {
+        "zh_CN": "没有生效：找不到可以执行它的 shell。",
+        "en": "Not in effect: no shell was found to run it.",
+    },
+    "environment.custom.previous_kept": {
+        "zh_CN": "继续使用上一次生效的结果。",
+        "en": "The last result that worked stays in use.",
+    },
+    "environment.status.off": {
+        "zh_CN": "没有自动读取：外部命令从 EasyQC 启动时已有的变量开始。",
+        "en": "Not read automatically: external commands start from the variables EasyQC was started with.",
+    },
+    "environment.status.reading": {"zh_CN": "正在读取…", "en": "Reading…"},
+    "environment.status.ready": {
+        "zh_CN": "已从 {shell} 读取，{count} 个变量与 EasyQC 启动时不同。",
+        "en": "Read from {shell}; {count} variables differ from those EasyQC was started with.",
+    },
+    "environment.status.ready_terminal": {
+        "zh_CN": "已从 {shell} 读取。EasyQC 是从终端启动的：以那个终端里的变量为准，只补上缺少的，涉及 {count} 个变量。",
+        "en": "Read from {shell}. EasyQC was started in a terminal: that terminal's variables are kept and only missing ones added; {count} variables affected.",
+    },
+    "environment.status.ready_windows": {
+        "zh_CN": "已读取系统和用户环境变量，补上了 {count} 个变量。",
+        "en": "System and user variables read; {count} variables added to.",
+    },
+    "environment.status.timeout": {
+        "zh_CN": "没有读到：{shell} 的启动设置超过 {seconds} 秒没有执行完。",
+        "en": "Nothing read: the startup files of {shell} took longer than {seconds} seconds.",
+    },
+    "environment.status.no_shell": {
+        "zh_CN": "没有读到：无法运行终端使用的 shell。",
+        "en": "Nothing read: the shell your terminal uses could not be run.",
+    },
+    "environment.status.no_result": {
+        "zh_CN": "没有读到：{shell} 在执行启动设置时提前退出。",
+        "en": "Nothing read: {shell} ended while running its startup files.",
+    },
+    "environment.window_title": {"zh_CN": "外部命令的环境变量", "en": "Environment variables of external commands"},
+    "environment.window_intro": {
+        "zh_CN": "查看器和 Shell 命令启动时得到的变量。命令里自己写的 export 优先于这里的值。",
+        "en": "The variables viewers and Shell commands are started with. An export written in the command goes before these values.",
+    },
+    "environment.search": {"zh_CN": "按变量名或值查找，例如 FREESURFER", "en": "Find by name or value, e.g. FREESURFER"},
+    "environment.origin.terminal": {"zh_CN": "自动读取", "en": "Automatic"},
+    "environment.origin.custom": {"zh_CN": "环境文件或代码", "en": "File or code"},
+    "environment.origin.inherited": {"zh_CN": "EasyQC 启动时", "en": "EasyQC at startup"},
+    "software.label": {"zh_CN": "软件版本（可选）", "en": "Software versions (optional)"},
+    "software.none": {"zh_CN": "未填写", "en": "Not stated"},
+    "software.overview": {"zh_CN": "软件版本：{text}", "en": "Software versions: {text}"},
+    "software.menu_empty": {"zh_CN": "（还没有填过软件版本）", "en": "(No versions entered yet)"},
+    "software.menu_edit": {"zh_CN": "添加或删除…", "en": "Add or remove…"},
+    "software.dialog_title": {"zh_CN": "软件版本", "en": "Software versions"},
+    "software.name": {"zh_CN": "软件", "en": "Program"},
+    "software.name_placeholder": {"zh_CN": "例如 FSLeyes", "en": "e.g. FSLeyes"},
+    "software.version": {"zh_CN": "版本", "en": "Version"},
+    "software.version_placeholder": {"zh_CN": "例如 1.13.0", "en": "e.g. 1.13.0"},
+    "software.add": {"zh_CN": "添加并选用", "en": "Add and use"},
+    "software.list": {"zh_CN": "本机填过的软件版本", "en": "Versions entered on this computer"},
+    "software.list_hint": {
+        "zh_CN": "这里只是供选择的列表。删除后，已保存的模块和评分中的版本不变。",
+        "en": "This is only the list to choose from. Removing a version changes no saved module or rating.",
+    },
+    "software.remove": {"zh_CN": "从列表中删除", "en": "Remove from the list"},
+    "debug.environment": {"zh_CN": "环境变量…", "en": "Environment…"},
+    "debug.environment_hint": {
+        "zh_CN": "查看运行命令时程序得到的环境变量（PATH、FSLDIR 等）和它们的来源",
+        "en": "Show the environment variables programs get when the command runs (PATH, FSLDIR …) and where they come from",
+    },
+    "debug.result.terminal_program": {
+        "zh_CN": "程序 {name}：{path}（靠本机的环境变量设置找到；换一台电脑可能找不到，给别人用时写完整路径）",
+        "en": "Program {name}: {path} (found through this computer's environment settings; another computer may not find it — write the full path when sharing)",
+    },
     "cross.qc_window_tab": {"zh_CN": "质控窗口", "en": "QC window"},
     "cross.qc_start_group": {"zh_CN": "启动质控", "en": "Starting QC"},
     "cross.row_commands_group": {
@@ -2076,6 +2276,12 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "listgen.code": {"zh_CN": "生成名单的代码", "en": "Code that builds the list"},
     "listgen.output": {"zh_CN": "代码运行输出", "en": "Code output"},
     "listgen.templates": {"zh_CN": "模板", "en": "Templates"},
+    "listgen.templates.loaded": {"zh_CN": "模板：{name}", "en": "Template: {name}"},
+    "listgen.templates.changed": {"zh_CN": "模板：{name}（已修改）", "en": "Template: {name} (changed)"},
+    "listgen.templates.remark": {"zh_CN": "备注：{text}", "en": "Remark: {text}"},
+    "listgen.window.open": {"zh_CN": "大窗口编辑", "en": "Large window"},
+    "listgen.window.title": {"zh_CN": "名单代码", "en": "List code"},
+    "listgen.window.run": {"zh_CN": "读取并预览", "en": "Read and preview"},
     "listgen.templates.none": {"zh_CN": "（还没有保存的模板）", "en": "(No saved templates)"},
     "listgen.templates.save": {"zh_CN": "保存为模板…", "en": "Save as template…"},
     "listgen.templates.manage": {"zh_CN": "管理模板…", "en": "Manage templates…"},
@@ -2158,7 +2364,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "listgen.save.title": {"zh_CN": "保存代码模板", "en": "Save code template"},
     "listgen.save.name": {"zh_CN": "模板名称", "en": "Template name"},
     "listgen.save.name_placeholder": {"zh_CN": "例如 BIDS 被试文件夹", "en": "e.g. BIDS subject folders"},
-    "listgen.save.description": {"zh_CN": "说明", "en": "Description"},
+    "listgen.save.description": {"zh_CN": "备注", "en": "Remark"},
     "listgen.save.description_placeholder": {
         "zh_CN": "可选，例如 需要常量 DATA_ROOT",
         "en": "Optional, e.g. needs the constant DATA_ROOT",
@@ -2175,6 +2381,12 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "listgen.manage.title": {"zh_CN": "名单代码模板", "en": "List code templates"},
     "listgen.manage.load": {"zh_CN": "载入到编辑框", "en": "Load into editor"},
+    "listgen.manage.save": {"zh_CN": "保存修改", "en": "Save changes"},
+    "listgen.manage.unsaved_title": {"zh_CN": "未保存的修改", "en": "Unsaved changes"},
+    "listgen.manage.unsaved": {
+        "zh_CN": "模板「{name}」的名称或备注改过，还没有保存。要保存吗？",
+        "en": "The name or remark of the template “{name}” was changed but not saved. Save it?",
+    },
     "listgen.manage.delete": {"zh_CN": "删除", "en": "Delete"},
     "listgen.manage.select": {"zh_CN": "选择左侧的模板查看代码", "en": "Select a template on the left to see its code"},
     "listgen.manage.delete_title": {"zh_CN": "删除模板", "en": "Delete template"},
@@ -2200,6 +2412,18 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Kept in EasyQC on this computer and available in every project.",
     },
     "cross.list_generators_tab": {"zh_CN": "名单代码", "en": "List code"},
+    "help.module.software": {
+        "zh_CN": (
+            "这条命令用到的外部软件和版本，例如 FSLeyes 1.13.0。可以不填，也可以选几个。"
+            "填过一次后，以后在任何项目中都能直接选择。所选版本随模块导出，并保存到评分文件中。"
+            "EasyQC 不核对填写的版本。"
+        ),
+        "en": (
+            "The external programs this command uses and their versions, for example FSLeyes 1.13.0. Optional; "
+            "several can be chosen. A version entered once can be chosen in every project. The choice is exported "
+            "with the module and saved with the ratings. EasyQC does not check it."
+        ),
+    },
     "help.import.code": {
         "zh_CN": "用 Python 或 Shell 代码生成名单。Python：给 df 赋一个表格，例如 "
         "df = pd.DataFrame({{\"easyqcid\": [\"sub-01\", \"sub-02\"]}})。Shell：打印名单，例如 "
@@ -2213,6 +2437,11 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "选择代码语言。两种语言各自保留编辑框里的代码，切换不会丢失。例如先用 Shell 试 ls，再换成 Python 加列。",
         "en": "Chooses the code language. Each language keeps its own code, so switching loses "
         "nothing; for example, try ls in Shell, then switch to Python to add columns.",
+    },
+    "help.import.code_window": {
+        "zh_CN": "在独立的大窗口中编辑同一段代码并查看输出，适合较长的代码。两处内容始终一致，例如在大窗口改一行，页面上同时改变。",
+        "en": "Opens the same code and its output in a large window of its own, for long code. Both always "
+        "show the same text; for example, change a line in the large window and the page changes too.",
     },
     "help.import.code_templates": {
         "zh_CN": "载入、保存或管理代码模板。「本项目」的模板存在项目设置里；「所有项目」的模板存在这台电脑的 EasyQC 里。"

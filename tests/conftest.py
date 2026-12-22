@@ -298,3 +298,23 @@ def pytest_sessionfinish(session, exitstatus) -> None:
             "delete it by hand.",
             file=sys.stderr,
         )
+
+
+@pytest.fixture(autouse=True)
+def terminal_environment_reads(monkeypatch):
+    """Tests never run the developer's shell startup files.
+
+    The GUI launchers and the settings page read the terminal's variables;
+    here only the options asked for are recorded. Tests of the reading itself
+    use their own ``TerminalEnvironment``.
+    """
+
+    from core.terminal_environment import EnvironmentOptions, terminal_environment
+
+    requests: list[EnvironmentOptions] = []
+    monkeypatch.setattr(
+        terminal_environment, "start",
+        lambda _environ, options=EnvironmentOptions(): requests.append(options),
+    )
+    yield requests
+    terminal_environment.turn_off()
