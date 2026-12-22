@@ -603,6 +603,17 @@ QToolButton::menu-indicator, QPushButton::menu-indicator {
     subcontrol-origin: padding;
     right: 6px;
 }
+QToolButton#listGeneratorTemplatesButton::menu-indicator,
+QToolButton#listGeneratorConstantsButton::menu-indicator,
+QToolButton#softwareVersionButton::menu-indicator {
+    right: 8px;
+    bottom: 11px;
+}
+QListWidget#listGeneratorTemplateList::item {
+    padding: 7px 8px;
+    border-radius: 7px;
+    margin: 1px 2px;
+}
 QPushButton#newCustomFunctionButton::menu-indicator,
 QPushButton#functionMoreButton::menu-indicator {
     image: none;

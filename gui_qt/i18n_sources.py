@@ -445,6 +445,8 @@ EXACT: dict[str, str] = {
     # gui_qt/startup_screen.py
     'EasyQC 启动屏幕没有有效的可用区域': 'The EasyQC start screen has no usable screen area',
     # core/list_generator.py, core/configuration_service.py (QC list code)
+    '软件名和版本都要填写': 'Enter both the program and its version',
+    '软件版本必须是由 name 和 version 组成的列表': 'Software versions must be a list of name and version pairs',
     '模板名称不能为空': 'The template name cannot be empty',
     '代码模板列表必须是数组': 'The code template list must be an array',
     '命令没有输出任何内容': 'The command printed nothing',
@@ -1138,9 +1140,11 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # core/list_generator.py, core/configuration_service.py (QC list code)
     ('项目代码模板无效: {msg_error}', 'Invalid project code templates: {msg_error}'),
     ('不支持的代码语言: {value}', 'Unsupported code language: {value}'),
+    ('软件名和版本各不能超过 {count} 个字符', 'The program and the version can have at most {count} characters each'),
     ('模板名称不能超过 {count} 个字符', 'The template name cannot be longer than {count} characters'),
     ('代码模板含有未知字段: {fields}', 'The code template has unknown fields: {fields}'),
     ('代码模板重名: {name}', 'Two code templates have the same name: {name}'),
+    ('代码模板不存在: {name}', 'There is no code template with this name: {name}'),
     ('代码模板已存在: {name}', 'A code template with this name already exists: {name}'),
     ('无法按表格读取命令输出: {detail}', 'Could not read the command output as a table: {detail}'),
     ('无法启动 Shell: {detail}', 'Could not start the Shell: {detail}'),

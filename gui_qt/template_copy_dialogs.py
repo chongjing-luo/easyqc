@@ -221,6 +221,7 @@ class ModuleTemplateCopyDialog(QDialog):
 
         self.editor = QtModuleTemplateEditor(language, self)
         self.editor.save_button.hide()
+        self.editor.command_editor.set_software_library(templates)
         editor_scroll = QScrollArea(self)
         editor_scroll.setWidgetResizable(True)
         editor_scroll.setFrameShape(QScrollArea.NoFrame)

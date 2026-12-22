@@ -32,7 +32,7 @@ easyqc_demo/
 
 ## 16.2 评分文件
 
-一个评分文件保存一位质控员对一个条目在一个模块中的评分，以及保存时的模块配置。下面是[第 2 章](02-quickstart.md)在 Linux 上评完第一个条目后的文件 `RatingFiles/T1_QC/rater1/T1_QC-rater1-sub-01_ses-01.json`：
+一个评分文件保存一位质控员对一个条目在一个模块中的评分，以及保存时的模块配置。下面是一个例子，文件为 `RatingFiles/T1_QC/rater1/T1_QC-rater1-sub-01_ses-01.json`：
 
 ```json
 {
@@ -55,15 +55,25 @@ easyqc_demo/
             "value": "好"
         }
     },
-    "code": "xdg-open {DATA_ROOT}/{easyqcid}",
+    "code": "fsleyes {DATA_ROOT}/{easyqcid}/T1w.nii.gz",
     "interper": "direct",
     "control": true,
     "select_filter": null,
     "qc_filter": null,
     "showing": true,
     "code_exe": {
-        "0": "xdg-open /data/study/sub-01_ses-01"
+        "0": "fsleyes /data/study/sub-01_ses-01/T1w.nii.gz"
     },
+    "viewer_record": {
+        "time": "2026-12-17 16:03:52",
+        "software": [
+            {
+                "name": "FSLeyes",
+                "version": "1.13.0"
+            }
+        ]
+    },
+    "easyqc_version": "1.4.0",
     "time": "2026-12-17 16:04:15",
     "notes": "无明显问题",
     "button": {},
@@ -78,7 +88,9 @@ easyqc_demo/
 | `tags` | 各标签的名称和是否勾选 |
 | `notes`、`time` | 备注和保存时间。`time` 是本机的本地时间，不带时区；其他工具写入的带 `Z` 或时区偏移的时间读入时换算成本机本地时间 |
 | `code`、`interper` | 保存时的命令模板和执行方式。`interper` 取 `direct`（直接执行）或 `shell`，缺少时按 `direct` |
-| `code_exe` | 这一条实际运行的命令，按命令组编号 |
+| `code_exe` | 评这一条时实际运行的命令，按顺序从 0 编号。没有打开查看器时为 `null` |
+| `viewer_record` | 当时怎样看的图：`time` 为打开查看器的时间；`software` 为所选的软件版本，由用户填写，没选时没有这一项；`failed` 列出启动后立即出错的命令编号和退出码，例如 `{"0": 127}`；`from_debugger` 为 `true` 表示命令是在调试窗口中运行的。没有打开查看器时没有这个字段 |
+| `easyqc_version` | 评分时 EasyQC 的版本 |
 | `control` | "重新启动前关闭由 EasyQC 管理的查看器"是否勾选 |
 | `qc_filter` | 模块的"质控名单"筛选；`null` 表示未设置，检查全部条目 |
 | `select_filter` | 旧版 EasyQC 的文字筛选写法，读入时转换成 `qc_filter`；新模块为 `null` |
@@ -87,6 +99,10 @@ easyqc_demo/
 | `schema_version` | 文件格式版本，当前为 3 |
 
 文件中保存了保存时的模块配置，因此模块修改或删除后，"已有质控记录"仍能按当时的配置打开。
+
+`code_exe`、`viewer_record` 和 `easyqc_version` 说明这些评分是在什么条件下给出的。重新打开已评分的条目，评分项和标签都没有改、只改了备注时，这三项保持不变；改了评分项或标签，才换成这一次的。如果这一次没有打开查看器，`code_exe` 和 `viewer_record` 仍是上一次看图的记录。
+
+1.4.0 及以前版本保存的评分文件可能没有 `viewer_record` 和 `easyqc_version`，照常读取。
 
 同一条目、同一模块、同一质控员只有一个文件。重新保存即覆盖，不保留修改历史。需要保留历史时，定期备份项目文件夹，或用 Git 等版本管理工具管理项目文件夹。
 
@@ -109,7 +125,7 @@ easyqc_demo/
 3. 修改常量中的路径；
 4. 确认新电脑上装有模块命令用到的查看器。
 
-本机的模板（常量模板、模块模板、自定义函数、名单代码模板）不在项目文件夹中，需要时另外复制（[第 14 章](14-settings.md)）。
+本机的模板（常量模板、模块模板、自定义函数、名单代码模板、填过的软件版本）不在项目文件夹中，需要时另外复制（[第 14 章](14-settings.md)）。
 
 ## 16.5 在其他软件中读取数据
 

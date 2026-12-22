@@ -24,8 +24,16 @@ from core.rating_service import (
     RatingRaterDirectoryIndex,
     RatingService,
 )
-from models.qcmodule import QCModule, ordered_command_groups
+from models.qcmodule import (
+    QCModule,
+    module_software,
+    ordered_command_groups,
+    software_from_list,
+    software_to_list,
+    unique_software,
+)
 from models.rating import Rating
+from utils import __version__
 
 
 # Joins the checked tag labels of a queue item (as stored labels, not
@@ -103,6 +111,31 @@ def require_viewer_template(module: QCModule) -> None:
             raise QcSessionError("The QC module has no viewer command template")
     elif not (module.code or "").strip():
         raise QcSessionError("The QC module has no viewer command template")
+
+
+def _judgement(module: QCModule) -> tuple:
+    """What the rater decided: scores and tags, not the note."""
+
+    return (
+        tuple((key, score.value) for key, score in module.scores.items()),
+        tuple((key, bool(tag.value)) for key, tag in module.tags.items()),
+    )
+
+
+def _without_software(module: Mapping[str, Any]) -> dict[str, Any]:
+    """The module as stored with a rating.
+
+    The software used is in the rating's ``viewer_record``. The module's
+    present choice may be a later one, so it is not stored beside it.
+    """
+
+    payload = {key: value for key, value in module.items() if key != "software"}
+    if isinstance(payload.get("commands"), Mapping):
+        payload["commands"] = {
+            key: {name: value for name, value in group.items() if name != "software"}
+            for key, group in payload["commands"].items()
+        }
+    return payload
 
 
 def render_viewer_commands(
@@ -247,6 +280,12 @@ class QcWorkflowService:
         self._case_read_only_reasons: list[str] = []
         self._dirty = False
         self._closed = False
+        # How the current item was looked at in this session, and the same for
+        # its saved rating (see ``save``).
+        self._viewer_record: dict[str, Any] | None = None
+        self._viewer_processes: dict[str, Any] = {}
+        self._saved_judgement: tuple | None = None
+        self._saved_evidence: tuple | None = None
 
         configured_module = QCModule.from_legacy_dict(deepcopy(self._module_template))
         try:
@@ -579,8 +618,17 @@ class QcWorkflowService:
                     "Rating schema differs from the current module: "
                     + ", ".join(issues)
                 )
+        self._viewer_record = None
+        self._viewer_processes = {}
+        self._saved_judgement = self._saved_evidence = None
         if rating_payload is not None:
-            Rating.from_legacy_dict(rating_payload).apply_to_module(module)
+            saved = Rating.from_legacy_dict(rating_payload)
+            saved.apply_to_module(module)
+            self._saved_judgement = _judgement(module)
+            self._saved_evidence = (
+                saved.code_exe, saved.viewer_record, saved.easyqc_version,
+            )
+            self._viewer_record = saved.viewer_record
 
         self._working_module = module
         self._case_read_only_reasons = case_reasons
@@ -698,7 +746,7 @@ class QcWorkflowService:
         if not wait_for_startup and isinstance(self._code_executor, CodeExecutor):
             deferred["defer_startup_check"] = True
         try:
-            return list(
+            processes = list(
                 self._code_executor.start_commands(
                     plan.commands,
                     control=plan.control,
@@ -712,6 +760,60 @@ class QcWorkflowService:
             self._working_module.code_exe = previous_code_exe
             self._code_executor.close_current_processes()
             raise
+        self._record_viewer(plan.commands, processes, self._working_module)
+        return processes
+
+    def _record_viewer(
+        self,
+        commands: Mapping[Any, str],
+        processes: list[Any],
+        module: QCModule,
+        *,
+        debugger: bool = False,
+        beside: bool = False,
+    ) -> None:
+        """Note what the current item is being looked at with.
+
+        ``beside``: the viewers opened before stay open (the module does not
+        close them), so the new commands are added to theirs.
+        """
+
+        executed: dict[str, str] = {}
+        software = module_software(module)
+        failed: dict[str, int] = {}
+        if beside and self._viewer_processes:
+            self._note_failed_starts()
+            record = self._viewer_record or {}
+            executed = dict(self._working_module.code_exe or {})
+            software = unique_software(
+                (*software_from_list(record.get("software")), *software)
+            )
+            failed = dict(record.get("failed", {}))
+        else:
+            self._viewer_processes = {}
+        for position, command in enumerate(commands.values()):
+            key = str(len(executed))
+            executed[key] = command
+            if position < len(processes):
+                self._viewer_processes[key] = processes[position]
+        record = {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        if software:
+            record["software"] = software_to_list(software)
+        if debugger:
+            record["from_debugger"] = True
+        if failed:
+            record["failed"] = failed
+        self._working_module.code_exe = executed
+        self._viewer_record = record
+
+    def _note_failed_starts(self) -> None:
+        """Mark commands of the record that ended with an error at the start."""
+
+        for key, process in self._viewer_processes.items():
+            poll = getattr(process, "poll", None)
+            returncode = poll() if callable(poll) else None
+            if returncode and self._viewer_record is not None:
+                self._viewer_record.setdefault("failed", {})[key] = int(returncode)
 
     def check_viewer_startup(self) -> tuple[str, ...]:
         """Report commands started without waiting that failed at once.
@@ -723,7 +825,10 @@ class QcWorkflowService:
         confirm = getattr(self._code_executor, "confirm_pending_startup", None)
         if confirm is None or self._closed:
             return ()
-        return tuple(confirm())
+        messages = tuple(confirm())
+        if messages:
+            self._note_failed_starts()
+        return messages
 
     @property
     def viewer_startup_pending(self) -> bool:
@@ -788,7 +893,7 @@ class QcWorkflowService:
             if not wait_for_startup and isinstance(self._code_executor, CodeExecutor)
             else {}
         )
-        return list(
+        processes = list(
             self._code_executor.start_commands(
                 rendered.commands,
                 control=control,
@@ -806,11 +911,17 @@ class QcWorkflowService:
                 **deferred,
             )
         )
+        if str(easyqcid) == self.current_easyqcid:
+            self._record_viewer(
+                rendered.commands, processes, module, debugger=True, beside=not control,
+            )
+        return processes
 
     def close_viewers(self) -> None:
         """Close the viewers this session started (debugger "Stop")."""
 
         self._require_active()
+        self._viewer_processes = {}  # what they return now is no failed start
         self._code_executor.close_current_processes()
 
     def replace_viewer_commands(self, module: QCModule) -> None:
@@ -825,7 +936,7 @@ class QcWorkflowService:
         if not isinstance(module, QCModule):
             raise TypeError("replace_viewer_commands requires QCModule")
         payload = module.to_legacy_dict()
-        for key in ("commands", "code", "interper"):
+        for key in ("commands", "code", "interper", "software"):
             if key in payload:
                 self._module_template[key] = deepcopy(payload[key])
             else:
@@ -833,6 +944,7 @@ class QcWorkflowService:
         self._working_module.commands = deepcopy(module.commands)
         self._working_module.code = module.code
         self._working_module.interper = module.interper
+        self._working_module.software = module.software
 
     def refresh_association_values(self, values: pd.DataFrame) -> None:
         """Update this session's associated columns from a newer snapshot.
@@ -880,6 +992,15 @@ class QcWorkflowService:
         return int(self._code_executor.stop_commands(execution_ids))
 
     def save(self) -> Path:
+        """Write the current item's rating.
+
+        With it goes what the scores and tags were given on: the commands
+        run, the software stated for them and the EasyQC version. Saving a
+        rating again with the same scores and tags (a corrected note) keeps
+        what is stored: opening the item again, perhaps with a newer viewer,
+        is not a new judgement.
+        """
+
         self._require_writable()
         if self._rating_dir is None:
             raise QcSessionError("Rating directory is not configured")
@@ -893,16 +1014,30 @@ class QcWorkflowService:
         previous_time = self._working_module.time
         self._working_module.time = datetime.now()
         rating = Rating.from_module(self._working_module)
+        judgement = _judgement(self._working_module)
+        if self.viewer_startup_pending:
+            self._note_failed_starts()
+        evidence = (
+            self._saved_evidence
+            if judgement == self._saved_judgement
+            else (
+                deepcopy(self._working_module.code_exe),
+                deepcopy(self._viewer_record),
+                __version__,
+            )
+        )
+        rating.code_exe, rating.viewer_record, rating.easyqc_version = evidence
         try:
             path = self._rating_store.save_rating_to_rater_dir(
                 self._rating_dir,
                 rating,
-                self._module_template,
+                _without_software(self._module_template),
                 directory_index=self._rating_file_index,
             )
         except Exception:
             self._working_module.time = previous_time
             raise
+        self._saved_judgement, self._saved_evidence = judgement, evidence
         self._queue_summaries[self.current_easyqcid] = self._module_summary(
             self._working_module
         )

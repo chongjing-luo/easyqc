@@ -34,7 +34,14 @@ from gui_qt.command_debug_dialog import (
 )
 from gui_qt.i18n import LanguageController, protect_user_text
 from gui_qt.theme import CONTROL_SPACING, CONTROL_HEIGHT, set_button_role
-from models.qcmodule import CommandGroup, QCModule, ordered_command_groups
+from gui_qt.software_versions import SoftwareLibrary, software_text
+from models.qcmodule import (
+    CommandGroup,
+    QCModule,
+    SoftwareVersion,
+    ordered_command_groups,
+    unique_software,
+)
 
 # Below this many pixels for the command summary, a row wraps onto two lines.
 _MIN_SUMMARY_WIDTH = 160
@@ -71,7 +78,8 @@ class _CommandGroupCard(QFrame):
     """One command group as a single row: number, mode, summary and actions.
 
     The command itself is edited in the debug window (``debug_button``); the
-    row only shows its first line. ``values()`` returns what is saved.
+    row only shows its first line and the software versions stated for it.
+    ``values()`` and ``software`` are what is saved.
     """
 
     def __init__(
@@ -81,6 +89,7 @@ class _CommandGroupCard(QFrame):
         code: str,
         interper: str,
         parent: QWidget | None = None,
+        software: tuple[SoftwareVersion, ...] = (),
     ) -> None:
         super().__init__(parent)
         if interper not in ("direct", "shell"):
@@ -88,6 +97,7 @@ class _CommandGroupCard(QFrame):
         self.language = language
         self._code = code
         self._interper = interper
+        self._software = unique_software(software)
         self._index = index
         self.setObjectName("moduleCommandCard")
         self.setProperty("surface", "subtle")
@@ -112,6 +122,12 @@ class _CommandGroupCard(QFrame):
         self.summary_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.summary_label.setMinimumWidth(0)
         protect_user_text(self.summary_label, "text", "toolTip")
+        self.software_label = QLabel(self)
+        self.software_label.setObjectName("moduleCommandSoftware")
+        self.software_label.setProperty("role", "meta")
+        self.software_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.software_label.setWordWrap(True)
+        protect_user_text(self.software_label, "text")
 
         self.actions = QWidget(self)
         actions = QHBoxLayout(self.actions)
@@ -142,8 +158,14 @@ class _CommandGroupCard(QFrame):
 
         return self._code.strip(), self._interper
 
-    def set_values(self, code: str, interper: str) -> None:
-        """Replace the command and mode (Apply in the debug window)."""
+    @property
+    def software(self) -> tuple[SoftwareVersion, ...]:
+        return self._software
+
+    def set_values(
+        self, code: str, interper: str, software: tuple[SoftwareVersion, ...] = (),
+    ) -> None:
+        """Replace the command, mode and software (Apply in the debug window)."""
 
         if not isinstance(code, str):
             raise TypeError("command group code must be str")
@@ -151,6 +173,7 @@ class _CommandGroupCard(QFrame):
             raise ValueError(f"invalid command group interper: {interper!r}")
         self._code = code
         self._interper = interper
+        self._software = unique_software(software)
         self._render_values()
 
     # ---- presentation -----------------------------------------------
@@ -180,6 +203,11 @@ class _CommandGroupCard(QFrame):
         self.summary_label.setAccessibleName(
             tr("cross.command_group_editor", index=self._index)
         )
+        self.software_label.setText(
+            tr("software.overview", text=software_text(self.language, self._software))
+            if self._software else ""
+        )
+        self.software_label.setVisible(bool(self._software))
         self._elide_summary()
 
     def _elide_summary(self) -> None:
@@ -204,19 +232,24 @@ class _CommandGroupCard(QFrame):
         if stacked == self._stacked:
             return
         self._stacked = stacked
-        for widget in (self.index_label, self.mode_label, self.summary_label, self.actions):
+        for widget in (
+            self.index_label, self.mode_label, self.summary_label, self.actions,
+            self.software_label,
+        ):
             self.grid.removeWidget(widget)
         if stacked:
             self.grid.addWidget(self.index_label, 0, 0)
             self.grid.addWidget(self.mode_label, 0, 1)
             self.grid.addWidget(self.actions, 0, 2, Qt.AlignRight)
             self.grid.addWidget(self.summary_label, 1, 0, 1, 3)
+            self.grid.addWidget(self.software_label, 2, 0, 1, 3)
             self.grid.setColumnStretch(1, 1)
             self.grid.setColumnStretch(2, 0)
         else:
             self.grid.addWidget(self.index_label, 0, 0)
             self.grid.addWidget(self.mode_label, 0, 1)
             self.grid.addWidget(self.summary_label, 0, 2)
+            self.grid.addWidget(self.software_label, 1, 2)
             self.grid.addWidget(self.actions, 0, 3)
             self.grid.setColumnStretch(1, 0)
             self.grid.setColumnStretch(2, 1)
@@ -303,6 +336,7 @@ class ModuleCommandGroupsEditor(QWidget):
         # belong to; True only while that save runs (see close_debug_windows).
         self._apply_saver: Callable[[], Any] | None = None
         self._apply_saving = False
+        self._software_library: SoftwareLibrary | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -341,6 +375,11 @@ class ModuleCommandGroupsEditor(QWidget):
             raise TypeError("debug source provider must be callable")
         self._debug_source_provider = provider
 
+    def set_software_library(self, library: SoftwareLibrary | None) -> None:
+        """Where the debug window's software versions are kept to choose from."""
+
+        self._software_library = library
+
     def set_apply_saver(self, saver: Callable[[], Any] | None) -> None:
         """Say who saves the form after the debug window's "Apply and save module".
 
@@ -364,18 +403,22 @@ class ModuleCommandGroupsEditor(QWidget):
         if not isinstance(module, QCModule):
             raise TypeError("command editor requires QCModule")
         groups = _legacy_module_groups(module)
+        software = module_command_software(module)
         same = (
             self.cards
             and module.name == self._module_name
             and tuple((code.strip(), mode) for code, mode in groups) == self.groups()
+            and tuple(software) == self.group_software()
         )
         if same:
             return
-        self.set_groups(groups)
+        self.set_groups(groups, software)
         self._module_name = module.name
 
-    def set_groups(self, groups) -> None:
+    def set_groups(self, groups, software=()) -> None:
         """Install ``[(code, interper), …]`` drafts and rebuild the rows.
+
+        ``software`` has the versions of each group, in the same order.
 
         Open debug windows close and any edit not yet applied there is
         dropped, like the rest of an unsaved module form.
@@ -398,8 +441,10 @@ class ModuleCommandGroupsEditor(QWidget):
             card.hide()
             card.deleteLater()
         self.cards = []
-        for code, mode in drafts:
-            self._append_card(code, mode)
+        for index, (code, mode) in enumerate(drafts):
+            self._append_card(
+                code, mode, software[index] if index < len(software) else ()
+            )
         self._update_card_actions()
 
     def groups(self) -> tuple[tuple[str, str], ...]:
@@ -407,20 +452,24 @@ class ModuleCommandGroupsEditor(QWidget):
 
         return tuple(card.values() for card in self.cards)
 
+    def group_software(self) -> tuple[tuple[SoftwareVersion, ...], ...]:
+        """The software versions of each group, in the order of ``groups()``."""
+
+        return tuple(card.software for card in self.cards)
+
     def command_groups_payload(self) -> dict[str, CommandGroup]:
         """Return sequentially keyed groups with blank commands dropped."""
 
-        kept = [group for group in self.groups() if group[0].strip()]
-        return {
-            str(index): CommandGroup(str(index), code, mode)
-            for index, (code, mode) in enumerate(kept, start=1)
-        }
+        return command_groups(self.groups(), self.group_software())
 
     @Slot()
-    def add_group(self, code: str = "", interper: str = "direct") -> _CommandGroupCard:
+    def add_group(
+        self, code: str = "", interper: str = "direct",
+        software: tuple[SoftwareVersion, ...] = (),
+    ) -> _CommandGroupCard:
         """Append one group row directly (Apply of a new-group window)."""
 
-        self._append_card(code, interper)
+        self._append_card(code, interper, software)
         self._update_card_actions()
         self.groupsChanged.emit()
         return self.cards[-1]
@@ -473,6 +522,9 @@ class ModuleCommandGroupsEditor(QWidget):
     def _row_groups(self) -> list[tuple[int, str, str]]:
         return [(id(card), *card.values()) for card in self.cards]
 
+    def _row_software(self) -> dict[int, tuple[SoftwareVersion, ...]]:
+        return {id(card): card.software for card in self.cards}
+
     def _ensure_debug_dialog(self) -> QtCommandDebugDialog:
         if self._debug_dialog is not None:
             return self._debug_dialog
@@ -484,6 +536,8 @@ class ModuleCommandGroupsEditor(QWidget):
         dialog = QtCommandDebugDialog(
             self.language,
             groups=self._row_groups(),
+            software=self._row_software(),
+            software_library=self._software_library,
             source=source,
             runner=DraftRunner(self.debug_executor_factory),
             apply_save=(
@@ -509,15 +563,17 @@ class ModuleCommandGroupsEditor(QWidget):
     @Slot(object)
     def _apply_debug_groups(self, groups) -> None:
         cards = {id(card): card for card in self.cards}
+        dialog = self._debug_dialog
+        software = dialog.group_software() if dialog is not None else {}
         focus = None
         for key, code, mode in groups:
             if key == NEW_GROUP:
                 if code.strip():
-                    focus = self.add_group(code, mode)
+                    focus = self.add_group(code, mode, software.get(key, ()))
                 continue
             card = cards.get(key)
             if card is not None:
-                card.set_values(code, mode)
+                card.set_values(code, mode, software.get(key, card.software))
                 focus = focus or card
         self.groupsChanged.emit()
         if focus is not None:
@@ -529,10 +585,14 @@ class ModuleCommandGroupsEditor(QWidget):
 
     def _sync_debug_dialog(self) -> None:
         if self._debug_dialog is not None:
-            self._debug_dialog.sync_groups(self._row_groups())
+            self._debug_dialog.sync_groups(self._row_groups(), self._row_software())
 
-    def _append_card(self, code: str, interper: str) -> None:
-        card = _CommandGroupCard(self.language, len(self.cards) + 1, code, interper, self)
+    def _append_card(
+        self, code: str, interper: str, software: tuple[SoftwareVersion, ...] = (),
+    ) -> None:
+        card = _CommandGroupCard(
+            self.language, len(self.cards) + 1, code, interper, self, software
+        )
         card.debug_button.clicked.connect(lambda: self.open_debug(card))
         card.up_button.clicked.connect(lambda: self._move_card(card, -1))
         card.down_button.clicked.connect(lambda: self._move_card(card, 1))
@@ -656,7 +716,32 @@ def module_command_groups(module: QCModule) -> list[tuple[str, str]]:
     return _legacy_module_groups(module)
 
 
+def module_command_software(module: QCModule) -> list[tuple[SoftwareVersion, ...]]:
+    """The software versions of each group of ``module_command_groups``."""
+
+    if module.commands:
+        return [group.software for group in ordered_command_groups(module.commands)]
+    # One stored command; an old MULTICMD text may show as several groups.
+    return [module.software for _group in _legacy_module_groups(module)]
+
+
+def command_groups(groups, software=()) -> dict[str, CommandGroup]:
+    """Editor groups as the module stores them: numbered, blank ones dropped."""
+
+    kept = [
+        (code, mode, software[index] if index < len(software) else ())
+        for index, (code, mode) in enumerate(groups)
+        if code.strip()
+    ]
+    return {
+        str(index): CommandGroup(str(index), code, mode, tuple(chosen))
+        for index, (code, mode, chosen) in enumerate(kept, start=1)
+    }
+
+
 __all__ = [
+    "command_groups",
+    "module_command_software",
     "CommandDebugSource",
     "module_command_groups",
     "ModuleCommandGroupsEditor",

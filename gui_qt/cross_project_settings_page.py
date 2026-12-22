@@ -47,6 +47,7 @@ from gui_qt.qc_preferences import (
     set_auto_open_viewer_on_start,
     set_row_commands_close_previous,
 )
+from gui_qt.terminal_environment_panel import TerminalEnvironmentPage
 from gui_qt.theme import (
     CONTENT_MARGIN,
     CONTROL_SPACING,
@@ -104,12 +105,16 @@ class QtCrossProjectSettingsPage(QWidget):
         self._build_custom_functions_tab()
         self._build_list_generators_tab()
         self._build_qc_window_tab()
+        self.environment_tab = TerminalEnvironmentPage(
+            self.settings, self.language, self.tabs
+        )
         self._build_language_tab()
         self.tabs.addTab(self.constants_tab, "")
         self.tabs.addTab(self.modules_tab, "")
         self.tabs.addTab(self.custom_functions_tab, "")
         self.tabs.addTab(self.list_generators_tab, "")
         self.tabs.addTab(self.qc_window_tab, "")
+        self.tabs.addTab(self.environment_tab, "")
         self.tabs.addTab(self.language_tab, "")
 
     def _new_tab_layout(self, tab: QWidget) -> QVBoxLayout:
@@ -246,6 +251,7 @@ class QtCrossProjectSettingsPage(QWidget):
             self.language,
             self.modules_tab,
         )
+        self.module_editor.command_editor.set_software_library(self.templates)
         self.module_editor_scroll = QScrollArea(splitter)
         self.module_editor_scroll.setObjectName("moduleTemplateEditorScroll")
         self.module_editor_scroll.setWidgetResizable(True)
@@ -610,6 +616,7 @@ class QtCrossProjectSettingsPage(QWidget):
             ),
             editor.tag_editor.tags(),
             editor.command_editor.groups(),
+            editor.command_editor.group_software(),
             editor.module_control.isChecked(),
         )
 
@@ -870,6 +877,10 @@ class QtCrossProjectSettingsPage(QWidget):
         self.row_commands_group.setTitle(tr("cross.row_commands_group"))
         self.row_commands_close_box.setText(tr("cross.row_commands_close_previous"))
         self.row_commands_close_hint.setText(tr("cross.row_commands_close_previous_hint"))
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.environment_tab), tr("environment.tab")
+        )
+        self.environment_tab.retranslate_ui()
         self.tabs.setTabText(
             self.tabs.indexOf(self.language_tab), tr("cross.language_tab")
         )

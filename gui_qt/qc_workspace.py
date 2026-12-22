@@ -1417,8 +1417,10 @@ class QtQcControllerWindow(QMainWindow):
         self._force_discard_close = False
         self.language = language or get_or_create_language_controller()
         self.settings = settings if settings is not None else QSettings()
-        # Set by the main window: save((code, mode), …) for this module, or None.
+        # Set by the main window: save((code, mode), …) for this module, or None,
+        # and the software versions entered on this computer.
         self.command_debug_save: Callable[..., object] | None = None
+        self.software_library = None
         self.command_debug_dialog = None
         self.running_commands_dialog = None
         self.setObjectName("qtQcControllerWindow")
@@ -1539,7 +1541,10 @@ class QtQcControllerWindow(QMainWindow):
             QtCommandDebugDialog,
             SessionRunner,
         )
-        from gui_qt.module_command_editor import module_command_groups
+        from gui_qt.module_command_editor import (
+            module_command_groups,
+            module_command_software,
+        )
 
         identity = easyqcid or self.workflow.current_easyqcid
         dialog = self.command_debug_dialog
@@ -1555,6 +1560,8 @@ class QtQcControllerWindow(QMainWindow):
                         module_command_groups(module), start=1
                     )
                 ],
+                software=dict(enumerate(module_command_software(module), start=1)),
+                software_library=self.software_library,
                 source=CommandDebugSource(
                     subjects=subjects,
                     constants=constants,
@@ -1563,7 +1570,10 @@ class QtQcControllerWindow(QMainWindow):
                     session_queue=True,
                 ),
                 runner=SessionRunner(self.workflow),
-                save=(lambda groups: save(module.name, groups, dialog)) if save else None,
+                save=(
+                    (lambda groups, software: save(module.name, groups, dialog, software))
+                    if save else None
+                ),
                 entry=identity,
                 parent=self,
             )
