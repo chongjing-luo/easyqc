@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import tarfile
 
@@ -44,6 +45,14 @@ from packaging_tools.native_packet import (
     NativeVerificationRequest,
     assert_support_claim_allowed,
     create_fixture_native_packet,
+)
+
+# v3 nested evidence is opened through a directory descriptor with O_NOFOLLOW,
+# which Windows does not provide: there the inventory refuses to read it before
+# it reaches the condition a case is about.
+requires_openat = pytest.mark.skipif(
+    not component_inventory_module._SUPPORTS_DESCRIPTOR_RELATIVE_OPEN,
+    reason="v3 nested evidence needs descriptor-relative no-follow I/O",
 )
 
 
@@ -1028,6 +1037,7 @@ def test_v2_python_license_conclusion_must_be_exact_raw_metadata(
     )
 
 
+@requires_openat
 def test_v3_composite_evidence_drives_exact_ownership_and_nested_origins(
     tmp_path: Path,
 ) -> None:
@@ -1047,6 +1057,7 @@ def test_v3_composite_evidence_drives_exact_ownership_and_nested_origins(
     ).read_bytes()
 
 
+@requires_openat
 def test_v3_composite_ledger_is_byte_deterministic(tmp_path: Path) -> None:
     first = _build_synthetic_packet(tmp_path / "first/packet")
     second = _build_synthetic_packet(tmp_path / "second/packet")
@@ -1070,8 +1081,13 @@ def test_v3_composite_ledger_is_byte_deterministic(tmp_path: Path) -> None:
     ("bad_case", "expected_error"),
     [
         ("unknown-field", "fields mismatch"),
-        ("unknown-source-kind", "source_kind is unsupported"),
-        ("absolute-source-locator", "canonical relative path"),
+        # The other two cases are caught before any nested evidence is read.
+        pytest.param(
+            "unknown-source-kind", "source_kind is unsupported", marks=requires_openat
+        ),
+        pytest.param(
+            "absolute-source-locator", "canonical relative path", marks=requires_openat
+        ),
     ],
 )
 def test_v3_rejects_unknown_fields_source_kinds_and_absolute_locators(
@@ -1101,6 +1117,7 @@ def test_v3_rejects_unknown_fields_source_kinds_and_absolute_locators(
     assert not packet.inventory_dir.exists()
 
 
+@requires_openat
 def test_v3_rejects_mutated_nested_evidence(tmp_path: Path) -> None:
     packet = _build_synthetic_packet(tmp_path / "packet")
     request, retained_license = _rewrite_e4_v3_component_evidence(packet)
@@ -1115,6 +1132,7 @@ def test_v3_rejects_mutated_nested_evidence(tmp_path: Path) -> None:
     assert not packet.inventory_dir.exists()
 
 
+@requires_openat
 def test_v3_rejects_hard_linked_nested_evidence(tmp_path: Path) -> None:
     packet = _build_synthetic_packet(tmp_path / "packet")
     request, retained_license = _rewrite_e4_v3_component_evidence(packet)
@@ -1133,6 +1151,7 @@ def test_v3_rejects_hard_linked_nested_evidence(tmp_path: Path) -> None:
     assert not packet.inventory_dir.exists()
 
 
+@requires_openat
 @pytest.mark.parametrize("link_location", ["leaf", "parent"])
 def test_v3_rejects_symlinked_nested_evidence_path(
     tmp_path: Path,
@@ -1162,6 +1181,7 @@ def test_v3_rejects_symlinked_nested_evidence_path(
     assert not packet.inventory_dir.exists()
 
 
+@requires_openat
 def test_v3_rejects_nested_evidence_swap_after_hash(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1216,6 +1236,7 @@ def test_v3_nested_origin_must_be_listed_by_own_component(tmp_path: Path) -> Non
     )
 
 
+@requires_openat
 def test_v3_rejects_incomplete_exact_collect_coverage(tmp_path: Path) -> None:
     packet = _build_synthetic_packet(tmp_path / "packet")
     _request, _retained_license = _rewrite_e4_v3_component_evidence(packet)
@@ -1235,6 +1256,7 @@ def test_v3_rejects_incomplete_exact_collect_coverage(tmp_path: Path) -> None:
     assert not packet.inventory_dir.exists()
 
 
+@requires_openat
 def test_v3_rejects_symlink_target_outside_its_component(tmp_path: Path) -> None:
     packet = _build_synthetic_packet(tmp_path / "packet")
     _request, _retained_license = _rewrite_e4_v3_component_evidence(packet)
@@ -1257,12 +1279,24 @@ def test_v3_rejects_symlink_target_outside_its_component(tmp_path: Path) -> None
 @pytest.mark.parametrize(
     ("bad_case", "expected_error"),
     [
-        ("count", "collect_entry_count must equal 2"),
+        pytest.param("count", "collect_entry_count must equal 2", marks=requires_openat),
         ("candidate-order", "license_candidates must be unique and sorted"),
-        ("unavailable-identity", "source_identity must be available in v3"),
-        ("source-kind-type", "python-symlink-alias must identify exactly"),
+        pytest.param(
+            "unavailable-identity",
+            "source_identity must be available in v3",
+            marks=requires_openat,
+        ),
+        pytest.param(
+            "source-kind-type",
+            "python-symlink-alias must identify exactly",
+            marks=requires_openat,
+        ),
         ("evidence-size", "size exceeds 16777216 bytes"),
-        ("collected-order", "collected_files must be unique and sorted"),
+        pytest.param(
+            "collected-order",
+            "collected_files must be unique and sorted",
+            marks=requires_openat,
+        ),
     ],
 )
 def test_v3_rejects_count_order_identity_and_size_drift(
@@ -1299,6 +1333,7 @@ def test_v3_rejects_count_order_identity_and_size_drift(
     assert not packet.inventory_dir.exists()
 
 
+@requires_openat
 def test_v3_unassigned_collect_row_cannot_be_claimed_by_policy(
     tmp_path: Path,
 ) -> None:
@@ -1391,7 +1426,13 @@ def test_inventory_projection_rejects_notice_path_outside_candidate(
         escaped_ledger.as_json_object(),
     )
 
-    with pytest.raises(InventoryOutputError, match="candidate-relative"):
+    # On Windows the outside path carries a drive letter, which PurePosixPath does
+    # not call absolute: there it is refused one step later, as a notice that
+    # cannot be opened inside the candidate.  Refused is what every platform owes.
+    with pytest.raises(
+        InventoryOutputError,
+        match="candidate-relative" if os.name != "nt" else None,
+    ):
         emit_inventory_outputs(escaped_ledger, packet.inventory_dir)
     assert not (packet.inventory_dir / "inventory-receipt.json").exists()
 
