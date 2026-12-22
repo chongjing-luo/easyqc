@@ -38,7 +38,11 @@ def setup(tmp_path):
 
 
 def _entries(service, journal):
-    return journal.load(service.current_project)
+    """The entries after the one about creating the project."""
+
+    created, *entries = journal.load(service.current_project)
+    assert (created.tag, created.title) == ("project.create", "SAMPLE")
+    return tuple(entries)
 
 
 def test_constant_changes_are_recorded(setup):
@@ -60,11 +64,11 @@ def test_constant_changes_are_recorded(setup):
         ("constant.delete", "THRESHOLDS"),
     ]
     assert all(entry.auto and entry.author == "lcj" for entry in entries)
-    assert entries[0].text == "值：/data/ccnp"
-    assert entries[1].text == "值：/data/ccnp → /mnt/ccnp"
-    assert entries[2].text == "改名：DATA_DIR → ROOT"
-    assert entries[3].text == '值：{"fd": 0.5}'
-    assert entries[4].text == '原来的值：{"fd": 0.5}'
+    assert entries[0].text == "Value: /data/ccnp"
+    assert entries[1].text == "Value: /data/ccnp → /mnt/ccnp"
+    assert entries[2].text == "Renamed: DATA_DIR → ROOT"
+    assert entries[3].text == 'Value: {"fd": 0.5}'
+    assert entries[4].text == 'Previous value: {"fd": 0.5}'
 
 
 def test_module_changes_are_recorded(setup, tmp_path):
@@ -92,14 +96,20 @@ def test_module_changes_are_recorded(setup, tmp_path):
     assert [(e.tag, e.title, e.module) for e in entries] == [
         ("module.add", "anat", "anat"),
         ("module.add", "rest", "rest"),
-        ("module.change", "anat", "anat"),
-        ("module.change", "anat → anat_t1", "anat_t1"),
+        ("module.change", "anat: Display name, Rater", "anat"),
+        ("module.change", "anat → anat_t1: Button style", "anat_t1"),
         ("module.delete", "rest", "rest"),
     ]
-    assert entries[0].text == "显示名称：T1 结构像\n评分项：整体质量"
-    assert entries[1].text.endswith(f"来源：{exported}")
-    assert entries[2].text == "修改了：显示名称、质控员"
-    assert entries[3].text == "改名：anat → anat_t1\n修改了：其他设置"
+    assert entries[0].text == (
+        "Display name: T1 结构像\nScore 1: 整体质量 (options: 0-3)\nTag 1: None\n"
+        "Close running viewers before opening the next: yes"
+    )
+    assert entries[1].text == f"Source: {exported}\n{entries[0].text}"
+    assert entries[2].text == "Display name: T1 结构像 → T1\nRater: (none) → lcj"
+    assert entries[3].text == (
+        'Renamed: anat → anat_t1\nButton style: (none) → {"color": "red"}'
+    )
+    assert entries[4].text == f"Deleted module:\n{entries[0].text}"
 
 
 def test_module_filter_is_recorded_with_description_and_count(setup):
@@ -109,28 +119,15 @@ def test_module_filter_is_recorded_with_description_and_count(setup):
     expression = FilterExpression(
         "all", (FilterGroup("g1", "all", (FilterCondition("fd", ">", 0.5, "c1"),)),)
     )
-    service.save_module_filter(
-        "example", expression, notify=False, journal_description="[fd] > 0.5"
-    )
+    service.save_module_filter("example", expression, notify=False)
     service.save_module_filter("example", FilterExpression(), notify=False)
 
     *_, saved, cleared = _entries(service, journal)
     assert (saved.tag, saved.title, saved.module) == ("module.filter", "example", "example")
-    assert saved.text == "筛选：[fd] > 0.5\n匹配 2 条"
-    assert cleared.text == "清除了质控名单筛选，名单包含全部 3 条"
-
-
-def test_english_settings_entries(setup):
-    service, journal, _projects = setup
-    journal.language = "en"
-    service.add_constant("SITE", "A")
-    service.update_constant("SITE", "SITE", "B")
-    current = service.modules()[0]
-    service.save_module(replace(current, label="New label"), original_name=current.name)
-    add, change, module = _entries(service, journal)
-    assert add.text == "Value: A"
-    assert change.text == "Value: A → B"
-    assert module.text == "Changed: display name"
+    assert saved.text == "Filter: [fd] > 0.5\nEntries in the QC list: 2"
+    assert cleared.text == (
+        "Cleared the QC list filter\nPrevious filter: [fd] > 0.5\nEntries in the QC list: 3"
+    )
 
 
 def test_project_clone_starts_the_new_journal(setup, tmp_path):
@@ -155,11 +152,11 @@ def test_project_clone_starts_the_new_journal(setup, tmp_path):
     (entry,) = journal.load(project)
     assert (entry.tag, entry.title, entry.auto) == ("project.clone", "SAMPLE", True)
     assert entry.text.splitlines() == [
-        f"复制自：{service.current_project.path}",
-        "常量：ROOT",
-        "质控模块：example",
-        "质控总名单：只复制列结构",
-        "其他项目设置：复制",
+        f"Copied from: {service.current_project.path}",
+        "Constants: ROOT",
+        "QC modules: example",
+        "QC list: columns only",
+        "Other project settings: copied",
     ]
     # The source project is never written.
     assert _entries(service, journal) == source_entries
@@ -193,15 +190,15 @@ def test_export_markdown_and_json(tmp_path):
     labels = {"issue": "数据问题", "python.run": "Python 命令"}
     markdown = journal.export_markdown(entries, project_name="CCNP_QC", tag_label=labels.get)
     assert markdown.splitlines() == [
-        "# 工作日志 · CCNP\\_QC",
+        "# Work journal · CCNP\\_QC",
         "",
-        "导出时间：2026-11-20 09:00:01 · 共 2 条",
+        "Exported 2026-11-20 09:00:01 · 2 entries",
         "",
         "## 2026-11-20 09:00:01 · 数据问题 · rest01 \\*头动\\* 偏大",
         "",
-        "- 记录人：lcj",
-        "- 关联条目：S1、S2",
-        "- 模块：rest",
+        "- Author: lcj",
+        "- Related entries: S1, S2",
+        "- Module: rest",
         "",
         "现象：fd 0.8  ",
         "\\# 不是标题  ",
@@ -212,8 +209,8 @@ def test_export_markdown_and_json(tmp_path):
         "",
         "## 2026-11-20 09:05:00 · Python 命令 · Python：site",
         "",
-        "- 记录人：lcj",
-        "- 自动记录",
+        "- Author: lcj",
+        "- Automatic entry",
         "",
         "```text",
         "代码：",
@@ -231,7 +228,6 @@ def test_export_markdown_and_json(tmp_path):
         for index, item in enumerate(exported["entries"], 1)
     ] == list(entries)
 
-    journal.language = "en"
     english = journal.export_markdown(entries[1:], project_name="P")
     assert english.splitlines()[:7] == [
         "# Work journal · P",

@@ -234,6 +234,7 @@ class SortPanel(QWidget):
         if row not in self.rule_rows:
             return
         self.rule_rows.remove(row)
+        row.hide()  # or it may flash as a window (see ModuleTagEditor)
         row.setParent(None)
         row.deleteLater()
         self.set_error("")
@@ -273,6 +274,7 @@ class SortPanel(QWidget):
         if unknown is not None:
             raise ValueError(f"Unknown sort column: {unknown}")
         for row in self.rule_rows:
+            row.hide()  # or it may flash as a window (see ModuleTagEditor)
             row.setParent(None)
             row.deleteLater()
         self.rule_rows.clear()

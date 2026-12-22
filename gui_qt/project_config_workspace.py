@@ -64,7 +64,6 @@ from gui_qt.independent_windows import show_window
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.project_clone_dialog import ProjectCloneDialog, describe_clone_issue
-from gui_qt.filter_condition_row import journal_filter_description
 from gui_qt.i18n import (
     LanguageController,
     get_or_create_language_controller,
@@ -2002,7 +2001,6 @@ class QtProjectConfigWorkspace(QWidget):
             dialog,
         )
         self._set_error("")
-        description = journal_filter_description(expression)
         subjects = self._module_filter_subjects
 
         def save_filter():
@@ -2012,7 +2010,6 @@ class QtProjectConfigWorkspace(QWidget):
                 notify=False,
                 filter_subjects=subjects,
                 expected_state=expected_state,
-                journal_description=description,
             )
             return module_name, expression, identities
 

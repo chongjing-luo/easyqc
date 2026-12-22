@@ -1,8 +1,10 @@
 """The "Python" page of the new-column dialog.
 
-The page runs a script over a fresh copy of the table each time (see
-:mod:`core.python_table_session`), shows its output and the resulting column
-changes, and hands an applicable result to the dialog's apply button. Which
+The page is the code box that the QC list import uses too (``CodeEditor``: saved
+templates, constants, large window). It runs a script over a fresh copy of the
+table each time (see :mod:`core.python_table_session`), shows its output and
+the resulting column changes, and hands an applicable result to the dialog's
+apply button. Which
 table, which rules and what "apply" means are supplied by the owner through
 :class:`PythonTabConfig`.
 """
@@ -11,20 +13,21 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import pandas as pd
-from PySide6.QtCore import QSettings, Qt, Signal, Slot
-from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut, QTextCursor
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QComboBox,
-    QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
     QPushButton,
-    QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from core.python_table_session import (
@@ -33,13 +36,13 @@ from core.python_table_session import (
     PythonTableRules,
     run_python_script,
 )
+from gui_qt.code_templates import COLUMN_CODE_KIND, CodeEditor, CodeTemplates
+from gui_qt.field_help import install_field_help
 from gui_qt.i18n import get_or_create_language_controller, protect_user_text
 from gui_qt.task_runner import RevisionedTaskController
-from gui_qt.theme import CONTROL_SPACING, set_button_role, set_label_tone
+from gui_qt.theme import set_button_role, set_label_tone, set_tool_button, tool_icon
 
 
-PYTHON_HISTORY_KEY = "python_column/history"
-MAX_HISTORY = 30
 PYTHON_TARGETS = ("master", "draft", "results")
 
 SourceProvider = Callable[[], tuple[pd.DataFrame, PythonTableRules, object]]
@@ -59,6 +62,10 @@ class PythonTabConfig:
     apply: ApplyHandler
     on_applied: Callable[[object], None] | None = None
     constants: Callable[[], Mapping[str, Any]] | None = None
+    # The columns of the table, when the dialog previews another one.
+    columns: Iterable[str] | None = None
+    # Where this code can be saved as a template; None: nowhere.
+    templates: CodeTemplates | None = None
 
     def __post_init__(self) -> None:
         if self.target not in PYTHON_TARGETS:
@@ -67,17 +74,104 @@ class PythonTabConfig:
             raise TypeError("PythonTabConfig source and apply must be callable")
 
 
-class PythonColumnPage(QWidget):
-    """Code editor, run/stop, output and change summary for one table."""
+class _ColumnMenu(QMenu):
+    """The table's columns with a search box: rating results make them many."""
+
+    chosen = Signal(str)
+
+    def __init__(self, columns: tuple[str, ...], parent: QWidget) -> None:
+        super().__init__(parent)
+        content = QWidget(self)
+        content.setObjectName("pythonColumnPicker")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(6, 6, 6, 6)
+        self.search_edit = QLineEdit(content)
+        self.search_edit.setClearButtonEnabled(True)
+        layout.addWidget(self.search_edit)
+        self.column_list = QListWidget(content)
+        self.column_list.setObjectName("pythonColumnList")
+        self.column_list.setUniformItemSizes(True)
+        protect_user_text(self.column_list, "items")
+        for name in columns:
+            item = QListWidgetItem(name, self.column_list)
+            item.setToolTip(name)
+        layout.addWidget(self.column_list)
+        content.setFixedSize(340, 360)
+        action = QWidgetAction(self)
+        action.setDefaultWidget(content)
+        self.addAction(action)
+        self.search_edit.textChanged.connect(self._search)
+        self.search_edit.returnPressed.connect(self._choose_current)
+        self.column_list.itemClicked.connect(self._choose)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        language = get_or_create_language_controller()
+        self.search_edit.setPlaceholderText(language.tr("python.insert_column.search"))
+        self.search_edit.clear()
+        self._search("")
+        super().showEvent(event)
+        self.search_edit.setFocus()
+
+    def _search(self, text: str) -> None:
+        needle = text.strip().casefold()
+        first = None
+        for row in range(self.column_list.count()):
+            item = self.column_list.item(row)
+            item.setHidden(needle not in item.text().casefold())
+            if first is None and not item.isHidden():
+                first = item
+        # Enter takes the highlighted one.
+        self.column_list.setCurrentItem(first)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """What the search box leaves: arrows walk the list, Enter is done there."""
+
+        step = {Qt.Key.Key_Down: 1, Qt.Key.Key_Up: -1}.get(event.key())
+        if step is not None:
+            row = self.column_list.currentRow() + step
+            while 0 <= row < self.column_list.count():
+                if not self.column_list.item(row).isHidden():
+                    self.column_list.setCurrentRow(row)
+                    break
+                row += step
+        elif event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            super().keyPressEvent(event)
+
+    def _choose_current(self) -> None:
+        self._choose(self.column_list.currentItem())
+
+    def _choose(self, item: QListWidgetItem | None) -> None:
+        if item is not None:
+            self.close()
+            self.chosen.emit(item.text())
+
+
+class PythonColumnPage(CodeEditor):
+    """The shared code box, run over one table; says what applying would change."""
 
     resultChanged = Signal()
     busyChanged = Signal(bool)
 
-    def __init__(self, config: PythonTabConfig, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self,
+        config: PythonTabConfig,
+        parent: QWidget | None = None,
+        *,
+        columns: Iterable[str] = (),
+    ) -> None:
+        """``columns`` are the table's, unless ``config`` names others."""
+
+        self._columns = tuple(
+            str(name) for name in (columns if config.columns is None else config.columns)
+        )
+        # Read by hint_text() and placeholder_text() while the box is built.
         self.config = config
         self.language = get_or_create_language_controller()
-        self.settings = QSettings()
+        super().__init__(
+            config.templates or CodeTemplates(None, None, COLUMN_CODE_KIND),
+            lambda: dict(config.constants() or {}) if config.constants else {},
+            parent,
+        )
         self.result: PythonScriptResult | None = None
         self.result_code = ""
         self.token: object = None
@@ -86,90 +180,46 @@ class PythonColumnPage(QWidget):
         self.row_scope: Callable[[], tuple[str, ...] | None] | None = None
         self._cancel_event: threading.Event | None = None
         self._revision = 0
-        self._history = self._load_history()
         self.setObjectName("derivedColumnPythonPage")
         self.controller = RevisionedTaskController(self)
         self.controller.resultReady.connect(self._finished)
         self.controller.errorRaised.connect(self._failed)
         self.controller.busyChanged.connect(self._busy_changed)
         self._build_ui()
-        self.language.languageChanged.connect(self.retranslate_ui)
         self.retranslate_ui()
-        self._sync_controls()
 
     # ---- construction -------------------------------------------------
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 6, 0, 0)
-        layout.setSpacing(CONTROL_SPACING)
-        self.help_label = QLabel(self)
-        self.help_label.setObjectName("pythonHelp")
-        self.help_label.setProperty("role", "secondary")
-        self.help_label.setWordWrap(True)
-        layout.addWidget(self.help_label)
-
-        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        splitter = QSplitter(Qt.Vertical, self)
-        splitter.setChildrenCollapsible(False)
-        self.code_edit = QPlainTextEdit(splitter)
-        self.code_edit.setObjectName("pythonCode")
-        self.code_edit.setFont(mono)
-        self.code_edit.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.code_edit.setTabStopDistance(
-            self.code_edit.fontMetrics().horizontalAdvance(" ") * 4
-        )
-        self.output_edit = QPlainTextEdit(splitter)
-        self.output_edit.setObjectName("pythonOutput")
-        self.output_edit.setFont(mono)
-        self.output_edit.setReadOnly(True)
-        self.output_edit.setLineWrapMode(QPlainTextEdit.NoWrap)
-        self.output_edit.setMaximumBlockCount(5_000)
-        splitter.addWidget(self.code_edit)
-        splitter.addWidget(self.output_edit)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        layout.addWidget(splitter, 1)
-
-        controls = QHBoxLayout()
-        controls.setSpacing(CONTROL_SPACING)
+        self.layout().setContentsMargins(0, 6, 0, 0)
+        self.templates_button.setVisible(bool(self.store.available_scopes()))
+        self.columns_button = QToolButton(self)
+        self.columns_button.setObjectName("pythonColumnsButton")
+        self.columns_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.columns_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        set_tool_button(self.columns_button, "columns")
+        self.columns_menu = _ColumnMenu(self._columns, self.columns_button)
+        self.columns_menu.chosen.connect(self.insert_column)
+        self.columns_button.setMenu(self.columns_menu)
+        install_field_help(self.columns_button, "help.columncode.columns")
+        self.add_tool(self.columns_button)
         self.run_button = QPushButton(self)
         self.run_button.setObjectName("pythonRunButton")
         set_button_role(self.run_button, "secondary")
-        self.stop_button = QPushButton(self)
-        self.stop_button.setObjectName("pythonStopButton")
-        set_button_role(self.stop_button, "quiet")
-        self.history_combo = QComboBox(self)
-        self.history_combo.setObjectName("pythonHistory")
-        self.history_combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self.history_combo.setMinimumContentsLength(14)
-        protect_user_text(self.history_combo, "items")
-        self.status_label = QLabel(self)
-        self.status_label.setObjectName("pythonStatus")
-        self.status_label.setProperty("role", "secondary")
-        controls.addWidget(self.run_button)
-        controls.addWidget(self.stop_button)
-        controls.addWidget(self.history_combo, 1)
-        controls.addWidget(self.status_label)
-        layout.addLayout(controls)
+        self.run_button.setIcon(tool_icon("play"))
+        self.run_button.clicked.connect(self.run)
+        self.add_tool(self.run_button, right=True)
 
         self.changes_label = QLabel(self)
         self.changes_label.setObjectName("pythonChanges")
         self.changes_label.setProperty("role", "secondary")
         self.changes_label.setWordWrap(True)
         protect_user_text(self.changes_label, "text")
-        layout.addWidget(self.changes_label)
+        self.layout().addWidget(self.changes_label)
 
-        self.run_button.clicked.connect(self.run)
-        self.stop_button.clicked.connect(self.stop)
-        self.history_combo.activated.connect(self._history_selected)
+        self.runRequested.connect(self.run)
+        self.stopRequested.connect(self.stop)
         self.code_edit.textChanged.connect(self._code_changed)
-        for sequence in ("Ctrl+Return", "Ctrl+Enter"):
-            shortcut = QShortcut(QKeySequence(sequence), self.code_edit)
-            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-            shortcut.activated.connect(self.run)
 
     # ---- running ------------------------------------------------------
 
@@ -183,24 +233,21 @@ class PythonColumnPage(QWidget):
             not self.busy
             and self.result is not None
             and self.result.applicable
-            and self.result_code == self.code_edit.toPlainText()
+            and self.result_code == self.code()
         )
 
     @Slot()
     def run(self) -> bool:
-        code = self.code_edit.toPlainText()
+        code = self.code()
         if self.busy or not code.strip():
             return False
-        self._remember(code)
         self.result = None
         self.result_code = ""
         self._cancel_event = threading.Event()
         cancel = self._cancel_event
         self._revision += 1
-        if self.output_edit.toPlainText():
-            self.output_edit.appendPlainText("")
-        self.output_edit.appendPlainText(">>> " + _first_line(code))
-        self._set_status(self.language.tr("python.running"))
+        self.show_output("", at_end=False)
+        self.set_status(self.language.tr("python.running"))
         self._update_changes()
         config = self.config
         rows = self.row_scope() if self.row_scope is not None else None
@@ -226,6 +273,7 @@ class PythonColumnPage(QWidget):
 
         if self.busy:
             return
+        super().clear_result()
         self._revision += 1
         self.result = None
         self.result_code = ""
@@ -237,12 +285,14 @@ class PythonColumnPage(QWidget):
     def stop(self) -> None:
         if self._cancel_event is not None and self.busy:
             self._cancel_event.set()
-            self._set_status(self.language.tr("python.stopping"))
+            self.set_stopping()
+            self.set_status(self.language.tr("python.stopping"))
 
     def shutdown(self) -> None:
         if self._cancel_event is not None:
             self._cancel_event.set()
         self.controller.cancel()
+        self.close_windows()
 
     @Slot(int, object)
     def _finished(self, revision: int, payload: object) -> None:
@@ -251,20 +301,18 @@ class PythonColumnPage(QWidget):
         result, token = payload  # type: ignore[misc]
         tr = self.language.tr
         outcome = result.outcome
-        if outcome.output:
-            self._append(outcome.output.rstrip("\n"))
-        if outcome.value:
-            self._append(outcome.value)
+        parts = [outcome.output.rstrip("\n"), outcome.value or ""]
         if outcome.output_truncated:
-            self._append(tr("python.output_truncated"))
+            parts.append(tr("python.output_truncated"))
         if outcome.error:
-            self._append(outcome.error)
-            self._set_status(tr("python.failed", seconds=f"{outcome.elapsed:.2f}"), error=True)
+            parts.append(outcome.error)
+            self.set_status(tr("python.failed", seconds=f"{outcome.elapsed:.2f}"), error=True)
         elif outcome.cancelled:
-            self._append(tr("python.stopped_note"))
-            self._set_status(tr("python.stopped"))
+            parts.append(tr("python.stopped_note"))
+            self.set_status(tr("python.stopped"))
         else:
-            self._set_status(tr("python.done", seconds=f"{outcome.elapsed:.2f}"))
+            self.set_status(tr("python.done", seconds=f"{outcome.elapsed:.2f}"))
+        self.show_output("\n".join(filter(None, parts)), at_end=bool(outcome.error))
         self.result = result
         self.result_code = outcome.code
         self.token = token
@@ -275,16 +323,21 @@ class PythonColumnPage(QWidget):
     def _failed(self, revision: int, error: object) -> None:
         if revision != self._revision:
             return
-        self._append(str(error).strip() or type(error).__name__)
-        self._set_status(self.language.tr("python.load_failed"), error=True)
+        self.show_output(str(error).strip() or type(error).__name__, at_end=True)
+        self.set_status(self.language.tr("python.load_failed"), error=True)
         self.result = None
         self._update_changes()
         self.resultChanged.emit()
 
     @Slot(bool)
     def _busy_changed(self, busy: bool) -> None:
-        self._sync_controls()
+        self.set_running(bool(busy))
         self.busyChanged.emit(bool(busy))
+
+    def set_running(self, running: bool) -> None:
+        super().set_running(running)
+        self.run_button.setEnabled(not running)
+        self.columns_button.setEnabled(not running)
 
     @Slot()
     def _code_changed(self) -> None:
@@ -300,86 +353,57 @@ class PythonColumnPage(QWidget):
     def _update_changes(self) -> None:
         tr = self.language.tr
         result = self.result
+        tone = "secondary"
         if result is None:
-            self.changes_label.setText(tr("python.no_run"))
-            set_label_tone(self.changes_label, "secondary")
+            text = tr("python.no_run")
         elif not result.outcome.ok:
-            self.changes_label.setText(tr("python.fix_error"))
-            set_label_tone(self.changes_label, "secondary")
+            text = tr("python.fix_error")
         elif result.rule_error:
-            self.changes_label.setText(result.rule_error)
-            set_label_tone(self.changes_label, "error")
+            text, tone = result.rule_error, "error"
         elif result.changes is None or result.changes.empty:
-            self.changes_label.setText(tr("python.no_changes"))
-            set_label_tone(self.changes_label, "secondary")
+            text = tr("python.no_changes")
         else:
             text = self.summary(result.changes)
-            if self.result_code != self.code_edit.toPlainText():
+            if self.result_code != self.code():
                 text += " " + tr("python.code_edited")
-            self.changes_label.setText(text)
-            set_label_tone(self.changes_label, "secondary")
-        self._sync_controls()
+        self.changes_label.setText(text)
+        self._changes_tone = tone
+        set_label_tone(self.changes_label, tone)
+        self._sync_window()
 
-    def _sync_controls(self) -> None:
-        running = self.busy
-        self.run_button.setEnabled(not running)
-        self.stop_button.setEnabled(running)
-        self.code_edit.setReadOnly(running)
-        self.history_combo.setEnabled(not running)
+    def window_status(self) -> tuple[str, str]:
+        """With what applying would change, or why the result cannot be used."""
 
-    def _append(self, text: str) -> None:
-        self.output_edit.appendPlainText(text)
-        self.output_edit.moveCursor(QTextCursor.MoveOperation.End)
+        text, tone = super().window_status()
+        if self.result is None:
+            return text, tone
+        tone = "error" if "error" in (tone, self._changes_tone) else tone
+        return f"{text}\n{self.changes_label.text()}", tone
 
-    def _set_status(self, text: str, *, error: bool = False) -> None:
-        self.status_label.setText(text)
-        set_label_tone(self.status_label, "error" if error else "secondary")
+    # ---- columns ------------------------------------------------------
 
-    # ---- history ------------------------------------------------------
+    def insert_column(self, name: str) -> None:
+        if self.running:
+            return
+        self.code_edit.insertPlainText(f"df[{name!r}]")
+        self.code_edit.setFocus()
 
-    def _load_history(self) -> list[str]:
-        value = self.settings.value(PYTHON_HISTORY_KEY, [])
-        if isinstance(value, str):
-            value = [value]
-        return [str(item) for item in (value or []) if str(item).strip()][:MAX_HISTORY]
+    # ---- language -----------------------------------------------------
 
-    def _remember(self, code: str) -> None:
-        text = code.strip("\n")
-        self._history = [text, *(item for item in self._history if item != text)][:MAX_HISTORY]
-        self.settings.setValue(PYTHON_HISTORY_KEY, self._history)
-        self._populate_history()
+    def hint_text(self) -> str:
+        return self.language.tr(f"python.help.{self.config.target}")
 
-    def _populate_history(self) -> None:
-        self.history_combo.blockSignals(True)
-        self.history_combo.clear()
-        self.history_combo.addItem(self.language.tr("python.history"), None)
-        for code in self._history:
-            self.history_combo.addItem(_first_line(code), code)
-            self.history_combo.setItemData(
-                self.history_combo.count() - 1, code, Qt.ItemDataRole.ToolTipRole
-            )
-        self.history_combo.setCurrentIndex(0)
-        self.history_combo.blockSignals(False)
-
-    @Slot(int)
-    def _history_selected(self, index: int) -> None:
-        code = self.history_combo.itemData(index)
-        if isinstance(code, str):
-            self.code_edit.setPlainText(code)
-            self.code_edit.moveCursor(QTextCursor.MoveOperation.End)
-            self.code_edit.setFocus()
-        self.history_combo.setCurrentIndex(0)
+    def placeholder_text(self) -> str:
+        return self.language.tr(f"python.placeholder.{self.config.target}")
 
     @Slot()
-    def retranslate_ui(self) -> None:
-        tr = self.language.tr
-        self.help_label.setText(tr(f"python.help.{self.config.target}"))
-        self.run_button.setText(tr("python.run"))
-        self.run_button.setToolTip(tr("python.run_tip"))
-        self.stop_button.setText(tr("python.stop"))
-        self.code_edit.setPlaceholderText(tr(f"python.placeholder.{self.config.target}"))
-        self.output_edit.setPlaceholderText(tr("python.output_placeholder"))
-        self._populate_history()
+    def retranslate_ui(self, *_args) -> None:
+        super().retranslate_ui()
+        if not hasattr(self, "changes_label"):  # still being built
+            return
+        self.columns_button.setText(self.language.tr("python.insert_column"))
+        self.run_button.setText(self.language.tr("python.run"))
+        self.run_button.setToolTip(self.language.tr("python.run_tip"))
         self._update_changes()
 
     def apply_label(self) -> str:
@@ -416,18 +440,7 @@ def python_change_summary(language, changes: PythonTableChanges) -> str:
     return ("; " if english else "；").join(parts)
 
 
-def _first_line(code: str) -> str:
-    lines = [line for line in code.strip("\n").splitlines() if line.strip()]
-    if not lines:
-        return ""
-    first = lines[0].strip()
-    if len(first) > 70:
-        first = first[:69] + "…"
-    return first + (" …" if len(lines) > 1 else "")
-
-
 __all__ = [
-    "PYTHON_HISTORY_KEY",
     "PythonColumnPage",
     "PythonTabConfig",
     "python_change_summary",

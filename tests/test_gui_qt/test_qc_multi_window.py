@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
@@ -85,7 +88,7 @@ def test_readonly_record_opens_beside_writable_session(qtbot, tmp_path):
 
 
 def test_same_module_rater_also_multi_opens(qtbot, tmp_path):
-    """Same (module, rater) may open several windows; last write wins."""
+    """Same (module, rater) may open several windows."""
 
     window, _services = _window(qtbot, tmp_path)
     first = _start_module_qc(window, qtbot)
@@ -151,3 +154,75 @@ def test_refused_close_keeps_window_registered_and_dirty_gate_alive(
     assert closed
     assert window.qc_controllers == []
     assert not window._any_qc_dirty()
+
+
+# --- The same module in two windows ---------------------------------------------
+
+
+def _two_windows(window, qtbot):
+    first = _start_module_qc(window, qtbot)
+    assert window.start_qc_module("AnatQC")
+    qtbot.waitUntil(lambda: len(window.qc_controllers) == 2, timeout=3000)
+    qtbot.waitUntil(lambda: not window.qc_filter_task_controller.busy, timeout=3000)
+    (second,) = (item for item in window.qc_controllers if item is not first)
+    assert first.workflow.current_easyqcid == second.workflow.current_easyqcid == "SUB001"
+    return first.workspace, second.workspace
+
+
+def _stored(services) -> dict:
+    folder = services.configuration_service.current_project.rating_dir
+    return {
+        payload["easyqcid"]: payload["scores"]["1"]["value"]
+        for payload in (json.loads(path.read_text(encoding="utf-8")) for path in folder.rglob("*.json"))
+    }
+
+
+def test_an_idle_window_shows_what_the_other_one_saved(qtbot, tmp_path):
+    window, services = _window(qtbot, tmp_path)
+    first, second = _two_windows(window, qtbot)
+
+    qtbot.mouseClick(first.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(first.save_next_button, Qt.LeftButton)
+    assert first.workflow.current_easyqcid == "SUB002"
+    assert second.score_buttons["1"]["Good"].isChecked()
+
+    # Going on in the other window used to blank the rating just saved.
+    qtbot.mouseClick(second.save_next_button, Qt.LeftButton)
+    assert _stored(services)["SUB001"] == "Good"
+
+    qtbot.mouseClick(first.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(first.save_button, Qt.LeftButton)
+    assert second.workflow.queue_summary("SUB002")[0] == "Good"
+
+
+@pytest.mark.parametrize(
+    ("choice", "stored", "left_unsaved"),
+    [("mine", "Poor", False), ("saved", "Good", False), ("", "Good", True)],
+)
+def test_two_different_ratings_of_one_item_ask_which_to_keep(
+    qtbot, tmp_path, monkeypatch, choice, stored, left_unsaved
+):
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: QMessageBox.Yes)
+    window, services = _window(qtbot, tmp_path)
+    first, second = _two_windows(window, qtbot)
+    qtbot.mouseClick(second.score_buttons["1"]["Poor"], Qt.LeftButton)
+    qtbot.mouseClick(first.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(first.save_button, Qt.LeftButton)
+    assert second.score_buttons["1"]["Poor"].isChecked()  # its draft is kept
+
+    shown = []
+
+    def answer(box) -> int:
+        shown.append((box.text(), box.informativeText()))
+        label = {"mine": "换成这个窗口的", "saved": "保留已保存的", "": "返回"}[choice]
+        next(button for button in box.buttons() if button.text() == label).click()
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", answer)
+    qtbot.mouseClick(second.save_button, Qt.LeftButton)
+    ((text, detail),) = shown
+    assert "SUB001" in text and "评分 Good" in detail and "评分 Poor" in detail
+    assert _stored(services) == {"SUB001": stored}
+    assert second.workflow.dirty == left_unsaved
+    assert ("没有保存" in second.error_label.text()) == left_unsaved
+    assert second.score_buttons["1"]["Good" if choice == "saved" else "Poor"].isChecked()

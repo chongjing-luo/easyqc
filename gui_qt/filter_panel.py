@@ -137,6 +137,7 @@ class FilterGroupEditor(QGroupBox):
         if row not in self.condition_rows:
             return
         self.condition_rows.remove(row)
+        row.hide()  # or it may flash as a window (see ModuleTagEditor)
         row.setParent(None)
         row.deleteLater()
         if not self.condition_rows:
@@ -157,6 +158,7 @@ class FilterGroupEditor(QGroupBox):
             raise ValueError(f"Unknown filter group join: {group.join}")
         self.join_combo.setCurrentIndex(index)
         for row in self.condition_rows:
+            row.hide()  # or it may flash as a window (see ModuleTagEditor)
             row.setParent(None)
             row.deleteLater()
         self.condition_rows.clear()
@@ -322,6 +324,7 @@ class FilterPanel(QWidget):
         if editor not in self.group_editors:
             return
         self.group_editors.remove(editor)
+        editor.hide()  # or it may flash as a window (see ModuleTagEditor)
         editor.setParent(None)
         editor.deleteLater()
         if not self.group_editors:
@@ -345,6 +348,7 @@ class FilterPanel(QWidget):
             raise ValueError(f"Unknown top-level filter join: {expression.group_join}")
         self.top_join_combo.setCurrentIndex(index)
         for editor in self.group_editors:
+            editor.hide()  # or it may flash as a window (see ModuleTagEditor)
             editor.setParent(None)
             editor.deleteLater()
         self.group_editors.clear()

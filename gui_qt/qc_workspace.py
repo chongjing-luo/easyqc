@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from core.code_executor import viewer_startup_window
 from core.qc_workflow_service import QcWorkflowService
+from core.rating_service import RatingChangedElsewhereError
 from gui_qt.independent_windows import show_window
 from gui_qt.command_output_panel import QtCommandOutputPanel
 from gui_qt.running_commands_dialog import QtRunningCommandsDialog
@@ -1172,11 +1173,91 @@ class QtQcWorkspace(QWidget):
         self._set_error("")
         self.draftStateChanged.emit(True)
 
-    def _save(self) -> None:
+    def rating_saved_elsewhere(self, easyqcid: str) -> None:
+        """Another window saved a rating of this module and rater."""
+
+        if self.workflow.rating_saved_elsewhere(easyqcid):
+            self._refresh()
+        else:
+            self.queue_model.refresh_identity(easyqcid)
+
+    def _store_rating(self) -> bool:
+        """Save the current item. False: the user chose to keep it unsaved.
+
+        The same module can be rated in several windows. When another one has
+        saved this item since it was shown here, an untouched window shows the
+        saved rating instead of overwriting it; with changes here, the user
+        chooses. Other failures raise.
+        """
+
         try:
             self.workflow.save()
+            return True
+        except RatingChangedElsewhereError:
+            if not self.workflow.dirty:
+                self.workflow.reload_current()
+                return True
+        choice = self._ask_about_saved_rating()
+        if choice == "mine":
+            self.workflow.save(overwrite=True)
+        elif choice == "saved":
+            self.workflow.reload_current()
+        else:
+            return False
+        return True
+
+    def _ask_about_saved_rating(self) -> str:
+        """``mine``, ``saved`` or "" (go back) for an item saved elsewhere."""
+
+        tr = self.language.tr
+        blank = tr("qc.saved_elsewhere.blank")
+        stored = self.workflow.stored_summary()
+        scores, tags = self.workflow.queue_summary(self.workflow.current_easyqcid)
+        mine = (scores, tags, self.notes_edit.toPlainText())
+
+        def described(values) -> str:
+            return tr(
+                "qc.saved_elsewhere.rating",
+                **{key: value or blank for key, value in zip(("scores", "tags", "notes"), values)},
+            )
+
+        time = stored[3] if stored is not None else None
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(tr("qc.saved_elsewhere.title"))
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(
+            tr("qc.saved_elsewhere.text", easyqcid=self.workflow.current_easyqcid)
+        )
+        box.setInformativeText(
+            tr(
+                "qc.saved_elsewhere.detail",
+                time=time.strftime("%Y-%m-%d %H:%M:%S") if time is not None else blank,
+                saved=described(stored[:3] if stored is not None else ("", "", "")),
+                mine=described(mine),
+            )
+        )
+        protect_user_text(box, "text")
+        keep = box.addButton(
+            tr("qc.saved_elsewhere.keep"), QMessageBox.ButtonRole.DestructiveRole
+        )
+        replace = box.addButton(
+            tr("qc.saved_elsewhere.replace"), QMessageBox.ButtonRole.AcceptRole
+        )
+        back = box.addButton(tr("qc.saved_elsewhere.back"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(back)
+        box.setEscapeButton(back)
+        box.exec()
+        return {keep: "saved", replace: "mine"}.get(box.clickedButton(), "")
+
+    def _save(self) -> None:
+        try:
+            stored = self._store_rating()
         except Exception as exc:
             self._set_error(str(exc))
+            return
+        if not stored:
+            self._set_error(self.language.tr("qc.saved_elsewhere.unsaved"))
             return
         self._set_error("")
         self._refresh()
@@ -1187,7 +1268,9 @@ class QtQcWorkspace(QWidget):
             1,
         )
         try:
-            self.workflow.save()
+            if not self._store_rating():
+                self._set_error(self.language.tr("qc.saved_elsewhere.unsaved"))
+                return
             if next_identity is not None:
                 self.workflow.navigate_to(next_identity)
                 if self.workflow.has_viewer_command:
@@ -1305,7 +1388,10 @@ class QtQcWorkspace(QWidget):
             # 切换病例（队列双击/上一例下一例）时先自动保存当前草稿：
             # 保存失败则停在原病例并显示原因，绝不丢草稿。
             if self.workflow.dirty and not self._effective_read_only():
-                self.workflow.save()
+                if not self._store_rating():
+                    self._set_error(self.language.tr("qc.saved_elsewhere.unsaved"))
+                    self._refresh()
+                    return
             moved = self.workflow.navigate_to(identity)
             if self.workflow.has_viewer_command:
                 if moved:

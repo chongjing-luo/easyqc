@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QRect, QSettings, Qt
+from PySide6.QtCore import QEvent, QObject, QRect, QSettings, Qt
 from PySide6.QtWidgets import (
     QApplication,
     QInputDialog,
     QPushButton,
     QScrollArea,
     QToolButton,
+    QWidget,
 )
 
 from gui_qt.i18n import LanguageController
@@ -218,3 +219,37 @@ def test_overlong_tag_is_bounded_and_elided_but_retains_exact_source_text(
     narrow_height = editor._chip_layout.heightForWidth(140)
     editor._chip_layout.setGeometry(QRect(0, 0, 140, narrow_height))
     assert editor._chip_layout.itemAt(0).geometry().width() <= 140
+
+
+def test_replacing_the_tags_twice_shows_no_stray_window(qtbot, tmp_path) -> None:
+    """Moving a module reloads the form twice in a row. The chips of the first
+    load are thrown away before Qt has shown them; showing them after that
+    made each one flash as a window of its own."""
+
+    class _Windows(QObject):
+        def __init__(self) -> None:
+            super().__init__()
+            self.shown: list[str] = []
+
+        def eventFilter(self, watched, event) -> bool:  # noqa: N802
+            if event.type() == QEvent.Type.Show and isinstance(watched, QWidget) and watched.isWindow():
+                self.shown.append(watched.objectName())
+            return False
+
+    editor = ModuleTagEditor(_language(tmp_path))
+    qtbot.addWidget(editor)
+    editor.show()
+    qtbot.waitExposed(editor)
+    windows = _Windows()
+    application = QApplication.instance()
+    application.installEventFilter(windows)
+    try:
+        editor.set_tags(("a", "b"))
+        editor.set_tags(("a", "b"))
+        qtbot.wait(50)
+    finally:
+        application.removeEventFilter(windows)
+    assert windows.shown == []
+    buttons = _tag_text_buttons(editor)
+    assert [button.text() for button in buttons] == ["a", "b"]
+    assert all(button.isVisible() for button in buttons)

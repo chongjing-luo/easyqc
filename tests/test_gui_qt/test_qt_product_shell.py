@@ -536,6 +536,7 @@ def test_cross_project_settings_page_opens_without_execution_tab(qtbot, tmp_path
         "QC module templates",
         "Function library",
         "List code",
+        "Column code",
         "QC window",
         "Environment",
         "Language",
