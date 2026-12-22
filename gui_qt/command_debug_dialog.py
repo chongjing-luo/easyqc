@@ -68,8 +68,17 @@ from core.qc_workflow_service import is_empty_cell, render_viewer_commands
 from gui_qt.independent_windows import make_independent, show_window
 from gui_qt.command_output_panel import QtCommandOutputPanel
 from gui_qt.i18n import LanguageController, protect_user_text
+from gui_qt.terminal_environment_panel import (
+    TerminalEnvironmentDialog,
+    programs_found_through_terminal,
+)
+from gui_qt.software_versions import (
+    SoftwareLibrary,
+    SoftwareVersionSelector,
+    software_text,
+)
 from gui_qt.theme import PALETTE, CONTROL_SPACING, set_button_role, set_label_tone
-from models.qcmodule import CommandGroup, QCModule
+from models.qcmodule import CommandGroup, QCModule, SoftwareVersion, unique_software
 from utils.logger import log_error
 
 # Searching shows at most this many entries; typing narrows the list.
@@ -266,11 +275,14 @@ class QtCommandDebugDialog(QDialog):
     Without ``save`` the window ends with "Apply", which emits
     ``applied((key, code, mode), …)`` (a non-empty ``NEW_GROUP`` tab is
     included). With ``save`` it has "Save to module", which calls
-    ``save(((code, mode), …))`` and stays open; ``save`` raises on failure and
-    may return False when the user cancelled. With ``apply_save`` (and no
+    ``save(((code, mode), …), (software, …))`` and stays open; ``save`` raises
+    on failure and may return False when the user cancelled. With ``apply_save`` (and no
     ``save``) "Apply and save module" emits ``applied``, then calls
     ``apply_save()`` without arguments, which saves the form the edits went
     to; the window closes unless that returns False (the form shows why).
+
+    ``software`` gives each key's software versions, ``software_library`` the
+    ones to choose from; ``group_software()`` has the present choice.
     """
 
     applied = Signal(object)
@@ -283,7 +295,9 @@ class QtCommandDebugDialog(QDialog):
         source: CommandDebugSource | None,
         runner=None,
         focus: Any = None,
-        save: Callable[[tuple[tuple[str, str], ...]], Any] | None = None,
+        software: Mapping[Any, Sequence[SoftwareVersion]] | None = None,
+        software_library: SoftwareLibrary | None = None,
+        save: Callable[..., Any] | None = None,
         apply_save: Callable[[], Any] | None = None,
         entry: str | None = None,
         parent: QWidget | None = None,
@@ -306,7 +320,9 @@ class QtCommandDebugDialog(QDialog):
         self._keys: list[Any] = []
         self._editors: dict[Any, QPlainTextEdit] = {}
         self._modes: dict[Any, str] = {}
-        self._initial: dict[Any, tuple[str, str]] = {}
+        self._software: dict[Any, tuple[SoftwareVersion, ...]] = {}
+        self._software_library = software_library
+        self._initial: dict[Any, tuple[str, str, tuple[SoftwareVersion, ...]]] = {}
         self._applying = False
         self._closing = False
         self._selecting = False
@@ -326,7 +342,7 @@ class QtCommandDebugDialog(QDialog):
         self._render_timer.timeout.connect(self.refresh_result)
         self._build_ui()
         for key, code, mode in groups:
-            self._add_group(key, code, mode)
+            self._add_group(key, code, mode, (software or {}).get(key, ()))
         self._rebuild_tabs()
         self._prepare_sources()
         if self.runner.provider() is not None:
@@ -464,6 +480,11 @@ class QtCommandDebugDialog(QDialog):
         self.all_view.setObjectName("commandDebugAllGroups")
         self.code_stack.addWidget(self.all_view)
         command_layout.addWidget(self.code_stack, 1)
+        self.software_selector = SoftwareVersionSelector(
+            self.language, self._software_library, self.command_frame
+        )
+        self.software_selector.changed.connect(self._software_changed)
+        command_layout.addWidget(self.software_selector)
 
         # Result: status line, then the expanded command and the run output.
         self.result_frame = QFrame(splitter)
@@ -507,19 +528,27 @@ class QtCommandDebugDialog(QDialog):
         self.run_button.setObjectName("commandDebugRun")
         self.stop_button = QPushButton(self)
         self.stop_button.setObjectName("commandDebugStop")
+        self.environment_button = QPushButton(self)
+        self.environment_button.setObjectName("commandDebugEnvironment")
+        self.environment_button.clicked.connect(self._show_environment)
         self.cancel_button = QPushButton(self)
         self.cancel_button.setObjectName("commandDebugCancel")
         self.apply_button = QPushButton(self)
         self.apply_button.setObjectName("commandDebugApply")
         set_button_role(self.run_button, "secondary")
         set_button_role(self.stop_button, "secondary")
+        set_button_role(self.environment_button, "secondary")
         set_button_role(self.cancel_button, "secondary")
         set_button_role(self.apply_button, "primary")
-        for button in (self.run_button, self.stop_button, self.cancel_button, self.apply_button):
+        for button in (
+            self.run_button, self.stop_button, self.environment_button,
+            self.cancel_button, self.apply_button,
+        ):
             button.setAutoDefault(False)
         self.stop_button.setEnabled(False)
         buttons.addWidget(self.run_button)
         buttons.addWidget(self.stop_button)
+        buttons.addWidget(self.environment_button)
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_button)
         buttons.addWidget(self.apply_button)
@@ -534,7 +563,9 @@ class QtCommandDebugDialog(QDialog):
 
     # ---- groups -----------------------------------------------------
 
-    def _add_group(self, key: Any, code: str, mode: str) -> None:
+    def _add_group(
+        self, key: Any, code: str, mode: str, software: Sequence[SoftwareVersion] = (),
+    ) -> None:
         if mode not in ("direct", "shell"):
             raise ValueError(f"invalid command group interper: {mode!r}")
         if key in self._editors:
@@ -547,7 +578,8 @@ class QtCommandDebugDialog(QDialog):
         self.code_stack.addWidget(editor)
         self._editors[key] = editor
         self._modes[key] = mode
-        self._initial[key] = (code.strip(), mode)
+        self._software[key] = unique_software(software)
+        self._initial[key] = self._group_state(key)
         if key == NEW_GROUP:
             self._keys.append(key)
         else:
@@ -557,6 +589,7 @@ class QtCommandDebugDialog(QDialog):
     def _remove_group(self, key: Any) -> None:
         editor = self._editors.pop(key)
         self._modes.pop(key, None)
+        self._software.pop(key, None)
         self._initial.pop(key, None)
         self._keys.remove(key)
         self.code_stack.removeWidget(editor)
@@ -614,11 +647,14 @@ class QtCommandDebugDialog(QDialog):
 
         if NEW_GROUP not in self._editors:
             self._add_group(NEW_GROUP, "", "direct")
-            self._initial[NEW_GROUP] = ("", "direct")
             self._rebuild_tabs()
         self.focus_group(NEW_GROUP)
 
-    def sync_groups(self, groups: Sequence[tuple[Any, str, str]]) -> None:
+    def sync_groups(
+        self,
+        groups: Sequence[tuple[Any, str, str]],
+        software: Mapping[Any, Sequence[SoftwareVersion]] | None = None,
+    ) -> None:
         """Follow the module page after rows were added, moved or removed.
 
         Tabs of kept rows keep their (possibly unapplied) edits; removed
@@ -630,21 +666,28 @@ class QtCommandDebugDialog(QDialog):
             self._remove_group(key)
         for key, code, mode in groups:
             if key not in self._editors:
-                self._add_group(key, code, mode)
+                self._add_group(key, code, mode, (software or {}).get(key, ()))
         new = [NEW_GROUP] if NEW_GROUP in self._keys else []
         self._keys = [*wanted, *new]
         self._rebuild_tabs()
         self.refresh_result()
 
-    def set_saved_groups(self, groups: Sequence[tuple[str, str]]) -> None:
+    def set_saved_groups(
+        self,
+        groups: Sequence[tuple[str, str]],
+        software: Sequence[Sequence[SoftwareVersion]] = (),
+    ) -> None:
         """The module's commands were saved elsewhere: take them where unedited."""
 
         keys = [key for key in self._keys if key != NEW_GROUP]
-        for key, (code, mode) in zip(keys, groups):
+        for index, (key, (code, mode)) in enumerate(zip(keys, groups)):
             if not self._group_dirty(key):
                 self._editors[key].setPlainText(code)
                 self._modes[key] = mode
-                self._initial[key] = (code.strip(), mode)
+                self._software[key] = unique_software(
+                    software[index] if index < len(software) else ()
+                )
+                self._initial[key] = self._group_state(key)
         self._tab_changed(self.group_tabs.currentIndex())
 
     @property
@@ -659,6 +702,11 @@ class QtCommandDebugDialog(QDialog):
             for key in self._keys
         )
 
+    def group_software(self) -> dict[Any, tuple[SoftwareVersion, ...]]:
+        """The software versions chosen for each group, by key."""
+
+        return {key: self._software[key] for key in self._keys}
+
     def values(self) -> tuple[str, str]:
         """The shown group's command and mode."""
 
@@ -670,9 +718,15 @@ class QtCommandDebugDialog(QDialog):
     def mode(self) -> str:
         return self._modes.get(self.current_key(), "direct")
 
+    def _group_state(self, key: Any) -> tuple[str, str, tuple[SoftwareVersion, ...]]:
+        return (
+            self._editors[key].toPlainText().strip(),
+            self._modes[key],
+            self._software[key],
+        )
+
     def _group_dirty(self, key: Any) -> bool:
-        current = (self._editors[key].toPlainText().strip(), self._modes[key])
-        return current != self._initial.get(key)
+        return self._group_state(key) != self._initial.get(key)
 
     def is_dirty(self) -> bool:
         return any(self._group_dirty(key) for key in self._keys)
@@ -689,7 +743,10 @@ class QtCommandDebugDialog(QDialog):
         self.code_stack.setCurrentWidget(self._editors[key] if editable else self.all_view)
         for radio in (self.direct_radio, self.shell_radio):
             radio.setVisible(editable)
+        self.software_selector.close_dialog()
+        self.software_selector.setVisible(editable)
         if editable:
+            self.software_selector.set_selected(self._software[key])
             self.direct_radio.blockSignals(True)
             self.shell_radio.blockSignals(True)
             self.direct_radio.setChecked(self._modes[key] == "direct")
@@ -708,6 +765,14 @@ class QtCommandDebugDialog(QDialog):
             self._update_tab_titles()
             self._schedule_render()
 
+    @Slot()
+    def _software_changed(self) -> None:
+        key = self.current_key()
+        if key in self._editors:
+            self._software[key] = self.software_selector.selected()
+            self._update_tab_titles()
+            self._schedule_render()  # a run records it with the command
+
     def _fill_overview(self) -> None:
         tr = self.language.tr
         lines: list[str] = []
@@ -720,6 +785,10 @@ class QtCommandDebugDialog(QDialog):
             )
             mode = tr(f"debug.result.mode.{self._modes[key]}")
             lines.append("# " + tr("debug.overview_heading", title=title, mode=mode))
+            if self._software[key]:
+                lines.append("# " + tr(
+                    "software.overview", text=software_text(self.language, self._software[key])
+                ))
             lines += code.splitlines()
             lines.append("")
         self.all_view.setPlainText("\n".join(lines).rstrip())
@@ -728,18 +797,15 @@ class QtCommandDebugDialog(QDialog):
         """The module as QC would run it for one tab, or None if it is empty."""
 
         keys = [item for item in self._keys if item != NEW_GROUP] if key == ALL_GROUPS else [key]
-        groups = [
-            (self._editors[item].toPlainText().strip(), self._modes[item]) for item in keys
-        ]
-        groups = [(code, mode) for code, mode in groups if code]
+        groups = [state for state in map(self._group_state, keys) if state[0]]
         if not groups:
             return None
         return QCModule(
             name=(self.source.module_name if self.source else "") or "debug",
             label=(self.source.module_label if self.source else "") or "debug",
             commands={
-                str(index): CommandGroup(str(index), code, mode)
-                for index, (code, mode) in enumerate(groups, start=1)
+                str(index): CommandGroup(str(index), *state)
+                for index, state in enumerate(groups, start=1)
             },
         )
 
@@ -1008,17 +1074,30 @@ class QtCommandDebugDialog(QDialog):
         if preview.mode == "shell":
             lines += [f"  {line}" for line in preview.shell_text.splitlines() or [""]]
             lines.append("  " + tr("debug.result.shell_note"))
-            return lines
+            return lines + self._describe_terminal_programs(preview.shell_text, shell=True)
         arguments = list(preview.arguments)
         if preview.mode == "script":
             arguments.append(tr("debug.result.script_file"))
         lines.append("  " + " ".join(_quote_for_display(part) for part in arguments))
         lines.append("  " + tr("debug.result.arguments"))
         lines += [f"    [{position}] {part}" for position, part in enumerate(arguments)]
+        lines += self._describe_terminal_programs(arguments[0], shell=False)
         if preview.mode == "script":
             lines.append("  " + tr("debug.result.script_body"))
             lines += [f"    {line}" for line in preview.script_text.splitlines()]
         return lines
+
+    def _describe_terminal_programs(self, text: str, *, shell: bool) -> list[str]:
+        """One line per program that only the terminal's PATH finds."""
+
+        return [
+            "  " + self.language.tr("debug.result.terminal_program", name=name, path=path)
+            for name, path in programs_found_through_terminal(text, shell=shell)
+        ]
+
+    @Slot()
+    def _show_environment(self) -> None:
+        show_window(TerminalEnvironmentDialog(self.language, self))
 
     def _fill_variables(
         self,
@@ -1220,8 +1299,8 @@ class QtCommandDebugDialog(QDialog):
         # nothing); a new group, now a row, loses its tab lest applying again add
         # the row twice.
         self._applying = False
-        for key, code, mode in self.group_values():
-            self._initial[key] = (code, mode)
+        for key in self._keys:
+            self._initial[key] = self._group_state(key)
         added = [key for key in self._keys if key not in keys and key != NEW_GROUP]
         if added and NEW_GROUP in self._editors:
             self.focus_group(added[-1])
@@ -1234,15 +1313,18 @@ class QtCommandDebugDialog(QDialog):
 
         groups = tuple((code, mode) for key, code, mode in self.group_values() if key != NEW_GROUP)
         try:
-            result = self._save(groups)
+            result = self._save(
+                groups,
+                tuple(chosen for key, chosen in self.group_software().items() if key != NEW_GROUP),
+            )
         except Exception as exc:
             detail = self.language.translate_source(str(exc).strip() or type(exc).__name__)
             self._show_status("error", self.language.tr("debug.status.save_failed", detail=detail))
             return False
         if result is False:
             return False
-        for key, code, mode in self.group_values():
-            self._initial[key] = (code, mode)
+        for key in self._keys:
+            self._initial[key] = self._group_state(key)
         self._update_tab_titles()
         self._show_status("secondary", self.language.tr("debug.status.saved"))
         return True
@@ -1342,6 +1424,7 @@ class QtCommandDebugDialog(QDialog):
             editor.setPlaceholderText(tr("cross.viewer_placeholder"))
             editor.setAccessibleName(tr("debug.command"))
         self.all_view.setPlaceholderText(tr("debug.group.all_empty"))
+        self.software_selector.retranslate_ui()
         self._update_tab_titles()
         self.result_tabs.setTabText(0, tr("debug.tab.result"))
         self.result_tabs.setTabText(1, tr("debug.tab.output"))
@@ -1350,6 +1433,8 @@ class QtCommandDebugDialog(QDialog):
         self.run_button.setToolTip(tr(f"debug.run_hint.{self.runner.kind}"))
         self.stop_button.setText(tr("debug.stop"))
         self.stop_button.setToolTip(tr(f"debug.stop_hint.{self.runner.kind}"))
+        self.environment_button.setText(tr("debug.environment"))
+        self.environment_button.setToolTip(tr("debug.environment_hint"))
         self.cancel_button.setText(tr("debug.close") if self._save is not None else tr("debug.cancel"))
         if self._save is not None:
             self.apply_button.setText(tr("debug.save"))

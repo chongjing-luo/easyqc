@@ -24,12 +24,13 @@ from core.custom_functions import (
 from core.list_generator import (
     ListGeneratorError,
     ListGeneratorScript,
+    edit_template,
     remove_template,
     templates_from_list,
     upsert_template,
 )
 from models.formula_function import FORMULA_FUNCTION_NAMES
-from models.qcmodule import QCModule
+from models.qcmodule import QCModule, SoftwareVersion, software_from_list, software_to_list
 from utils.file_utils import FileUtils, UnparsableFileError
 
 
@@ -98,6 +99,7 @@ class TemplateService:
         self.settings_path = self.application_root / "app_settings.json"
         self.function_path = self.application_root / "custom_functions.json"
         self.list_generator_path = self.application_root / "list_generators.json"
+        self.software_path = self.application_root / "software_versions.json"
         self.module_repository = ModuleRepository(
             self.application_root / "modules",
             scope="template",
@@ -210,6 +212,17 @@ class TemplateService:
             raise TemplateServiceError(str(exc)) from exc
         self._write_list_generators(stored)
 
+    def edit_list_generator(self, name: str, *, new_name: str, description: str) -> None:
+        """Change one saved script's name and description, not its code."""
+
+        try:
+            stored = edit_template(
+                self.list_generators(), name, new_name=new_name, description=description,
+            )
+        except ListGeneratorError as exc:
+            raise TemplateServiceError(str(exc)) from exc
+        self._write_list_generators(stored)
+
     def delete_list_generator(self, name: str) -> bool:
         """Delete one saved script by name; ``False`` when it is not there."""
 
@@ -225,6 +238,52 @@ class TemplateService:
             {
                 "schema_version": TEMPLATE_SCHEMA_VERSION,
                 "list_generators": stored,
+            },
+        )
+
+    # ---- software versions to choose from --------------------------------
+
+    def software_versions(self) -> tuple[SoftwareVersion, ...]:
+        """The programs and versions entered on this computer, by name.
+
+        Only a list to choose from: modules and ratings keep the text itself.
+        """
+
+        if not self.software_path.exists():
+            return ()
+        try:
+            stored = software_from_list(
+                self._load_object(self.software_path).get("software", [])
+            )
+        except ValueError as exc:
+            raise TemplateServiceError(f"{self.software_path}: {exc}") from exc
+        return tuple(sorted(stored, key=lambda item: item.key))
+
+    def add_software_version(self, item: SoftwareVersion) -> bool:
+        """Remember one version; ``False`` when it is there already."""
+
+        stored = self.software_versions()
+        if any(known.key == item.key for known in stored):
+            return False
+        self._write_software((*stored, item))
+        return True
+
+    def remove_software_version(self, item: SoftwareVersion) -> bool:
+        """Forget one version; modules and ratings that name it keep it."""
+
+        stored = self.software_versions()
+        kept = [known for known in stored if known.key != item.key]
+        if len(kept) == len(stored):
+            return False
+        self._write_software(kept)
+        return True
+
+    def _write_software(self, items) -> None:
+        FileUtils.safe_json_save(
+            self.software_path,
+            {
+                "schema_version": TEMPLATE_SCHEMA_VERSION,
+                "software": software_to_list(sorted(items, key=lambda item: item.key)),
             },
         )
 

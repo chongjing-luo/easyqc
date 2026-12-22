@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -84,6 +85,10 @@ class Rating:
     notes: str | None = None
     time: datetime | None = None
     code_exe: dict[str, str] | None = None
+    # How the item was looked at when it was rated (see QcWorkflowService);
+    # not the module's present configuration, which is in ``module_payload``.
+    viewer_record: dict[str, Any] | None = None
+    easyqc_version: str | None = None
     module_payload: dict[str, Any] | None = None
 
     @property
@@ -129,6 +134,12 @@ class Rating:
             code_exe={str(key): value for key, value in data.get("code_exe", {}).items()}
             if isinstance(data.get("code_exe"), dict)
             else data.get("code_exe"),
+            viewer_record=deepcopy(data["viewer_record"])
+            if isinstance(data.get("viewer_record"), dict)
+            else None,
+            easyqc_version=data["easyqc_version"]
+            if isinstance(data.get("easyqc_version"), str)
+            else None,
             module_payload=data.copy(),
         )
 
@@ -166,6 +177,13 @@ class Rating:
         data["notes"] = self.notes
         data["time"] = _format_datetime(self.time)
         data["code_exe"] = self.code_exe
+        # Older files have neither; they are not given an empty one.
+        for key in ("viewer_record", "easyqc_version"):
+            value = getattr(self, key)
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
         data.setdefault("scores", {})
         data.setdefault("tags", {})
 

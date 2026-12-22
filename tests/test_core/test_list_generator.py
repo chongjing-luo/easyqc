@@ -22,6 +22,7 @@ from core.configuration_service import (
 from core.list_generator import (
     ListGeneratorError,
     ListGeneratorScript,
+    edit_template,
     fill_constant_placeholders,
     parse_shell_output,
     remove_template,
@@ -430,6 +431,42 @@ def test_draft_from_code_checks_column_name_and_draft_shape(tmp_path) -> None:
     assert not result.ok
     assert result.frame is None
     assert "重复字段名" in result.error
+
+
+def test_edit_template_changes_name_and_description_only() -> None:
+    templates = (
+        ListGeneratorScript("shell", "ls").named("a", "old"),
+        ListGeneratorScript("python", "df = 1").named("b"),
+    )
+    assert edit_template(templates, "A", new_name=" A2 ", description=" new\nlines ") == [
+        {"name": "A2", "language": "shell", "code": "ls", "description": "new\nlines"},
+        {"name": "b", "language": "python", "code": "df = 1"},
+    ]
+    # Only the letter case of its own name is no conflict.
+    assert edit_template(templates, "a", new_name="A", description="")[0] == {
+        "name": "A", "language": "shell", "code": "ls",
+    }
+    for name, new_name, message in (
+        ("a", "B", "已存在"), ("b", "A", "已存在"), ("c", "d", "不存在"), ("a", " ", "不能为空"),
+    ):
+        with pytest.raises(ListGeneratorError, match=message):
+            edit_template(templates, name, new_name=new_name, description="")
+
+
+def test_edited_templates_are_stored_in_both_places(tmp_path) -> None:
+    service, _projects = _service(tmp_path)
+    script = ListGeneratorScript("shell", "ls").named("a")
+    service.save_list_generator_template(script)
+    service.edit_list_generator_template("a", new_name="b", description="note")
+    with pytest.raises(ConfigurationError):
+        service.edit_list_generator_template("a", new_name="c", description="")
+    library = TemplateService(tmp_path / "install")
+    library.save_list_generator(script)
+    library.edit_list_generator("a", new_name="b", description="note")
+    with pytest.raises(TemplateServiceError):
+        library.edit_list_generator("a", new_name="c", description="")
+    for stored in (service.list_generator_templates(), TemplateService(tmp_path / "install").list_generators()):
+        assert stored == (ListGeneratorScript("shell", "ls").named("b", "note"),)
 
 
 def test_project_templates_persist_in_settings(tmp_path) -> None:

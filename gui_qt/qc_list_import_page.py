@@ -11,7 +11,7 @@ QWIDGETSIZE_MAX = 16_777_215
 
 import pandas as pd
 from pandas.api import types as ptypes
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QDialog,
@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
@@ -172,6 +173,22 @@ class KeyPairRow:
     remove_button: QPushButton
 
 
+class _SettingsColumn(QWidget):
+    """The scrolling settings: a minimum height, but as narrow as the page."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        layout = self.layout()
+        if layout is None or self.width() <= 0:
+            return QSize(0, 0)
+        # At this width: wrapped texts would else count as if one word wide.
+        return QSize(0, layout.minimumHeightForWidth(self.width()))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()
+
+
 class QtQcListImportPage(QWidget):
     """Own one non-authoritative import draft and one explicit apply action."""
 
@@ -197,6 +214,8 @@ class QtQcListImportPage(QWidget):
             raise TypeError("templates must be a TemplateService or None")
         self.configuration = configuration
         # Saved list-making code: this project's and the installation's.
+        project = configuration.current_project
+        self._project_path = None if project is None else str(project.path)
         self.list_generator_templates = ListGeneratorTemplates(configuration, templates)
         # Set while a code run is in progress; stopping sets the event.
         self._code_cancel: threading.Event | None = None
@@ -388,6 +407,21 @@ class QtQcListImportPage(QWidget):
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(10)
         page_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        # The settings scroll in a window too low for them; the commit dock
+        # and the messages below stay in view.
+        self.settings_scroll = QScrollArea(self)
+        self.settings_scroll.setObjectName("qcListImportSettingsScroll")
+        self.settings_scroll.setWidgetResizable(True)
+        self.settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.settings_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        settings = _SettingsColumn(self.settings_scroll)
+        self.settings_layout = QVBoxLayout(settings)
+        self.settings_layout.setContentsMargins(0, 0, 0, 0)
+        self.settings_layout.setSpacing(10)
+        self.settings_scroll.setWidget(settings)
+        page_layout.addWidget(self.settings_scroll, 1)
 
         # Where the draft comes from.
         self.source_panel = QFrame(self)
@@ -396,7 +430,7 @@ class QtQcListImportPage(QWidget):
         layout = QVBoxLayout(self.source_panel)
         layout.setContentsMargins(16, 12, 16, 14)
         layout.setSpacing(10)
-        page_layout.addWidget(self.source_panel)
+        self.settings_layout.addWidget(self.source_panel)
 
         source_mode_row = QHBoxLayout()
         source_mode_row.setSpacing(12)
@@ -627,7 +661,7 @@ class QtQcListImportPage(QWidget):
         self.draft_steps_label.setProperty("role", "meta")
         self.draft_steps_label.setWordWrap(True)
         draft_layout.addWidget(self.draft_steps_label)
-        page_layout.addWidget(self.draft_card)
+        self.settings_layout.addWidget(self.draft_card)
 
         self.preview_window = QDialog(self)
         self.preview_window.setObjectName("qcListImportDraftWindow")
@@ -778,7 +812,7 @@ class QtQcListImportPage(QWidget):
         details_layout = QVBoxLayout(self.write_details)
         details_layout.setContentsMargins(16, 12, 16, 12)
         details_layout.setSpacing(10)
-        page_layout.addWidget(self.write_details)
+        self.settings_layout.addWidget(self.write_details)
 
         self.dock = QFrame(apply_panel)
         self.dock.setObjectName("qcListImportDock")
@@ -977,7 +1011,8 @@ class QtQcListImportPage(QWidget):
         )
         self.conflict_policy_combo.currentIndexChanged.connect(self._update_stats)
         # The commit dock sits at the bottom of the page.
-        layout.addStretch(1)
+        self._free_space_index = self.settings_layout.count()
+        self.settings_layout.addStretch(1)
         layout.addWidget(apply_panel)
 
         self.status_label = QLabel("", self)
@@ -1022,6 +1057,13 @@ class QtQcListImportPage(QWidget):
             if mode == "code"
             else max(1, self.source_stack.currentWidget().sizeHint().height())
         )
+        # Code gets the free height of the page; it stands below the other sources.
+        self.source_stack.setSizePolicy(
+            QSizePolicy.Expanding,
+            QSizePolicy.Expanding if mode == "code" else QSizePolicy.Maximum,
+        )
+        self.settings_layout.setStretchFactor(self.source_panel, 1 if mode == "code" else 0)
+        self.settings_layout.setStretch(self._free_space_index, 0 if mode == "code" else 1)
         self.folder_options_widget.setVisible(mode == "folder")
         self._sync_folder_match_controls()
         if mode == "folder":
@@ -1673,6 +1715,11 @@ class QtQcListImportPage(QWidget):
     def refresh_current(self, frame: pd.DataFrame) -> None:
         if not isinstance(frame, pd.DataFrame):
             raise TypeError("Current QC list must be a pandas DataFrame")
+        project = self.configuration.current_project
+        project_path = None if project is None else str(project.path)
+        if project_path != self._project_path:
+            self._project_path = project_path
+            self.code_editor.project_changed()
         self._current = frame.copy(deep=True)
         self._refresh_list_key_columns()
         self._update_stats()
@@ -3486,14 +3533,13 @@ class QtQcListImportPage(QWidget):
             self.rename_column_dialog,
             self.write_columns_dialog,
             self.changes_dialog,
-            self.code_editor.save_dialog,
-            self.code_editor.templates_dialog,
         ):
             if dialog is not None:
                 try:
                     dialog.reject()
                 except RuntimeError:  # already deleted on close
                     pass
+        self.code_editor.close_windows()
         self.preview_window.close()
         super().closeEvent(event)
 

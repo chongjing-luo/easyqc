@@ -838,7 +838,7 @@ def test_conflicting_save_keeps_the_window_and_the_edit_and_says_why(
         _language(tmp_path, language),
         groups=[(1, "viewer {path}", "direct")],
         source=None,
-        save=lambda groups: workspace.save_module_commands("Filtered", groups),
+        save=lambda groups, software: workspace.save_module_commands("Filtered", groups, software=software),
     )
     dialog.show()
     dialog.code_edit.setPlainText("viewer --debug {path}")
@@ -934,7 +934,7 @@ def test_session_debugger_follows_the_qc_entry_runs_through_the_session_and_save
     controller = QtQcControllerWindow(workflow, language=_language(tmp_path))
     qtbot.addWidget(controller)
     saved = []
-    controller.command_debug_save = lambda module, groups, dialog: saved.append((module, groups))
+    controller.command_debug_save = lambda module, groups, dialog, _software: saved.append((module, groups))
     controller.show()
     dialog = controller.open_command_debug()
     assert dialog.current_key() == ALL_GROUPS
@@ -1108,7 +1108,7 @@ def test_without_a_save_behind_it_the_button_stays_apply(qtbot, tmp_path):
     # 质控窗口的「保存到模块」是另一种模式，按钮文字不变
     saving = QtCommandDebugDialog(
         _language(tmp_path), groups=[("a", "viewer {path}", "direct")], source=None,
-        save=lambda groups: None,
+        save=lambda groups, software: None,
     )
     assert saving.apply_button.text() == "保存到模块"
     assert saving.apply_button.toolTip().startswith("把各命令组写进模块配置")
@@ -1120,7 +1120,7 @@ def test_apply_save_must_be_callable_and_cannot_join_save_to_module(tmp_path):
     with pytest.raises(ValueError):
         QtCommandDebugDialog(
             _language(tmp_path), groups=[("a", "viewer {path}", "direct")], source=None,
-            save=lambda groups: None, apply_save=lambda: True,
+            save=lambda groups, software: None, apply_save=lambda: True,
         )
 
 
