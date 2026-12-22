@@ -7,14 +7,16 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytest
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox, QPushButton
 
 from core.app_services import build_app_services
 from core.configuration_service import ConfigurationService
 from core.journal_service import JournalService
+from core.journal_text import file_text
 from core.project_service import ProjectService
 from core.table_service import TableService
 from gui_qt.i18n import get_or_create_language_controller
+from gui_qt.theme import PALETTE
 from gui_qt.journal_window import (
     JOURNAL_AUTHOR_KEY,
     QtJournalWindow,
@@ -612,10 +614,16 @@ def test_staging_steps_are_merged_into_one_journal_entry(qtbot, tmp_path, monkey
     qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
     assert page.insert_blank_draft_row(after_position=None)
     qtbot.waitUntil(lambda: not page._match_stale and not page.task_controller.busy, timeout=3000)
-    assert page.journal_steps == (
+    # Shown in the interface language, written to the journal in English.
+    assert page.draft_steps == (
         "按条件删除 1 行：[fd] > 0.5",
         "删除变量 tmp",
         "插入 1 个空行",
+    )
+    assert page.journal_steps == (
+        "Delete 1 rows where [fd] > 0.5",
+        "Delete columns tmp",
+        "Insert 1 blank row",
     )
     page.delete_draft_rows_by_filter(
         FilterExpression(groups=(FilterGroup("g2", "all", (FilterCondition("easyqcid", "isna", None, "c2"),)),))
@@ -627,14 +635,18 @@ def test_staging_steps_are_merged_into_one_journal_entry(qtbot, tmp_path, monkey
     page.apply_draft()
     qtbot.waitUntil(lambda: not page.task_controller.busy, timeout=3000)
 
-    (entry,) = journal.load(configuration.current_project)
+    entry = journal.load(configuration.current_project)[-1]
     assert (entry.tag, entry.title) == ("table.merge", "batch2.csv")
-    assert entry.text.splitlines()[-5:] == [
-        "临时区步骤：",
-        "1. 按条件删除 1 行：[fd] > 0.5",
-        "2. 删除变量 tmp",
-        "3. 插入 1 个空行",
-        "4. 按条件删除 1 行：[easyqcid] 为空",
+    lines = entry.text.splitlines()
+    # The file is named with its size and time, to tell later if it changed.
+    assert lines[0] == f"Source: {source} ({file_text(source)})"
+    assert f"{source.stat().st_size:,} bytes, modified 20" in lines[0]
+    assert lines[1:6] == [
+        "Changes made to the draft before writing:",
+        "1. Delete 1 rows where [fd] > 0.5",
+        "2. Delete columns tmp",
+        "3. Insert 1 blank row",
+        "4. Delete 1 rows where [easyqcid] is empty",
     ]
 
     page.clear_draft()
@@ -678,7 +690,7 @@ def test_sidebar_opens_one_journal_window(qtbot, tmp_path):
     assert journal_window.ids_edit.text() == "SUB002"
     journal_window.title_edit.setText("from the list")
     assert journal_window.save_edit()
-    assert services.journal_service.load(services.configuration_service.current_project)[0].ids == ("SUB002",)
+    assert services.journal_service.load(services.configuration_service.current_project)[-1].ids == ("SUB002",)
 
 
 def test_main_window_applies_the_saved_recorder_name(qtbot, tmp_path):
@@ -686,7 +698,7 @@ def test_main_window_applies_the_saved_recorder_name(qtbot, tmp_path):
     window, services = _main_window(qtbot, tmp_path)
     assert services.journal_service.author == "rf"
     services.configuration_service.rename_subject_column("image", "path", notify=False)
-    entry = services.journal_service.load(services.configuration_service.current_project)[0]
+    entry = services.journal_service.load(services.configuration_service.current_project)[-1]
     assert (entry.author, entry.tag) == ("rf", "column.rename")
 
 
@@ -707,9 +719,9 @@ def test_export_writes_the_shown_entries_as_markdown_or_json(journal_setup, tmp_
     window.type_filter.setCurrentIndex(window.type_filter.findData("manual"))
     path = window.export_entries(tmp_path / "manual.md")
     markdown = path.read_text(encoding="utf-8")
-    assert markdown.startswith("# 工作日志 · Demo\n")
+    assert markdown.startswith("# Work journal · Demo\n")
     # Oldest first, only the entries shown in the list.
-    assert markdown.index("· 数据问题 · 头动偏大") < markdown.index("· 自由记录 · 下周复查")
+    assert markdown.index("· Data issue · 头动偏大") < markdown.index("· Note · 下周复查")
     assert "ROOT" not in markdown
 
     window.type_filter.setCurrentIndex(window.type_filter.findData(window.FILTER_ALL))
@@ -733,9 +745,101 @@ def test_export_writes_the_shown_entries_as_markdown_or_json(journal_setup, tmp_
 
 def test_settings_entries_show_their_tags(journal_setup):
     window, journal, project, _holder = journal_setup
-    journal.record_module_filter(project, "rest", description="[fd] > 0.5", matches=12, cleared=False)
+    journal.record_module_filter(project, "rest", before=None, expression=FilterExpression(), matches=12)
     window.reload()
     (entry,) = window.visible_entries
     assert entry.module == "rest"
     window.select_entry(entry.id)
     assert window.type_filter.findText("模块名单筛选") >= 0
+
+
+def test_old_and_new_lines_of_a_change_are_colored(journal_setup):
+    window, journal, project, _holder = journal_setup
+    old, new = "viewer --old " + "a" * 60, "viewer --new " + "a" * 60
+    journal.record_constant_change(project, "CMD", "CMD", old, new)
+    journal.add(project, tag="note", title="by hand", text=f"  - {old}")
+    window.reload()
+
+    def colors(entry_id):
+        window.select_entry(entry_id)
+        block, found = window.view_text.document().begin(), []
+        while block.isValid():
+            found.append([item.format.foreground().color().name() for item in block.layout().formats()])
+            block = block.next()
+        return found
+
+    note, change = window.visible_entries
+    assert change.text.splitlines() == ["Value:", f"  - {old}", f"  + {new}"]
+    assert colors(change.id) == [[], [PALETTE["danger"].lower()], [PALETTE["success"].lower()]]
+    assert colors(note.id) == [[]]  # a person's own list is left alone
+
+
+def test_comments_on_an_automatic_entry(journal_setup, monkeypatch):
+    window, journal, project, _holder = journal_setup
+    journal.record_constant_add(project, "ROOT", "/data")
+    journal.add(project, tag="note", title="by hand")
+    window.reload()
+    note, entry = window.visible_entries
+    window.select_entry(note.id)
+    assert not window.comment_button.isVisible()
+    window.select_entry(entry.id)
+    assert window.comment_button.isVisible() and window.comment_button.text() == "添加批注"
+    assert not window.comments_area.isVisible()
+
+    answers = iter([("   ", True), ("数据换了位置", True)])
+    asked = []
+
+    def ask(_parent, _title, _label, text=""):
+        asked.append(text)
+        return next(answers)
+
+    warnings = []
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", ask)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    window.comment_button.click()
+    # A refused comment is asked for again with what was typed.
+    assert warnings == ["请填写批注内容"] and asked == ["", "   "]
+    assert window.comments_area.isVisible()
+    assert window.comments_heading.text() == "批注 1"
+    assert window.view_text.toPlainText() == "Value: /data"
+    (comment,) = journal.load(project)[0].comments
+    assert (comment.author, comment.text) == ("lcj", "数据换了位置")
+
+    window.search_edit.setText("换了位置")
+    assert [item.id for item in window.visible_entries] == [entry.id]
+    window.search_edit.clear()
+
+    monkeypatch.setattr(QInputDialog, "getMultiLineText", lambda *_args: ("新说明", True))
+    edit, delete = window.comments_area.widget().findChildren(QPushButton)
+    edit.click()
+    assert [item.text for item in journal.load(project)[0].comments] == ["新说明"]
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
+    window.comments_area.widget().findChildren(QPushButton)[1].click()
+    assert journal.load(project)[0].comments == ()
+    assert not window.comments_area.isVisible()
+
+
+def test_the_main_window_records_how_rows_were_chosen_and_exports(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox as Box
+
+    monkeypatch.setattr(Box, "question", lambda *_a, **_k: Box.Yes)
+    window, services = _main_window(qtbot, tmp_path)
+    table = window.table_workspace
+
+    def last():
+        return services.journal_service.load(services.configuration_service.current_project)[-1]
+
+    chosen = FilterExpression(groups=(FilterGroup("g", "all", (FilterCondition("easyqcid", "==", "SUB002", "c"),)),))
+    target = tmp_path / "list.csv"
+    assert table.start_export(target)
+    qtbot.waitUntil(lambda: not table.export_task_controller.busy, timeout=5000)
+    assert (last().tag, last().title) == ("table.export", "list.csv")
+    assert last().text.splitlines()[:4] == [
+        "Table: QC list", f"File: {target}", "Rows: 2", "Filter: none (all rows)",
+    ]
+
+    dialog = table.open_delete_rows_dialog()
+    table._delete_rows_from_dialog(dialog, chosen)
+    qtbot.waitUntil(lambda: last().tag == "row.delete", timeout=5000)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+    assert last().text == 'Condition: [easyqcid] = "SUB002"\neasyqcid: SUB002'

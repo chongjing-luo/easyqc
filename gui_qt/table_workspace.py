@@ -45,7 +45,7 @@ from core.table_export_service import (
     TableExportError,
     TableExportService,
 )
-from core.row_scope import FilteredRows
+from core.row_scope import FilteredRows, SelectedRows
 from core.table_view_service import (
     QcIdentityError,
     TableViewError,
@@ -355,6 +355,11 @@ class QtTableWorkspace(QWidget):
         self.on_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_debug_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
+        # Optional: called when an export starts; what it returns records the
+        # finished export (on the worker thread).
+        self.export_recorder: (
+            Callable[[TableViewState], Callable[[ExportReceipt], object]] | None
+        ) = None
         # Optional "write a journal entry about this row" entry point.
         self.on_write_journal: Callable[[str], None] | None = None
         # Optional Python page in "新增列"; the owner decides table and rules.
@@ -1667,7 +1672,12 @@ class QtTableWorkspace(QWidget):
             for value in window.dataframe["easyqcid"].tolist()
             if not pd.isna(value) and str(value).strip()
         )
-        return FilteredRows(active=True, easyqcids=identities, view_rows=matched)
+        return FilteredRows(
+            active=True,
+            easyqcids=identities,
+            view_rows=matched,
+            filter=self.applied_state.effective_filter,
+        )
 
     def _sync_derive_filter_warning(self) -> None:
         """Tell an open new-column window when the filtered rows changed."""
@@ -1857,16 +1867,12 @@ class QtTableWorkspace(QWidget):
         result = self.result
         columns = self.shown_columns()
         exporter = self.export_service
-        self._export_cancel_event = token
-        self._export_revision = revision
-        self.last_export_receipt = None
-        self.export_status_label.setText(
-            f"正在导出 0 / {result.matched_total:,} 行…"
+        record = (
+            self.export_recorder(result.state) if self.export_recorder is not None else None
         )
-        self._set_error("")
-        self.export_task_controller.submit(
-            revision,
-            lambda: exporter.export_applied_csv(
+
+        def export() -> ExportReceipt:
+            receipt = exporter.export_applied_csv(
                 result,
                 columns,
                 output_path,
@@ -1877,8 +1883,19 @@ class QtTableWorkspace(QWidget):
                     total,
                 ),
                 chunk_size=chunk_size,
-            ),
+            )
+            if record is not None:
+                record(receipt)
+            return receipt
+
+        self._export_cancel_event = token
+        self._export_revision = revision
+        self.last_export_receipt = None
+        self.export_status_label.setText(
+            f"正在导出 0 / {result.matched_total:,} 行…"
         )
+        self._set_error("")
+        self.export_task_controller.submit(revision, export)
         return True
 
     def cancel_export(self) -> bool:
@@ -2114,7 +2131,7 @@ class QtTableWorkspace(QWidget):
         result = self.service.apply_state(state)
         if not result.matched_total:
             raise TableViewError("删除条件没有匹配任何质控总名单行")
-        return self.service.validate_qc_identities(result)
+        return SelectedRows(self.service.validate_qc_identities(result), expression)
 
     def _delete_rows_from_dialog(
         self,

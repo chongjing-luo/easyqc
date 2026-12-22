@@ -18,8 +18,10 @@ and closed at once, and answering them later could act on changed data.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, Qt
 from PySide6.QtWidgets import QDialog, QWidget
+
+from gui_qt.theme import size_window_to_screen
 
 INDEPENDENT_PROPERTY = "easyqcIndependentWindow"
 
@@ -81,6 +83,34 @@ def make_independent(window: QWidget) -> QWidget:
     return window
 
 
+# A remembered table window smaller than this was never sized by a person.
+_SMALLEST_REMEMBERED = (480, 320)
+
+
+def place_table_window(window: QWidget, owner: QWidget, settings_key: str) -> None:
+    """Size and place a table window about to be shown.
+
+    The size and place it was last closed with, or else most of the screen
+    its owner is on, in the middle. The place is set explicitly: without a
+    transient parent the window manager may put the window in a corner.
+    """
+
+    geometry = QSettings().value(settings_key)
+    if geometry and window.restoreGeometry(geometry):
+        normal = window.normalGeometry()
+        least_width, least_height = _SMALLEST_REMEMBERED
+        if normal.width() >= least_width and normal.height() >= least_height:
+            return
+    screen = owner.screen()
+    if screen is not None:
+        window.setScreen(screen)
+    size_window_to_screen(window, width_ratio=0.85, height_ratio=0.85)
+    if screen is not None:
+        frame = window.rect()
+        frame.moveCenter(screen.availableGeometry().center())
+        window.move(frame.topLeft())
+
+
 def show_window(window: QWidget) -> QWidget:
     """Show ``window`` without blocking anything, in front of other windows."""
 
@@ -99,5 +129,6 @@ __all__ = [
     "INDEPENDENT_PROPERTY",
     "is_independent",
     "make_independent",
+    "place_table_window",
     "show_window",
 ]

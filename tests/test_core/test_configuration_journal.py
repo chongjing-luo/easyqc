@@ -34,7 +34,11 @@ def setup(tmp_path):
 
 
 def _entries(service, journal):
-    return journal.load(service.current_project)
+    """The entries after the one about creating the project."""
+
+    created, *entries = journal.load(service.current_project)
+    assert (created.tag, created.title) == ("project.create", "SAMPLE")
+    return tuple(entries)
 
 
 def test_first_import_creates_then_merges_and_replaces(setup):
@@ -47,7 +51,7 @@ def test_first_import_creates_then_merges_and_replaces(setup):
         notify=False,
         journal_source="batch1.csv",
         journal_source_detail="/data/batch1.csv",
-        journal_steps=("新增变量 site = \"A\"",),
+        journal_steps=("Add column site = \"A\"",),
     )
     second = pd.DataFrame({"easyqcid": ["S2", "S3"], "age": [30, 40]})
     service.import_subjects(
@@ -67,19 +71,24 @@ def test_first_import_creates_then_merges_and_replaces(setup):
         True,
     )
     assert created.text.splitlines() == [
-        "来源：/data/batch1.csv",
-        "方式：追加行；冲突处理：去除重复",
-        "行数：0 → 2（导入 2，新增 2，匹配 0）",
-        "新增列：site",
-        "临时区步骤：",
-        "1. 新增变量 site = \"A\"",
+        "Source: /data/batch1.csv",
+        "Changes made to the draft before writing:",
+        "1. Add column site = \"A\"",
+        "Mode: append rows; conflicts: skip duplicates",
+        "Rows: 0 → 2 (imported 2, new 2, matched 0)",
+        "New columns: site",
     ]
     assert merged.tag == "table.merge"
-    assert "行数：2 → 3（导入 2，新增 1，匹配 1）" in merged.text
-    assert "新增列：age" in merged.text
+    assert "Rows: 2 → 3 (imported 2, new 1, matched 1)" in merged.text
+    assert "New columns: age" in merged.text
     assert replaced.tag == "table.replace"
     assert replaced.title == "easyqc_all"
-    assert "方式：替换现有名单" in replaced.text
+    assert replaced.text.splitlines() == [
+        "Mode: replace the current list",
+        "Rows: 3 → 2 (imported 2, new 0, matched 2)",
+        "Entries no longer in the list (1): S3",
+        "Columns no longer in the list: age",
+    ]
 
 
 def test_column_and_row_operations_are_recorded(setup):
@@ -103,12 +112,12 @@ def test_column_and_row_operations_are_recorded(setup):
         ("column.add", "rater"),
         ("column.rename", "tmp → temp"),
         ("column.delete", "temp"),
-        ("row.delete", "2 行"),
+        ("row.delete", "2 rows"),
     ]
-    assert entries[0].text == '公式：IF([age] >= 18, "yes", "no")'
-    assert entries[1].text == "评分者分配：ra、rb，每条 1 人\n随机种子 3"
-    assert entries[3].text == "删除 1 列：temp"
-    assert entries[4].text == "easyqcid：S1、S3"
+    assert entries[0].text == 'Formula: IF([age] >= 18, "yes", "no")'
+    assert entries[1].text == "Rater assignment: ra, rb, 1 per row\nRandom seed: 3"
+    assert entries[3].text == "Deleted 1 column: temp"
+    assert entries[4].text == "easyqcid: S1, S3"
     assert all(entry.auto for entry in entries)
 
 
@@ -148,7 +157,7 @@ def test_subjects_event_is_published_after_the_entry_exists(setup):
 
     service.delete_subject_rows(("S1",))
 
-    assert seen == [1]
+    assert seen == [2]  # creating the project, deleting the row
 
 
 def test_services_without_a_journal_write_no_file(tmp_path):
@@ -193,8 +202,8 @@ def test_python_write_back_saves_columns_and_journals_code(setup):
     assert saved["site"].tolist() == ["AB", "XY"]
     entry = _entries(service, journal)[-1]
     assert entry.tag == "python.run" and entry.auto
-    assert entry.title == "Python：site、age"
-    assert "新增列：site" in entry.text and "修改列：age" in entry.text
+    assert entry.title == "Python: site, age"
+    assert "New columns: site" in entry.text and "Changed columns: age" in entry.text
     assert entry.text.endswith(code)
 
     # A stale revision is refused with a hint; nothing is written.

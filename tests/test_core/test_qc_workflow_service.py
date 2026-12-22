@@ -26,7 +26,11 @@ from core.qc_workflow_service import (
     QcSessionError,
     QcWorkflowService,
 )
-from core.rating_service import RatingIdentityConflictError, RatingService
+from core.rating_service import (
+    RatingChangedElsewhereError,
+    RatingIdentityConflictError,
+    RatingService,
+)
 
 
 def _module(
@@ -1171,3 +1175,82 @@ def test_session_rejects_unknown_association_columns_and_unkeyed_values(
         workflow.refresh_association_values("restscore")
     rows, _ = workflow.debug_variables()
     assert _plain(rows["restscore"]) == ["Good", None, "Poor"]
+
+
+# --- Several sessions on the same module and rater ------------------------------
+
+
+def _stored_score(path):
+    return json.loads(path.read_text(encoding="utf-8"))["scores"]["1"]["value"]
+
+
+def test_a_session_that_shows_an_old_state_never_overwrites_a_newer_rating(tmp_path) -> None:
+    """Both sessions open on an unrated item; one of them rates it."""
+
+    first, second = _workflow(tmp_path), _workflow(tmp_path)
+    first.set_score("1", "Good")
+    path = first.save()
+
+    with pytest.raises(RatingChangedElsewhereError):
+        second.save()  # untouched: would have blanked the rating
+    second.set_score("1", "Poor")
+    with pytest.raises(RatingChangedElsewhereError):
+        second.save()
+    assert _stored_score(path) == "Good"
+    assert second.dirty and second.current_module.scores["1"].value == "Poor"
+    assert second.stored_summary()[0] == "Good"
+
+    second.save(overwrite=True)
+    assert _stored_score(path) == "Poor"
+    # Now the first one is behind; it can also take over what is stored.
+    first.set_notes("x")
+    with pytest.raises(RatingChangedElsewhereError):
+        first.save()
+    first.reload_current()
+    assert not first.dirty and first.current_module.scores["1"].value == "Poor"
+    first.set_score("1", "Good")
+    first.save()
+    first.set_score("1", "Fair")
+    first.save()  # its own saves are never in its way
+    assert _stored_score(path) == "Fair"
+
+
+def test_an_idle_session_takes_over_what_another_one_saved(tmp_path) -> None:
+    first, second = _workflow(tmp_path), _workflow(tmp_path)
+    first.set_score("1", "Good")
+    path = first.save()
+    assert second.holds_rating(path) and not second.holds_rating(tmp_path / "x.json")
+    assert second.rating_saved_elsewhere("SUB001")
+    assert second.current_module.scores["1"].value == "Good"
+    assert not second.rating_saved_elsewhere("SUB001")  # nothing new
+    second.save()
+
+    # Another item: only its status in the queue changes.
+    first.move(1)
+    first.set_score("1", "Poor")
+    first.save()
+    assert not second.rating_saved_elsewhere("SUB002")
+    assert second.queue_summary("SUB002")[0] == "Poor"
+    assert second.current_easyqcid == "SUB001"
+
+    # Unsaved changes are kept; saving them then asks.
+    second.set_score("1", "Fair")
+    first.move(-1)
+    first.set_notes("again")
+    first.save()
+    assert not second.rating_saved_elsewhere("SUB001")
+    assert second.dirty and second.current_module.scores["1"].value == "Fair"
+    with pytest.raises(RatingChangedElsewhereError):
+        second.save()
+
+
+def test_the_viewer_opened_here_stays_on_the_record_after_a_reload(tmp_path) -> None:
+    first, second = _workflow(tmp_path), _workflow(tmp_path)
+    second.launch_viewer()
+    commands = second.current_module.code_exe
+    assert commands
+    first.set_notes("no viewer")
+    first.save()
+    assert second.rating_saved_elsewhere("SUB001")
+    assert second.current_module.code_exe == commands
+    assert second.current_module.notes == "no viewer"

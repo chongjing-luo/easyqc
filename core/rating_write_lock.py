@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import stat
 import threading
+import time
 from typing import Iterator
 
 
@@ -17,6 +18,9 @@ _CONTENTION_ERRNOS = {
     errno.EAGAIN,
     getattr(errno, "EDEADLK", errno.EACCES),
 }
+# How long a write waits for another process (another EasyQC, another rater) to
+# finish its own. Each holds the lock for milliseconds, seconds at worst.
+LOCK_WAIT_SECONDS = 3.0
 _MUTEX_REGISTRY_GUARD = threading.Lock()
 _PROJECT_MUTEXES: dict[str, threading.RLock] = {}
 _THREAD_DEPTHS = threading.local()
@@ -35,12 +39,14 @@ def rating_write_lock(
     target_json_path: str | os.PathLike[str],
     *,
     create_lock_root: bool = True,
+    wait_seconds: float = LOCK_WAIT_SECONDS,
 ) -> Iterator[Path]:
     """Serialize writes for the project containing ``target_json_path``.
 
     The context yields the persistent lock-file path. Threads in this process
     wait for one another via a per-project reentrant lock. A different process
-    is never waited on: OS-level contention raises :class:`RatingWriteBusyError`.
+    is waited on for ``wait_seconds`` at most; then
+    :class:`RatingWriteBusyError` is raised and nothing was written.
     Normal saves retain the default directory-creation behavior. Safety
     operations can pass ``create_lock_root=False`` so a missing active tree is
     rejected instead of accidentally reconstructed.
@@ -67,7 +73,7 @@ def rating_write_lock(
 
         descriptor = _open_lock_file(lock_path)
         try:
-            _acquire_os_lock(descriptor)
+            _wait_for_os_lock(descriptor, wait_seconds)
         except Exception:
             os.close(descriptor)
             raise
@@ -177,6 +183,20 @@ def _open_lock_file(lock_path: Path) -> int:
         os.close(descriptor)
         raise
     return descriptor
+
+
+def _wait_for_os_lock(descriptor: int, wait_seconds: float) -> None:
+    deadline = time.monotonic() + max(wait_seconds, 0.0)
+    delay = 0.01
+    while True:
+        try:
+            _acquire_os_lock(descriptor)
+            return
+        except RatingWriteBusyError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.2)
 
 
 def _acquire_os_lock(descriptor: int) -> None:

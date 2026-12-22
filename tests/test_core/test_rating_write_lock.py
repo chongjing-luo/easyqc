@@ -168,3 +168,35 @@ with rating_write_lock(sys.argv[1]):
 
     with rating_write_lock(target):
         pass
+
+
+def test_a_write_waits_for_another_process_to_finish(tmp_path: Path) -> None:
+    """Two people saving at the same moment: the second save waits, not fails."""
+
+    target = tmp_path / "RatingFiles" / "T1" / "r1" / "x.json"
+    held = tmp_path / "held"
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time, pathlib\n"
+            "from core.rating_write_lock import rating_write_lock\n"
+            "with rating_write_lock(sys.argv[1]):\n"
+            "    pathlib.Path(sys.argv[2]).touch()\n"
+            "    time.sleep(0.5)\n",
+            str(target),
+            str(held),
+        ],
+        cwd=Path(__file__).resolve().parents[2],
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not held.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        with pytest.raises(RatingWriteBusyError):
+            with rating_write_lock(target, wait_seconds=0):
+                pass
+        with rating_write_lock(target):
+            pass
+    finally:
+        assert holder.wait(20) == 0

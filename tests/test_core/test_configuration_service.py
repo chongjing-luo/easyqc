@@ -1463,7 +1463,7 @@ class _CommitScenario(NamedTuple):
 
 
 def _save_folders_template(service: ConfigurationService) -> None:
-    service.save_list_generator_template(
+    service.save_code_template(
         ListGeneratorScript("python", "df = 1").named("folders")
     )
 
@@ -1539,16 +1539,16 @@ _COMMIT_SCENARIOS: dict[str, _CommitScenario] = {
         ),
         lambda service: _module_names(service) == ["example", "Imported"],
     ),
-    "save_list_generator_template": _CommitScenario(
+    "save_code_template": _CommitScenario(
         None,
         _save_folders_template,
-        lambda service: [item.name for item in service.list_generator_templates()]
+        lambda service: [item.name for item in service.code_templates()]
         == ["folders"],
     ),
-    "delete_list_generator_template": _CommitScenario(
+    "delete_code_template": _CommitScenario(
         _save_folders_template,
-        lambda service: service.delete_list_generator_template("folders"),
-        lambda service: service.list_generator_templates() == (),
+        lambda service: service.delete_code_template("folders"),
+        lambda service: service.code_templates() == (),
     ),
 }
 
@@ -1773,8 +1773,8 @@ def test_save_module_without_the_callers_state_writes_back_a_filter_saved_after_
         "delete_constant",
         "remove_module",
         "move_module",
-        "save_list_generator_template",
-        "delete_list_generator_template",
+        "save_code_template",
+        "delete_code_template",
     ],
 )
 def test_settings_write_keeps_disk_conflict_loud_without_healing(

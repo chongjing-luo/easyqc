@@ -61,6 +61,7 @@ dist/
 /app_settings.json
 /constant_templates.json
 /list_generators.json
+/column_code.json
 /software_versions.json
 /modules/
 /project_backups/

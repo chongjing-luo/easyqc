@@ -153,11 +153,12 @@ def test_configuration_imports_with_match_options(service) -> None:
         "site": ["A", "B", "C"],
     }
     entry = journal.load(configuration.current_project)[-1]
-    assert entry.text.splitlines()[2:] == [
-        "匹配：按 subject_id（忽略首尾空格、忽略大小写）",
-        "没匹配上的 1 行未写入",
-        "写入的列：fd",
-        "更新了已有值：fd 1 处",
+    assert entry.text.splitlines()[1:] == [
+        "Matched by subject_id (ignoring surrounding spaces; ignoring case)",
+        "Rows: 3 → 3 (imported 2, new 0, matched 2)",
+        "Unmatched rows not written: 1",
+        "Columns written: fd",
+        "Existing values changed, by column: fd (1)",
     ]
 
     # Adding unmatched rows (the default) and a case-only spelling.
@@ -366,8 +367,11 @@ def test_configuration_merges_by_list_columns_like_a_left_join(scan_service) -> 
     assert result["sex"].isna().tolist()[3:] == [True, True]
     assert result["subject"].tolist()[:2] == ["S1", "s1 "]
     entry = journal.load(configuration.current_project)[-1]
-    assert "匹配：按 subject = sub（名单列 = 导入表列；没对上的行不写入）（忽略首尾空格、忽略大小写）" in entry.text
-    assert "没匹配上的 2 行未写入" in entry.text
+    assert (
+        "Matched by subject = sub (list column = imported column; unmatched rows not written; "
+        "ignoring surrounding spaces; ignoring case)"
+    ) in entry.text
+    assert "Unmatched rows not written: 2" in entry.text
 
     repeated = pd.DataFrame({"sub": ["S3", "s3"], "age": [1, 2]})
     with pytest.raises(ConfigurationError, match="匹配值重复"):

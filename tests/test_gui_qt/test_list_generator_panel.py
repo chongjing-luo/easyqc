@@ -14,11 +14,11 @@ from core.project_service import ProjectService
 from core.table_service import TableService
 from core.template_service import TemplateService
 from gui_qt.i18n import get_or_create_language_controller
-from gui_qt.list_generator_panel import (
+from gui_qt.code_templates import (
     SCOPE_INSTALLATION,
     SCOPE_PROJECT,
-    ListGeneratorTemplates,
-    ListGeneratorTemplatesPanel,
+    CodeTemplates,
+    CodeTemplatesPanel,
 )
 
 POSIX = pytest.mark.skipif(os.name == "nt", reason="POSIX Shell syntax")
@@ -68,17 +68,17 @@ def test_code_is_the_fourth_source_and_keeps_code_per_language(qtbot, tmp_path) 
     assert buttons[-1] is page.code_mode_button
     assert page.code_mode_button.text() == "代码生成"
     editor = _code_mode(page)
-    assert editor.language == "python"
+    assert editor.code_language == "python"
     assert "const[" in editor.hint_label.text()
     editor.set_code("df = 1")
-    editor.shell_button.click()
-    assert editor.language == "shell"
+    editor.language_buttons["shell"].click()
+    assert editor.code_language == "shell"
     assert editor.code() == ""
     assert "{名字}" in editor.hint_label.text()
     editor.set_code("echo a")
-    editor.python_button.click()
+    editor.language_buttons["python"].click()
     assert editor.code() == "df = 1"
-    editor.shell_button.click()
+    editor.language_buttons["shell"].click()
     assert editor.code() == "echo a"
 
 
@@ -105,7 +105,7 @@ def test_shell_lines_use_the_single_column_name(qtbot, tmp_path) -> None:
     page, configuration, _templates = _page(qtbot, tmp_path)
     configuration.add_constant("FIRST", "S1")
     editor = _code_mode(page)
-    editor.shell_button.click()
+    editor.language_buttons["shell"].click()
     editor.set_code("echo {FIRST}; echo $FIRST-b")
     page.single_column_name.setText("subject")
     page.read_preview()
@@ -137,7 +137,7 @@ def test_stop_ends_a_running_python_loop(qtbot, tmp_path) -> None:
     page.read_preview()
     qtbot.waitUntil(lambda: editor.stop_button.isVisible(), timeout=2000)
     assert editor.code_edit.isReadOnly()
-    assert not editor.python_button.isEnabled()
+    assert not editor.language_buttons["python"].isEnabled()
     editor.stop_button.click()
     _wait(page, qtbot)
     assert page.draft.empty
@@ -145,7 +145,7 @@ def test_stop_ends_a_running_python_loop(qtbot, tmp_path) -> None:
     assert "已停止运行代码" in page.status_label.text()
     assert page.error_text == ""
     assert not editor.code_edit.isReadOnly()
-    assert editor.python_button.isEnabled()
+    assert editor.language_buttons["python"].isEnabled()
 
 
 def test_insert_constant_uses_the_language_syntax(qtbot, tmp_path) -> None:
@@ -157,7 +157,7 @@ def test_insert_constant_uses_the_language_syntax(qtbot, tmp_path) -> None:
     assert [action.text() for action in actions] == ["DATA_ROOT = /data"]
     actions[0].trigger()
     assert editor.code() == "const['DATA_ROOT']"
-    editor.shell_button.click()
+    editor.language_buttons["shell"].click()
     editor.insert_constant("DATA_ROOT")
     assert editor.code() == "{DATA_ROOT}"
 
@@ -177,7 +177,7 @@ def test_constants_menu_says_when_the_constants_cannot_be_read(
     editor = _code_mode(page)
     logged: list[str] = []
     monkeypatch.setattr(
-        "gui_qt.list_generator_panel.log_error",
+        "gui_qt.code_templates.log_error",
         lambda message, *args, **kwargs: logged.append(message),
         raising=False,
     )
@@ -205,7 +205,7 @@ def test_constants_menu_still_says_so_when_the_project_has_no_constants(
     editor = _code_mode(page)
     logged: list[str] = []
     monkeypatch.setattr(
-        "gui_qt.list_generator_panel.log_error",
+        "gui_qt.code_templates.log_error",
         lambda message, *args, **kwargs: logged.append(message),
         raising=False,
     )
@@ -222,24 +222,24 @@ def test_constants_menu_still_says_so_when_the_project_has_no_constants(
 def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypatch) -> None:
     page, configuration, templates = _page(qtbot, tmp_path)
     editor = _code_mode(page)
-    editor.shell_button.click()
+    editor.language_buttons["shell"].click()
     editor.set_code("ls {ROOT}")
     dialog = editor.open_save_dialog()
     assert dialog is not None
     assert dialog.selected_scope() == SCOPE_PROJECT
     dialog.name_edit.setText("folders")
     assert dialog.save()
-    assert [s.name for s in configuration.list_generator_templates()] == ["folders"]
+    assert [s.name for s in configuration.code_templates()] == ["folders"]
     assert "已保存模板「folders」（本项目）" == editor.status_label.text()
 
-    editor.python_button.click()
+    editor.language_buttons["python"].click()
     editor.set_code("df = pd.DataFrame({'easyqcid': ['x']})")
     dialog = editor.open_save_dialog()
     dialog.scope_buttons[SCOPE_INSTALLATION].setChecked(True)
     dialog.name_edit.setText("one id")
     dialog.description_edit.setPlainText("demo")
     assert dialog.save()
-    assert [s.to_dict() for s in templates.list_generators()] == [
+    assert [s.to_dict() for s in templates.code_templates()] == [
         {"name": "one id", "language": "python",
          "code": "df = pd.DataFrame({'easyqcid': ['x']})", "description": "demo"}
     ]
@@ -251,10 +251,10 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     dialog.scope_buttons[SCOPE_INSTALLATION].setChecked(True)
     monkeypatch.setattr(dialog, "_confirm_overwrite", lambda _scope, _name: False)
     assert not dialog.save()
-    assert templates.list_generators()[0].code.startswith("df = pd")
+    assert templates.code_templates()[0].code.startswith("df = pd")
     monkeypatch.setattr(dialog, "_confirm_overwrite", lambda _scope, _name: True)
     assert dialog.save()
-    assert templates.list_generators()[0].code == "df = 2"
+    assert templates.code_templates()[0].code == "df = 2"
 
     # The menu lists both scopes; loading switches language and asks before replacing.
     editor._fill_templates_menu()
@@ -262,10 +262,10 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     assert "本项目" in texts and "所有项目" in texts
     assert "folders  ·  Shell" in texts and "one id  ·  Python" in texts
     monkeypatch.setattr(editor, "_confirm_replace", lambda _name: False)
-    folder = configuration.list_generator_templates()[0]
+    folder = configuration.code_templates()[0]
     # Same code as the Shell buffer kept from before: nothing to ask.
     assert editor.load_template(folder)
-    assert editor.language == "shell"
+    assert editor.code_language == "shell"
     assert editor.code() == "ls {ROOT}"
     editor.set_code("echo other")
     assert not editor.load_template(folder)
@@ -282,11 +282,11 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     assert panel.code_view.toPlainText() == "ls {ROOT}"
     monkeypatch.setattr(panel, "_confirm_delete", lambda _name: True)
     assert panel.delete_selected()
-    assert configuration.list_generator_templates() == ()
+    assert configuration.code_templates() == ()
     panel.set_scope(SCOPE_INSTALLATION)
     assert panel.selected_name() == "one id"
     assert panel.load_selected()
-    assert editor.language == "python"
+    assert editor.code_language == "python"
     assert editor.code() == "df = 2"
 
 
@@ -302,10 +302,10 @@ def test_without_installation_templates_only_the_project_scope_is_offered(qtbot,
 
 def test_installation_panel_lists_and_deletes(qtbot, tmp_path, monkeypatch) -> None:
     templates = TemplateService(tmp_path)
-    templates.save_list_generator(ListGeneratorScript("shell", "ls").named("b"))
-    templates.save_list_generator(ListGeneratorScript("python", "df = 1").named("a", "note"))
-    panel = ListGeneratorTemplatesPanel(
-        ListGeneratorTemplates(None, templates),
+    templates.save_code_template(ListGeneratorScript("shell", "ls").named("b"))
+    templates.save_code_template(ListGeneratorScript("python", "df = 1").named("a", "note"))
+    panel = CodeTemplatesPanel(
+        CodeTemplates(None, templates),
         scopes=(SCOPE_INSTALLATION,),
         loadable=False,
     )
@@ -322,16 +322,16 @@ def test_installation_panel_lists_and_deletes(qtbot, tmp_path, monkeypatch) -> N
     assert not panel.delete_selected()
     monkeypatch.setattr(panel, "_confirm_delete", lambda _name: True)
     assert panel.delete_selected()
-    assert [script.name for script in templates.list_generators()] == ["b"]
+    assert [script.name for script in templates.code_templates()] == ["b"]
 
 
 def _two_templates(page, configuration, templates):
-    configuration.save_list_generator_template(
+    configuration.save_code_template(
         ListGeneratorScript("python", "df = 1").named("first", "needs DATA_ROOT\nsecond line")
     )
-    configuration.save_list_generator_template(ListGeneratorScript("shell", "ls").named("second"))
-    templates.save_list_generator(ListGeneratorScript("python", "df = 3").named("shared"))
-    return configuration.list_generator_templates()
+    configuration.save_code_template(ListGeneratorScript("shell", "ls").named("second"))
+    templates.save_code_template(ListGeneratorScript("python", "df = 3").named("shared"))
+    return configuration.code_templates()
 
 
 def test_name_and_remark_are_edited_in_the_manager(qtbot, tmp_path) -> None:
@@ -346,7 +346,7 @@ def test_name_and_remark_are_edited_in_the_manager(qtbot, tmp_path) -> None:
     panel.name_edit.setText("renamed")
     assert panel.save_button.isEnabled()
     panel.save_button.click()
-    assert [s.to_dict() for s in configuration.list_generator_templates()] == [
+    assert [s.to_dict() for s in configuration.code_templates()] == [
         {"name": "renamed", "language": "python", "code": "df = 1", "description": "新的备注"},
         {"name": "second", "language": "shell", "code": "ls"},
     ]
@@ -358,13 +358,13 @@ def test_name_and_remark_are_edited_in_the_manager(qtbot, tmp_path) -> None:
     panel.name_edit.setText("SECOND")
     panel.save_button.click()
     assert "已存在" in panel.error_label.text()
-    assert panel.has_edits() and len(configuration.list_generator_templates()) == 2
+    assert panel.has_edits() and len(configuration.code_templates()) == 2
     panel.discard_edits()
 
     panel.set_scope(SCOPE_INSTALLATION)
     panel.description_edit.setPlainText("for all")
     assert panel.save_changes()
-    assert templates.list_generators()[0].description == "for all"
+    assert templates.code_templates()[0].description == "for all"
 
 
 def test_unsaved_edits_are_not_lost_silently(qtbot, tmp_path, monkeypatch) -> None:
@@ -392,13 +392,13 @@ def test_unsaved_edits_are_not_lost_silently(qtbot, tmp_path, monkeypatch) -> No
     answers.append(buttons.Save)
     panel.template_list.setCurrentRow(1)
     assert panel.selected_name() == "second" and panel.name_edit.text() == "second"
-    assert configuration.list_generator_templates()[0].description == "typed"
+    assert configuration.code_templates()[0].description == "typed"
 
     panel.description_edit.setPlainText("dropped")
     answers.append(buttons.Discard)
     dialog.close()
     assert editor.templates_dialog is None and answers == []
-    assert configuration.list_generator_templates()[1].description == ""
+    assert configuration.code_templates()[1].description == ""
 
 
 def test_the_button_names_the_loaded_template(qtbot, tmp_path, monkeypatch) -> None:
@@ -420,19 +420,19 @@ def test_the_button_names_the_loaded_template(qtbot, tmp_path, monkeypatch) -> N
     assert dialog.description_edit.toPlainText() == first.description
     monkeypatch.setattr(dialog, "_confirm_overwrite", lambda _scope, _name: True)
     assert dialog.save()
-    assert configuration.list_generator_templates()[0].description == first.description
+    assert configuration.code_templates()[0].description == first.description
     assert editor.templates_button.text() == "模板：first"
 
     # Typing the name of a template whose remark was not shown keeps the remark.
     editor.set_code("")
     assert editor.templates_button.text() == "模板"
-    editor.shell_button.click()
+    editor.language_buttons["shell"].click()
     editor.set_code("ls new")
     dialog = editor.open_save_dialog()
     dialog.name_edit.setText("first")
     monkeypatch.setattr(dialog, "_confirm_overwrite", lambda _scope, _name: True)
     assert dialog.save()
-    saved = configuration.list_generator_templates()[0]
+    saved = configuration.code_templates()[0]
     assert (saved.code, saved.description) == ("ls new", first.description)
 
 
@@ -448,7 +448,7 @@ def test_another_project_lets_go_of_the_last_ones_templates(qtbot, tmp_path) -> 
     page.refresh_current(pd.DataFrame({"easyqcid": ["X"]}))
     assert editor.templates_dialog is None
     assert editor.templates_button.text() == "模板" and editor.code() == "df = 1"
-    assert configuration.list_generator_templates() == ()
+    assert configuration.code_templates() == ()
 
 
 def test_the_large_window_shows_the_same_code_and_output(qtbot, tmp_path) -> None:
@@ -505,7 +505,7 @@ def test_settings_page_has_a_list_code_tab(qtbot, tmp_path) -> None:
     from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 
     templates = TemplateService(tmp_path)
-    templates.save_list_generator(ListGeneratorScript("shell", "ls").named("folders"))
+    templates.save_code_template(ListGeneratorScript("shell", "ls").named("folders"))
     page = QtCrossProjectSettingsPage(templates, get_or_create_language_controller())
     qtbot.addWidget(page)
     index = page.tabs.indexOf(page.list_generators_tab)

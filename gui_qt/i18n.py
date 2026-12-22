@@ -379,7 +379,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "journal.menu.write": {"zh_CN": "写工作日志…", "en": "Write journal entry…"},
     "journal.author": {"zh_CN": "记录人", "en": "Recorder"},
     "journal.author.hint": {"zh_CN": "自动记录和手写记录都使用这个名字；留空则使用系统登录名", "en": "Used for automatic and written entries; leave empty to use your login name"},
-    "journal.search": {"zh_CN": "搜索标题、内容、记录人或 easyqcid", "en": "Search title, content, recorder or easyqcid"},
+    "journal.search": {"zh_CN": "搜索标题、内容、批注、记录人或 easyqcid", "en": "Search title, content, comments, recorder or easyqcid"},
     "journal.new": {"zh_CN": "新建记录", "en": "New entry"},
     "journal.new.tooltip": {"zh_CN": "新建一条工作日志（Ctrl+N）", "en": "Write a new journal entry (Ctrl+N)"},
     "journal.new.heading": {"zh_CN": "新建记录", "en": "New entry"},
@@ -423,7 +423,14 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "journal.kind.manual": {"zh_CN": "手写记录", "en": "Written"},
     "journal.related.ids": {"zh_CN": "关联条目：{ids}", "en": "Items: {ids}"},
     "journal.related.module": {"zh_CN": "模块：{module}", "en": "Module: {module}"},
-    "journal.auto.hint": {"zh_CN": "自动记录不能修改；需要补充说明时可以新建一条记录。", "en": "Automatic entries are read-only; write a new entry to add notes."},
+    "journal.auto.hint": {"zh_CN": "自动记录不能修改；需要说明时可以添加批注。", "en": "Automatic entries are read-only; add a comment to explain one."},
+    "journal.comments": {"zh_CN": "批注 {count}", "en": "Comments {count}"},
+    "journal.comment.add": {"zh_CN": "添加批注", "en": "Add comment"},
+    "journal.comment.add.tooltip": {"zh_CN": "给这条自动记录写说明，例如为什么这样改；原记录不变", "en": "Explain this automatic entry, for example why the change was made; the entry itself stays as it is"},
+    "journal.comment.edit": {"zh_CN": "编辑批注", "en": "Edit comment"},
+    "journal.comment.prompt": {"zh_CN": "批注“{title}”：", "en": "Comment on \"{title}\":"},
+    "journal.comment.delete": {"zh_CN": "删除批注", "en": "Delete comment"},
+    "journal.comment.delete.confirm": {"zh_CN": "删除这条批注？此操作不能撤销。", "en": "Delete this comment? This cannot be undone."},
     "journal.tag.table.create": {"zh_CN": "创建表格", "en": "Create table"},
     "journal.tag.table.merge": {"zh_CN": "并入新表格", "en": "Merge table"},
     "journal.tag.table.replace": {"zh_CN": "替换表格", "en": "Replace table"},
@@ -457,6 +464,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "journal.tag.module.change": {"zh_CN": "修改模块", "en": "Change module"},
     "journal.tag.module.filter": {"zh_CN": "模块名单筛选", "en": "Module list filter"},
     "journal.tag.module.delete": {"zh_CN": "删除模块", "en": "Delete module"},
+    "journal.tag.association.change": {"zh_CN": "结果关联", "en": "Result associations"},
+    "journal.tag.table.export": {"zh_CN": "导出表格", "en": "Export table"},
+    "journal.tag.project.create": {"zh_CN": "新建项目", "en": "Create project"},
+    "journal.tag.project.import": {"zh_CN": "导入项目", "en": "Import project"},
     "journal.tag.project.clone": {"zh_CN": "复制项目", "en": "Project copied"},
     "journal.export": {"zh_CN": "导出", "en": "Export"},
     "journal.export.tooltip": {
@@ -509,10 +520,6 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
             "are refreshed. The code runs with the full rights of Python on this computer."
         ),
     },
-    "python.output_placeholder": {
-        "zh_CN": "运行输出：print 的内容和错误信息会显示在这里。",
-        "en": "Run output: printed text and errors appear here.",
-    },
     "python.placeholder.master": {
         "zh_CN": "# 例如：从 easyqcid 提取站点，再看各站点的行数\ndf['site'] = df['easyqcid'].str.extract(r'^([A-Z]+)')[0]\ndf['site'].value_counts()",
         "en": "# For example: extract the site from easyqcid, then count rows per site\ndf['site'] = df['easyqcid'].str.extract(r'^([A-Z]+)')[0]\ndf['site'].value_counts()",
@@ -531,7 +538,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "python.run": {"zh_CN": "运行", "en": "Run"},
     "python.run_tip": {"zh_CN": "运行代码（Ctrl+Enter）", "en": "Run the code (Ctrl+Enter)"},
     "python.stop": {"zh_CN": "停止", "en": "Stop"},
-    "python.history": {"zh_CN": "历史代码…", "en": "History…"},
+    "python.insert_column": {"zh_CN": "插入变量", "en": "Insert column"},
+    "python.insert_column.search": {"zh_CN": "搜索列名", "en": "Search columns"},
     "python.running": {"zh_CN": "运行中…", "en": "Running…"},
     "python.stopping": {"zh_CN": "正在停止…", "en": "Stopping…"},
     "python.done": {"zh_CN": "完成 · {seconds} 秒", "en": "Done · {seconds} s"},
@@ -576,8 +584,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Added to the results view: {columns} (for viewing and export only; run again after refreshing results)",
     },
     "python.results_cleared": {
-        "zh_CN": "结果已刷新，Python 添加的列（{columns}）已清除；可在新增列 › Python 的历史代码中重新运行",
-        "en": "Results refreshed; the columns added by Python ({columns}) were cleared. Run the code again from New column › Python › History",
+        "zh_CN": "结果已刷新，Python 添加的列（{columns}）已清除；需要时在新增列 › Python 中重新运行",
+        "en": "Results refreshed; the columns added by Python ({columns}) were cleared. Run the code again under New column › Python if you need them",
     },
     "python.results_stale": {
         "zh_CN": "结果在运行后已刷新，请重新运行后再添加",
@@ -936,6 +944,27 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "command_output.open_debug": {
         "zh_CN": "点击打开调试窗口查看完整输出",
         "en": "Click to open the debug window with the full output",
+    },
+    "qc.saved_elsewhere.title": {"zh_CN": "这一条已在别处保存过", "en": "Already saved elsewhere"},
+    "qc.saved_elsewhere.text": {
+        "zh_CN": "在这个窗口打开“{easyqcid}”之后，另一个窗口或另一个 EasyQC 保存了它的评分。",
+        "en": "Another window or another EasyQC saved a rating of \"{easyqcid}\" after it was opened here.",
+    },
+    "qc.saved_elsewhere.rating": {
+        "zh_CN": "评分 {scores}；标签 {tags}；备注 {notes}",
+        "en": "Score {scores}; tags {tags}; notes {notes}",
+    },
+    "qc.saved_elsewhere.detail": {
+        "zh_CN": "已保存（{time}）：\n{saved}\n\n这个窗口：\n{mine}",
+        "en": "Saved ({time}):\n{saved}\n\nThis window:\n{mine}",
+    },
+    "qc.saved_elsewhere.blank": {"zh_CN": "无", "en": "none"},
+    "qc.saved_elsewhere.keep": {"zh_CN": "保留已保存的", "en": "Keep the saved one"},
+    "qc.saved_elsewhere.replace": {"zh_CN": "换成这个窗口的", "en": "Use this window's"},
+    "qc.saved_elsewhere.back": {"zh_CN": "返回", "en": "Go back"},
+    "qc.saved_elsewhere.unsaved": {
+        "zh_CN": "没有保存：这一条已在另一个窗口保存过",
+        "en": "Not saved: this item was already saved in another window",
     },
     "qc.debug_commands": {"zh_CN": "调试", "en": "Debug"},
     "qc.debug_commands_hint": {
@@ -2271,17 +2300,18 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "{name} · {project} — EasyQC",
         "en": "{name} · {project} — EasyQC",
     },
-    # QC list import › 代码生成 (gui_qt/list_generator_panel.py)
+    # Code boxes and their templates (gui_qt/code_templates.py): listgen.* is
+    # shared, listcode.* is QC list import › 代码生成, columncode.* 新增列 › Python.
     "listgen.language": {"zh_CN": "代码语言", "en": "Code language"},
-    "listgen.code": {"zh_CN": "生成名单的代码", "en": "Code that builds the list"},
+    "listcode.code": {"zh_CN": "生成名单的代码", "en": "Code that builds the list"},
     "listgen.output": {"zh_CN": "代码运行输出", "en": "Code output"},
     "listgen.templates": {"zh_CN": "模板", "en": "Templates"},
     "listgen.templates.loaded": {"zh_CN": "模板：{name}", "en": "Template: {name}"},
     "listgen.templates.changed": {"zh_CN": "模板：{name}（已修改）", "en": "Template: {name} (changed)"},
     "listgen.templates.remark": {"zh_CN": "备注：{text}", "en": "Remark: {text}"},
     "listgen.window.open": {"zh_CN": "大窗口编辑", "en": "Large window"},
-    "listgen.window.title": {"zh_CN": "名单代码", "en": "List code"},
-    "listgen.window.run": {"zh_CN": "读取并预览", "en": "Read and preview"},
+    "listcode.window_title": {"zh_CN": "名单代码", "en": "List code"},
+    "listcode.run": {"zh_CN": "读取并预览", "en": "Read and preview"},
     "listgen.templates.none": {"zh_CN": "（还没有保存的模板）", "en": "(No saved templates)"},
     "listgen.templates.save": {"zh_CN": "保存为模板…", "en": "Save as template…"},
     "listgen.templates.manage": {"zh_CN": "管理模板…", "en": "Manage templates…"},
@@ -2363,9 +2393,9 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "listgen.save.title": {"zh_CN": "保存代码模板", "en": "Save code template"},
     "listgen.save.name": {"zh_CN": "模板名称", "en": "Template name"},
-    "listgen.save.name_placeholder": {"zh_CN": "例如 BIDS 被试文件夹", "en": "e.g. BIDS subject folders"},
+    "listcode.name_placeholder": {"zh_CN": "例如 BIDS 被试文件夹", "en": "e.g. BIDS subject folders"},
     "listgen.save.description": {"zh_CN": "备注", "en": "Remark"},
-    "listgen.save.description_placeholder": {
+    "listcode.remark_placeholder": {
         "zh_CN": "可选，例如 需要常量 DATA_ROOT",
         "en": "Optional, e.g. needs the constant DATA_ROOT",
     },
@@ -2379,7 +2409,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "已保存模板「{name}」（{scope}）",
         "en": "Saved the template “{name}” ({scope})",
     },
-    "listgen.manage.title": {"zh_CN": "名单代码模板", "en": "List code templates"},
+    "listcode.templates_title": {"zh_CN": "名单代码模板", "en": "List code templates"},
     "listgen.manage.load": {"zh_CN": "载入到编辑框", "en": "Load into editor"},
     "listgen.manage.save": {"zh_CN": "保存修改", "en": "Save changes"},
     "listgen.manage.unsaved_title": {"zh_CN": "未保存的修改", "en": "Unsaved changes"},
@@ -2394,7 +2424,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "删除「{scope}」里的模板「{name}」？删除后不能恢复。",
         "en": "Delete the template “{name}” from “{scope}”? This cannot be undone.",
     },
-    "listgen.manage.empty": {
+    "listcode.no_templates": {
         "zh_CN": "这里还没有模板。在「质控名单导入 › 代码生成」写好代码后，用「模板 › 保存为模板…」保存。",
         "en": "No templates here yet. Write the code under “QC list import › Code”, then save it "
         "with “Templates › Save as template…”.",
@@ -2412,6 +2442,46 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Kept in EasyQC on this computer and available in every project.",
     },
     "cross.list_generators_tab": {"zh_CN": "名单代码", "en": "List code"},
+    "cross.column_code_tab": {"zh_CN": "新增列代码", "en": "Column code"},
+    "columncode.code": {"zh_CN": "处理表格的代码", "en": "Code that changes the table"},
+    "columncode.window_title": {"zh_CN": "新增列代码", "en": "Column code"},
+    "columncode.run": {"zh_CN": "运行", "en": "Run"},
+    "columncode.templates_title": {"zh_CN": "新增列代码模板", "en": "Column code templates"},
+    "columncode.no_templates": {
+        "zh_CN": "这里还没有模板。在「新增列 › Python」写好代码后，用「模板 › 保存为模板…」保存。",
+        "en": "No templates here yet. Write the code under “New column › Python”, then save it "
+        "with “Templates › Save as template…”.",
+    },
+    "columncode.name_placeholder": {"zh_CN": "例如 从编号提取站点", "en": "e.g. Site from the ID"},
+    "columncode.remark_placeholder": {
+        "zh_CN": "可选，例如 编号要以站点字母开头",
+        "en": "Optional, e.g. IDs must start with the site letters",
+    },
+    "help.columncode.code": {
+        "zh_CN": "用 Python 处理表格 df，例如 df[\"site\"] = df[\"easyqcid\"].str[:3] 新增一列 site。"
+        "按 Ctrl+Enter 运行，确认下方的变化后再应用。运行在你的电脑上、拥有和 EasyQC 相同的权限，只运行你信任的代码。",
+        "en": "Changes the table df with Python; for example, df[\"site\"] = df[\"easyqcid\"].str[:3] adds "
+        "the column site. Run it with Ctrl+Enter and check the changes below before applying. The code runs "
+        "on your computer with EasyQC’s rights, so run only code you trust.",
+    },
+    "help.columncode.templates": {
+        "zh_CN": "载入、保存或管理代码模板。「本项目」的模板存在项目设置里；「所有项目」的模板存在这台电脑的 EasyQC 里。"
+        "总名单、导入草稿和质控结果的 Python 页共用同一组模板，例如把提取站点的代码存到「所有项目」。",
+        "en": "Loads, saves or manages code templates. “This project” templates are kept in the project "
+        "settings; “All projects” templates are kept in EasyQC on this computer. The Python pages of the "
+        "master list, the import draft and the QC results share them; for example, keep code that takes "
+        "the site from the ID under “All projects”.",
+    },
+    "help.columncode.constants": {
+        "zh_CN": "在光标处插入本项目的常量，例如 const[\"DATA_ROOT\"]。",
+        "en": "Inserts a project constant at the cursor, for example const[\"DATA_ROOT\"].",
+    },
+    "help.columncode.columns": {
+        "zh_CN": "在光标处插入表格里的一列，包括质控结果列，例如 df['fd_mean']、df['T1_QC.r1.score1']。"
+        "列很多时先在搜索框里输入几个字。",
+        "en": "Inserts one of the table’s columns at the cursor, QC results included, for example "
+        "df['fd_mean'] or df['T1_QC.r1.score1']. Type a few letters in the search box when there are many.",
+    },
     "help.module.software": {
         "zh_CN": (
             "这条命令用到的外部软件和版本，例如 FSLeyes 1.13.0。可以不填，也可以选几个。"
@@ -2424,7 +2494,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
             "with the module and saved with the ratings. EasyQC does not check it."
         ),
     },
-    "help.import.code": {
+    "help.listcode.code": {
         "zh_CN": "用 Python 或 Shell 代码生成名单。Python：给 df 赋一个表格，例如 "
         "df = pd.DataFrame({{\"easyqcid\": [\"sub-01\", \"sub-02\"]}})。Shell：打印名单，例如 "
         "ls {{DATA_ROOT}}。运行在你的电脑上、拥有和 EasyQC 相同的权限，只运行你信任的代码。",
@@ -2443,14 +2513,14 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Opens the same code and its output in a large window of its own, for long code. Both always "
         "show the same text; for example, change a line in the large window and the page changes too.",
     },
-    "help.import.code_templates": {
+    "help.listcode.templates": {
         "zh_CN": "载入、保存或管理代码模板。「本项目」的模板存在项目设置里；「所有项目」的模板存在这台电脑的 EasyQC 里。"
         "例如把常用的 BIDS 读取代码存到「所有项目」。",
         "en": "Loads, saves or manages code templates. “This project” templates are kept in the project "
         "settings; “All projects” templates are kept in EasyQC on this computer. For example, keep "
         "your usual BIDS listing code under “All projects”.",
     },
-    "help.import.code_constants": {
+    "help.listcode.constants": {
         "zh_CN": "在光标处插入本项目的常量：Python 中是 const[\"DATA_ROOT\"]，Shell 中是 {{DATA_ROOT}}。"
         "Shell 里也可以用环境变量 $DATA_ROOT（Windows 为 %DATA_ROOT%）。",
         "en": "Inserts a project constant at the cursor: const[\"DATA_ROOT\"] in Python, {{DATA_ROOT}} in "
@@ -5077,6 +5147,27 @@ def get_or_create_language_controller(
     return controller
 
 
+class _EnglishTexts:
+    """The English messages, whatever the interface language is.
+
+    For the work journal, which is always written in English. It has what the
+    text helpers use of a :class:`LanguageController`.
+    """
+
+    language = "en"
+
+    @staticmethod
+    def tr(key: str, **values: Any) -> str:
+        return _format_message(MESSAGES[key]["en"], values)
+
+    @staticmethod
+    def list_separator() -> str:
+        return ", "
+
+
+ENGLISH_TEXTS = _EnglishTexts()
+
+
 def list_separator() -> str:
     """The active controller's list separator; Chinese when there is none."""
 
@@ -5110,6 +5201,7 @@ def translate_ui_text(source: str) -> str:
 
 
 __all__ = [
+    "ENGLISH_TEXTS",
     "FALLBACK_LANGUAGE",
     "LANGUAGE_SETTING_KEY",
     "LanguageController",

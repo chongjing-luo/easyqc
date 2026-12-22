@@ -15,7 +15,9 @@ from core.code_executor import CodeExecutor, template_variable_names
 from core.command_output import CommandOutputBatch, ViewerExecutionContext
 from core.event_bus import Event, EventBus, EventType
 from core.rating_identity import (
+    RatingIdentity,
     RatingIdentityError,
+    build_rating_filename,
     validate_easyqcid,
     validate_module_name,
     validate_rater,
@@ -23,6 +25,7 @@ from core.rating_identity import (
 from core.rating_service import (
     RatingRaterDirectoryIndex,
     RatingService,
+    SeenRating,
 )
 from models.qcmodule import (
     QCModule,
@@ -284,6 +287,7 @@ class QcWorkflowService:
         # its saved rating (see ``save``).
         self._viewer_record: dict[str, Any] | None = None
         self._viewer_processes: dict[str, Any] = {}
+        self._seen_rating: SeenRating | None = None
         self._saved_judgement: tuple | None = None
         self._saved_evidence: tuple | None = None
 
@@ -588,6 +592,7 @@ class QcWorkflowService:
         case_reasons: list[str] = []
         rater = "" if module.rater is None else module.rater
         historical_payload = self._historical_rating_payload
+        seen = None
         if historical_payload is not None:
             files = []
             rating_payload = deepcopy(historical_payload)
@@ -595,6 +600,8 @@ class QcWorkflowService:
             files = []
             rating_payload = None
         else:
+            # Before the file is read: a change in between counts as unseen.
+            seen = SeenRating.of(self._rating_path())
             if self._rating_file_index is not None:
                 files = self._rating_file_index.find(self.current_easyqcid)
             else:
@@ -631,8 +638,89 @@ class QcWorkflowService:
             self._viewer_record = saved.viewer_record
 
         self._working_module = module
+        self._seen_rating = seen
         self._case_read_only_reasons = case_reasons
         self._dirty = False
+        if rating_payload is not None:
+            self._note_queue_status(self.current_easyqcid, module)
+
+    def _rating_path(self, easyqcid: str | None = None) -> Path:
+        """Where the rating of one item (the current one) is kept."""
+
+        assert self._rating_dir is not None
+        return self._rating_dir / build_rating_filename(
+            RatingIdentity(
+                self._module_template["name"],
+                self._module_template["rater"],
+                easyqcid or self.current_easyqcid,
+            )
+        )
+
+    def _note_queue_status(self, identity: str, module: QCModule) -> None:
+        self._queue_summaries[identity] = self._module_summary(module)
+        self._queue_tag_flags[identity] = tuple(
+            bool(tag.value) for tag in module.tags.values()
+        )
+
+    # ---------------------------------------- other windows on the same ratings
+    def holds_rating(self, path: str | Path) -> bool:
+        """Whether this session rates the folder that ``path`` is in."""
+
+        return (
+            self._rating_file_index is not None
+            and self._rating_dir == Path(path).parent
+        )
+
+    def rating_saved_elsewhere(self, easyqcid: str) -> bool:
+        """Take over a rating that another window saved, if nothing is lost.
+
+        Its queue status is updated. The current item is read again unless it
+        has unsaved changes: those stay, and saving them then asks. True when
+        the current item was read again.
+        """
+
+        if self._closed or easyqcid not in self._subject_index:
+            return False
+        if easyqcid == self.current_easyqcid:
+            if self._dirty or self._seen_rating == SeenRating.of(self._rating_path()):
+                return False
+            self.reload_current()
+            return True
+        stored = self._stored_module(easyqcid)
+        if stored is not None:
+            self._note_queue_status(easyqcid, stored)
+        return False
+
+    def reload_current(self) -> None:
+        """Show what is stored for the current item; unsaved changes are dropped.
+
+        Viewers that this window has opened for the item stay on its record.
+        """
+
+        self._require_active()
+        opened = (self._working_module.code_exe, self._viewer_record, self._viewer_processes)
+        self._load_current_rating()
+        if opened[2]:
+            self._working_module.code_exe, self._viewer_record, self._viewer_processes = opened
+
+    def stored_summary(self) -> tuple[str, str, str, datetime | None] | None:
+        """(scores, tags, notes, time) stored for the current item, if any."""
+
+        stored = self._stored_module(self.current_easyqcid)
+        if stored is None:
+            return None
+        return (*self._module_summary(stored), stored.notes or "", stored.time)
+
+    def _stored_module(self, easyqcid: str) -> QCModule | None:
+        if self._rating_file_index is None:
+            return None
+        files = self._rating_file_index.find(easyqcid)
+        if len(files) != 1:
+            return None
+        module = self._fresh_working_module()
+        saved = Rating.from_legacy_dict(self._rating_store.load_rating_payload(files[0]))
+        saved.apply_to_module(module)
+        return module
 
     def _compatibility_issues(
         self,
@@ -991,8 +1079,12 @@ class QcWorkflowService:
         self._require_active()
         return int(self._code_executor.stop_commands(execution_ids))
 
-    def save(self) -> Path:
+    def save(self, *, overwrite: bool = False) -> Path:
         """Write the current item's rating.
+
+        Raises ``RatingChangedElsewhereError`` when another window or program
+        saved this item since it was read here; ``overwrite`` replaces what
+        is stored now.
 
         With it goes what the scores and tags were given on: the commands
         run, the software stated for them and the EasyQC version. Saving a
@@ -1027,23 +1119,21 @@ class QcWorkflowService:
             )
         )
         rating.code_exe, rating.viewer_record, rating.easyqc_version = evidence
+        if overwrite or self._seen_rating is None:
+            self._seen_rating = SeenRating.of(self._rating_path())
         try:
             path = self._rating_store.save_rating_to_rater_dir(
                 self._rating_dir,
                 rating,
                 _without_software(self._module_template),
                 directory_index=self._rating_file_index,
+                seen=self._seen_rating,
             )
         except Exception:
             self._working_module.time = previous_time
             raise
         self._saved_judgement, self._saved_evidence = judgement, evidence
-        self._queue_summaries[self.current_easyqcid] = self._module_summary(
-            self._working_module
-        )
-        self._queue_tag_flags[self.current_easyqcid] = tuple(
-            bool(tag.value) for tag in self._working_module.tags.values()
-        )
+        self._note_queue_status(self.current_easyqcid, self._working_module)
         self._dirty = False
         if self._event_bus is not None:
             data = {

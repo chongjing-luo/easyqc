@@ -61,6 +61,14 @@ _PLACEHOLDER = re.compile(r"(?<!\$)\{([^\W\d]\w*)\}")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+# Kinds of code that is saved as templates. Each has its own list, under this
+# name, in the project settings and in the installation: list-making code
+# creates ``df``, column code ("新增列 › Python") changes it.
+LIST_CODE = "list_generators"
+COLUMN_CODE = "column_code"
+CODE_KINDS = (LIST_CODE, COLUMN_CODE)
+
+
 class ListGeneratorError(ValueError):
     """A script or template that cannot be used."""
 
