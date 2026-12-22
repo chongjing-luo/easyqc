@@ -40,6 +40,13 @@ requires_openat = pytest.mark.skipif(
     not component_evidence_io_module._SUPPORTS_OPENAT,
     reason="component evidence capture needs descriptor-relative no-follow I/O",
 )
+# Debian system sources are absolute POSIX paths (/etc/...).  On Windows a test
+# file's path starts with a drive letter, which is no such path: the capture has
+# no candidate to query and nothing to refuse.
+posix_only = pytest.mark.skipif(
+    os.name != "posix",
+    reason="system sources are absolute POSIX paths",
+)
 
 
 REQUIRED_TOCS = (
@@ -2666,6 +2673,7 @@ def test_debian_component_evidence_rejects_merged_usr_inode_mismatch(
         )
 
 
+@posix_only
 @pytest.mark.parametrize("unsafe_suffix", ["alpha\x00.conf", "alpha*.conf"])
 def test_debian_component_evidence_rejects_malformed_system_source(
     tmp_path: Path,
@@ -2761,6 +2769,7 @@ def test_debian_component_evidence_rejects_unsafe_source_or_copyright_link(
         "malformed-version",
     ],
 )
+@posix_only
 def test_debian_component_evidence_rejects_invalid_dpkg_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3104,6 +3113,7 @@ def test_python_component_evidence_rejects_symlinked_license_parent(
     assert not list((packet[3] / "evidence/python-distributions").rglob("LICENSE"))
 
 
+@requires_openat
 def test_python_component_evidence_rejects_distribution_parent_swap(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
