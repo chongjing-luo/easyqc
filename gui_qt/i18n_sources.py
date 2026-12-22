@@ -168,7 +168,10 @@ EXACT: dict[str, str] = {
     # core/journal_service.py
     '这条记录已被他人删除，本次修改未保存': 'This entry was deleted by someone else; this change was not saved',
     # core/journal_service.py
-    '自动记录不能修改，可以另写一条记录补充说明': 'Automatic entries cannot be edited; write another entry to add a note',
+    '自动记录不能修改，可以在下面加批注': 'Automatic entries cannot be edited; add a comment below instead',
+    '只有自动记录可以加批注，手写记录请直接编辑': 'Only automatic entries take comments; edit a written entry directly',
+    '请填写批注内容': 'Enter the comment',
+    '这条批注已被他人修改或删除，本次修改未保存': 'Someone else changed or deleted this comment; your change was not saved',
     # core/journal_service.py
     '自动记录不能删除': 'Automatic entries cannot be deleted',
     # core/journal_service.py
@@ -682,6 +685,8 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('受试者表包含重复 easyqcid: {duplicates}', 'The subject table has duplicate easyqcid values: {duplicates}'),
     # core/journal_service.py
     ('工作日志{msg_label}的 module 必须是文本', 'The module of journal {msg_label} must be text'),
+    ('工作日志{msg_label}的 easyqc 必须是文本', 'The easyqc field of journal {msg_label} must be text'),
+    ('工作日志{msg_label}的 comments 必须是批注列表', 'The comments of journal {msg_label} must be a list of comments'),
     # core/table_transform.py
     ('条件 {operator} 不接受 compare_to', 'Condition {operator} does not accept compare_to'),
     # gui_qt/qc_list_import_page.py

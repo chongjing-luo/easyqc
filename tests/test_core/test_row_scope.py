@@ -12,9 +12,12 @@ from core.configuration_service import ConfigurationError, ConfigurationService
 from core.journal_service import JournalService
 from core.project_service import ProjectService
 from core.python_table_session import PythonTableRules, run_python_script
-from core.row_scope import FilteredRows, RowScopeError, merge_column, row_mask, unique_rows
+from core.row_scope import (
+    FilteredRows, RowScopeError, SelectedRows, merge_column, row_mask, unique_rows,
+)
 from core.table_service import TableService
 from models.derived_formula import DerivedColumnFormula
+from models.table_view_state import FilterCondition, FilterExpression, FilterGroup
 
 
 # ---- helpers -------------------------------------------------------------
@@ -162,7 +165,9 @@ def test_formula_on_rows_writes_only_them(service) -> None:
     )
     assert _cells(configuration.subjects()["age2"]) == [None, 40, None, 80]
     entry = _last_entry(configuration, journal)
-    assert entry.text.splitlines()[-1] == "只计算了筛选出的 2 行（共 4 行），其余行留空"
+    assert entry.text.splitlines()[-1] == (
+        "Computed only the 2 filtered rows (of 4); the other rows were left blank"
+    )
 
 
 def test_overwrite_on_rows_keeps_the_other_rows(service) -> None:
@@ -177,8 +182,8 @@ def test_overwrite_on_rows_keeps_the_other_rows(service) -> None:
     assert configuration.subjects()["label"].tolist() == ["young", "b", "old", "d"]
     lines = _last_entry(configuration, journal).text.splitlines()
     assert lines[-2:] == [
-        "覆盖了已有的同名列",
-        "只重新计算了筛选出的 2 行（共 4 行），其余行保留原值",
+        "Replaced the existing column of the same name",
+        "Computed only the 2 filtered rows (of 4); the other rows kept their values",
     ]
 
 
@@ -210,9 +215,9 @@ def test_rater_assignment_on_rows_fills_only_them(service) -> None:
     assert cells[1] is None and cells[3] is None
     assert sorted([cells[0], cells[2]]) == ["ra", "rb"]
     assert _last_entry(configuration, journal).text.splitlines() == [
-        "评分者分配：ra、rb，每条 1 人",
-        "随机种子 1",
-        "只分配了筛选出的 2 行（共 4 行），其余行留空",
+        "Rater assignment: ra, rb, 1 per row",
+        "Random seed: 1",
+        "Assigned only the 2 filtered rows (of 4); the other rows were left blank",
     ]
 
 
@@ -235,8 +240,9 @@ def test_reassigning_new_rows_keeps_the_others_and_evens_out_totals(service) -> 
     assert set(totals.index) == {"ra", "rb", "rc"} and totals.max() - totals.min() <= 1
     lines = _last_entry(configuration, journal).text.splitlines()
     assert lines[-2:] == [
-        "覆盖了已有的同名列",
-        "只重新分配了筛选出的 2 行（共 4 行），其余行保留原来的分配，均衡时计入了它们已分到的数量",
+        "Replaced the existing column of the same name",
+        "Assigned only the 2 filtered rows (of 4); the other rows kept their raters, "
+        "and what they were given counted towards the balance",
     ]
 
 
@@ -244,7 +250,15 @@ def test_python_on_rows_is_journalled_with_the_rows(service) -> None:
     configuration, journal = service
     frame, revision = configuration.python_session_source()
     code = "df['flag'] = 'x'"
-    result = run_python_script(frame, code, rules=PythonTableRules.master(), rows=("S1", "S2"))
+    result = run_python_script(
+        frame,
+        code,
+        rules=PythonTableRules.master(),
+        rows=SelectedRows(
+            ("S1", "S2"),
+            FilterExpression(groups=(FilterGroup("g", "all", (FilterCondition("fd", ">", 0.5),)),)),
+        ),
+    )
     configuration.apply_python_changes(
         result.frame,
         code=code,
@@ -252,11 +266,12 @@ def test_python_on_rows_is_journalled_with_the_rows(service) -> None:
         modified=result.changes.modified_names,
         expected_revision=revision,
         notify=False,
-        scoped_rows=result.scoped_rows,
+        rows=result.rows,
     )
     flags = configuration.subjects()["flag"].tolist()
     assert flags[:2] == ["x", "x"] and all(pd.isna(value) for value in flags[2:])
     assert (
-        "只对筛选出的 2 行运行（共 4 行）；其余行：新增的列留空，修改的列保留原值"
+        "Ran on only the 2 filtered rows (of 4); other rows: new columns left blank, "
+        "changed columns kept their values\nFilter: [fd] > 0.5\nCode:\n"
         in _last_entry(configuration, journal).text
     )

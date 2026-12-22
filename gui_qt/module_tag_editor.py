@@ -261,6 +261,9 @@ class ModuleTagEditor(QWidget):
             item = self._chip_layout.takeAt(0)
             widget = item.widget()
             if widget is not None and widget is not self.add_button:
+                # Hidden first: Qt shows a new widget of a layout a moment
+                # later, and without a parent it would be a window of its own.
+                widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
 

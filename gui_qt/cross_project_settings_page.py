@@ -36,10 +36,13 @@ from gui_qt.i18n import (
 from gui_qt.module_command_editor import confirm_command_group_syntax
 from gui_qt.module_template_editor import QtModuleTemplateEditor
 from gui_qt.custom_function_panel import CustomFunctionPanel
-from gui_qt.list_generator_panel import (
+from gui_qt.code_templates import (
+    COLUMN_CODE_KIND,
+    LIST_CODE_KIND,
     SCOPE_INSTALLATION,
-    ListGeneratorTemplates,
-    ListGeneratorTemplatesPanel,
+    CodeKind,
+    CodeTemplates,
+    CodeTemplatesPanel,
 )
 from gui_qt.qc_preferences import (
     auto_open_viewer_on_start,
@@ -103,7 +106,7 @@ class QtCrossProjectSettingsPage(QWidget):
         self._build_constants_tab()
         self._build_modules_tab()
         self._build_custom_functions_tab()
-        self._build_list_generators_tab()
+        self._build_code_tabs()
         self._build_qc_window_tab()
         self.environment_tab = TerminalEnvironmentPage(
             self.settings, self.language, self.tabs
@@ -113,6 +116,7 @@ class QtCrossProjectSettingsPage(QWidget):
         self.tabs.addTab(self.modules_tab, "")
         self.tabs.addTab(self.custom_functions_tab, "")
         self.tabs.addTab(self.list_generators_tab, "")
+        self.tabs.addTab(self.column_code_tab, "")
         self.tabs.addTab(self.qc_window_tab, "")
         self.tabs.addTab(self.environment_tab, "")
         self.tabs.addTab(self.language_tab, "")
@@ -292,19 +296,27 @@ class QtCrossProjectSettingsPage(QWidget):
         )
         layout.addWidget(self.custom_functions, 1)
 
-    def _build_list_generators_tab(self) -> None:
-        """Code templates that build QC lists, shared by every project."""
+    def _build_code_tabs(self) -> None:
+        """Code templates shared by every project: list-making and column code."""
 
-        self.list_generators_tab = QWidget(self.tabs)
-        self.list_generators_tab.setObjectName("listGeneratorTemplatesTab")
-        layout = self._new_tab_layout(self.list_generators_tab)
-        self.list_generators = ListGeneratorTemplatesPanel(
-            ListGeneratorTemplates(None, self.templates),
-            self.list_generators_tab,
-            scopes=(SCOPE_INSTALLATION,),
-            loadable=False,
+        def tab(kind: CodeKind, name: str) -> tuple[QWidget, CodeTemplatesPanel]:
+            page = QWidget(self.tabs)
+            page.setObjectName(name)
+            panel = CodeTemplatesPanel(
+                CodeTemplates(None, self.templates, kind),
+                page,
+                scopes=(SCOPE_INSTALLATION,),
+                loadable=False,
+            )
+            self._new_tab_layout(page).addWidget(panel, 1)
+            return page, panel
+
+        self.list_generators_tab, self.list_generators = tab(
+            LIST_CODE_KIND, "listGeneratorTemplatesTab"
         )
-        layout.addWidget(self.list_generators, 1)
+        self.column_code_tab, self.column_code = tab(
+            COLUMN_CODE_KIND, "columnCodeTemplatesTab"
+        )
 
     def show_custom_functions(self, name: str | None = None) -> None:
         """Bring the custom-function library forward, optionally on one function."""
@@ -400,6 +412,7 @@ class QtCrossProjectSettingsPage(QWidget):
             self.custom_functions.refresh()
         if hasattr(self, "list_generators"):
             self.list_generators.refresh()
+            self.column_code.refresh()
 
     @Slot()
     def refresh_constants(self) -> None:
@@ -842,6 +855,9 @@ class QtCrossProjectSettingsPage(QWidget):
         self.tabs.setTabText(
             self.tabs.indexOf(self.list_generators_tab),
             tr("cross.list_generators_tab"),
+        )
+        self.tabs.setTabText(
+            self.tabs.indexOf(self.column_code_tab), tr("cross.column_code_tab")
         )
         self.constant_name.setPlaceholderText(tr("cross.constant_name"))
         self.constant_value.setPlaceholderText(tr("cross.constant_value"))

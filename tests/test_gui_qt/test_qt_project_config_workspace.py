@@ -809,7 +809,7 @@ def test_module_filter_dialog_cancel_apply_and_clear_are_focused_transactions(
     real_save = config.save_module_filter
     real_publish = config.publish_modules_changed
 
-    def save_filter(module_name, expression, *, notify=True, filter_subjects=None, expected_state=None, journal_description=""):
+    def save_filter(module_name, expression, *, notify=True, filter_subjects=None, expected_state=None):
         save_calls.append((module_name, expression, notify, get_ident()))
         if len(save_calls) == 1:
             save_started.set()
@@ -820,7 +820,6 @@ def test_module_filter_dialog_cancel_apply_and_clear_are_focused_transactions(
             notify=notify,
             filter_subjects=filter_subjects,
             expected_state=expected_state,
-            journal_description=journal_description,
         )
 
     def publish_modules_changed():
@@ -887,7 +886,7 @@ def test_rejected_filter_dialog_during_save_does_not_break_completion(
     real_save = config.save_module_filter
     real_publish = config.publish_modules_changed
 
-    def delayed_save(module_name, expression, *, notify=True, filter_subjects=None, expected_state=None, journal_description=""):
+    def delayed_save(module_name, expression, *, notify=True, filter_subjects=None, expected_state=None):
         save_started.set()
         save_release.wait(2)
         return real_save(
@@ -896,7 +895,6 @@ def test_rejected_filter_dialog_during_save_does_not_break_completion(
             notify=notify,
             filter_subjects=filter_subjects,
             expected_state=expected_state,
-            journal_description=journal_description,
         )
 
     def publish_modules_changed():
@@ -967,7 +965,6 @@ def test_module_filter_invalid_apply_stays_open_and_dirty_or_new_form_blocks_wri
         notify=True,
         filter_subjects=None,
         expected_state=None,
-        journal_description="",
     ):
         save_calls.append((module_name, expression, notify))
         raise ValueError("筛选条件无效")
@@ -1120,7 +1117,7 @@ def test_stale_module_filter_preview_cannot_replace_new_selection_summary(
     save_release = Event()
     real_save = config.save_module_filter
 
-    def delayed_save(module_name, expression, *, notify=True, filter_subjects=None, expected_state=None, journal_description=""):
+    def delayed_save(module_name, expression, *, notify=True, filter_subjects=None, expected_state=None):
         save_started.set()
         save_release.wait(2)
         return real_save(
@@ -1129,7 +1126,6 @@ def test_stale_module_filter_preview_cannot_replace_new_selection_summary(
             notify=notify,
             filter_subjects=filter_subjects,
             expected_state=expected_state,
-            journal_description=journal_description,
         )
 
     monkeypatch.setattr(config, "save_module_filter", delayed_save)

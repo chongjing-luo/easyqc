@@ -194,7 +194,7 @@ def test_concurrent_writers_do_not_lose_entries(project):
 def test_busy_lock_times_out_with_a_clear_message(project, monkeypatch):
     service = JournalService(lock_timeout=0.05)
 
-    def busy(_target):
+    def busy(_target, **_options):
         raise journal_module.RatingWriteBusyError("held elsewhere")
 
     monkeypatch.setattr(journal_module, "rating_write_lock", busy)
@@ -218,18 +218,18 @@ def test_import_entry_summarises_mode_counts_columns_and_steps(journal, project)
         new_rows=120,
         matching_rows=0,
         new_columns=("site", "age"),
-        steps=("新增变量 site", "  按条件删除 3 行  "),
+        steps=("Add column site", "  Delete 3 rows where [fd] > 1  "),
     )
     assert entry is not None
     assert (entry.tag, entry.title, entry.auto) == ("table.merge", "batch2.csv", True)
     assert entry.text.splitlines() == [
-        "来源：/data/batch2.csv",
-        "方式：追加行；冲突处理：去除重复",
-        "行数：1,164 → 1,284（导入 120，新增 120，匹配 0）",
-        "新增列：site、age",
-        "临时区步骤：",
-        "1. 新增变量 site",
-        "2. 按条件删除 3 行",
+        "Source: /data/batch2.csv",
+        "Changes made to the draft before writing:",
+        "1. Add column site",
+        "2. Delete 3 rows where [fd] > 1",
+        "Mode: append rows; conflicts: skip duplicates",
+        "Rows: 1,164 → 1,284 (imported 120, new 120, matched 0)",
+        "New columns: site, age",
     ]
 
 
@@ -250,27 +250,25 @@ def test_import_tags_distinguish_create_replace_and_merge(journal, project):
         project, created=False, mode="merge_columns", **{**common, "conflict_policy": "update"}
     )
     assert merged.tag == "table.merge"
-    assert "合并列；冲突处理：用导入值更新" in merged.text
+    assert "merge columns; conflicts: update with imported values" in merged.text
 
 
-def test_column_and_row_entries_follow_the_interface_language(project):
-    journal = JournalService(author="lcj", language="en", clock=_Clock())
+def test_column_and_row_entries(project):
+    journal = JournalService(author="lcj", clock=_Clock())
     formula = journal.record_column_formula(project, "site", 'LEFT([easyqcid], 3)', uses_results=True, overwrite=True)
     assert formula.text == "Formula (uses rating results): LEFT([easyqcid], 3)\nReplaced the existing column of the same name"
     assigned = journal.record_rater_assignment(
         project, "rater", ["ra", "rb"], per_item=2, seed=7, strata="site"
     )
-    assert assigned.text == "Rater assignment: ra, rb, 2 per row\nrandom seed 7; balanced within site"
+    assert assigned.text == "Rater assignment: ra, rb, 2 per row\nRandom seed: 7\nBalanced within: site"
     deleted = journal.record_column_delete(project, ("a", "b"))
     assert (deleted.title, deleted.text) == ("a, b", "Deleted 2 columns: a, b")
 
-    journal.language = "zh_CN"
     rows = journal.record_row_delete(project, tuple(f"S{index:03d}" for index in range(25)))
-    assert rows.title == "25 行"
-    assert rows.text.startswith("easyqcid（前 20 个）：S000、S001")
-    assert "S020" not in rows.text
-    few = journal.record_row_delete(project, ("A", "B"))
-    assert few.text == "easyqcid：A、B"
+    assert rows.title == "25 rows"
+    assert rows.text == "easyqcid: " + ", ".join(f"S{index:03d}" for index in range(25))
+    one = journal.record_row_delete(project, ("A",))
+    assert (one.title, one.text) == ("1 row", "easyqcid: A")
 
 
 def test_author_defaults_to_login_name_and_is_single_line():
@@ -326,7 +324,7 @@ def test_failed_automatic_recording_is_reported_once_per_reason(tmp_path, monkey
     assert path.read_bytes() == damaged
 
     # Another program holds the project too long: another reason, told once.
-    def busy(_target):
+    def busy(_target, **_options):
         raise journal_module.RatingWriteBusyError("held elsewhere")
 
     monkeypatch.setattr(journal_module, "rating_write_lock", busy)

@@ -8,8 +8,12 @@ Each project keeps ``journal.json`` next to its settings file::
     ]}
 
 One entry per line, appended in time order. ``auto`` is written only for
-automatic entries; ``ids`` and ``module`` only when set. Automatic entries are
-read-only; manual entries may be edited or deleted by anyone.
+automatic entries; ``ids`` and ``module`` only when set. Automatic entries also
+have ``easyqc``, the version that made the change, and are written in English
+whatever the interface language: the title says what was done, the text how
+(``core.journal_text``). They are read-only, but anyone may add comments to
+them (``comments``, each with its time and author) and edit or delete those.
+Manual entries may be edited or deleted by anyone.
 
 Every write holds the shared project writer lock, re-reads the file, applies
 one change and atomically replaces the file, so concurrent writers on a shared
@@ -27,19 +31,38 @@ import os
 import re
 import secrets
 import threading
-import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from core.journal_text import (
+    Item,
+    association_change_lines,
+    change_lines,
+    filter_formulas,
+    filter_text,
+    function_lines,
+    indent,
+    item_lines,
+    module_items,
+    names,
+    sort_text,
+    value_change_lines,
+    value_text,
+)
 from core.rating_write_lock import (
     RatingWriteBusyError,
     RatingWriteLockError,
     rating_write_lock,
 )
+from core.row_scope import SelectedRows
 from models.project import Project
+from models.result_association import ResultAssociationRule
+from models.table_view_state import FilterExpression, SortRule
+from utils import __version__
 from utils.file_utils import FileUtils
 from utils.logger import log_warning
 
@@ -61,33 +84,35 @@ AUTO_TAGS: tuple[str, ...] = (
     "module.change",
     "module.filter",
     "module.delete",
+    "association.change",
+    "table.export",
+    "project.create",
+    "project.import",
     "project.clone",
 )
-# Module settings shown by name when a module changes; other keys are grouped
-# as "other settings". ``time`` is bookkeeping and never reported.
-_MODULE_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("label", ("label",)),
-    ("rater", ("rater",)),
-    ("scores", ("scores",)),
-    ("tags", ("tags",)),
-    ("commands", ("code", "interper", "commands", "code_exe", "software")),
-    ("control", ("control",)),
-    ("filter", ("qc_filter", "select_filter")),
-)
-_MODULE_IGNORED_KEYS = frozenset({"name", "time"})
-MAX_VALUE_LENGTH = 500
 MANUAL_TAGS: tuple[str, ...] = ("note", "issue", "meeting", "change")
 MAX_TITLE_LENGTH = 200
 MAX_TEXT_LENGTH = 20_000
+# Automatic entries hold complete code; a longer text is cut and says so.
+MAX_AUTO_TEXT_LENGTH = 200_000
 MAX_AUTHOR_LENGTH = 64
 MAX_RELATED_IDS = 200
-MAX_LISTED_IDENTITIES = 20
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 _TAG_RE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?")
 _ID_RE = re.compile(r"[0-9a-f]{8}")
 _TIME_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
 _KNOWN_KEYS = ("id", "time", "author", "tag", "title", "text", "auto", "ids", "module")
+
+
+_IMPORT_MODES = {"append": "append rows", "merge_columns": "merge columns"}
+_IMPORT_POLICIES = {
+    "deduplicate": "skip duplicates",
+    "replace": "replace with imported rows",
+    "preserve": "keep existing values",
+    "update": "update with imported values",
+}
+_OVERWRITTEN = "Replaced the existing column of the same name"
 
 
 class JournalError(ValueError):
@@ -127,6 +152,18 @@ def _single_line(value: object) -> str:
     return " ".join(str(value or "").split())
 
 
+@dataclass(frozen=True, slots=True)
+class JournalComment:
+    """A person's remark on an automatic entry."""
+
+    time: str
+    author: str
+    text: str
+
+    def to_json(self) -> dict[str, str]:
+        return {"time": self.time, "author": self.author, "text": self.text}
+
+
 @dataclass(frozen=True)
 class JournalEntry:
     """One detached journal entry."""
@@ -140,6 +177,8 @@ class JournalEntry:
     auto: bool = False
     ids: tuple[str, ...] = ()
     module: str = ""
+    version: str = ""
+    comments: tuple[JournalComment, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         """Return the lean on-disk form: optional fields only when set."""
@@ -158,6 +197,10 @@ class JournalEntry:
             payload["ids"] = list(self.ids)
         if self.module:
             payload["module"] = self.module
+        if self.version:
+            payload["easyqc"] = self.version
+        if self.comments:
+            payload["comments"] = [comment.to_json() for comment in self.comments]
         return payload
 
     @classmethod
@@ -189,6 +232,16 @@ class JournalEntry:
         module = payload.get("module", "")
         if not isinstance(module, str):
             raise JournalError(f"工作日志{label}的 module 必须是文本")
+        version = payload.get("easyqc", "")
+        if not isinstance(version, str):
+            raise JournalError(f"工作日志{label}的 easyqc 必须是文本")
+        comments = payload.get("comments", [])
+        if not isinstance(comments, list) or not all(
+            isinstance(item, Mapping)
+            and all(isinstance(item.get(key), str) for key in ("time", "author", "text"))
+            for item in comments
+        ):
+            raise JournalError(f"工作日志{label}的 comments 必须是批注列表")
         return cls(
             id=values["id"],
             time=values["time"],
@@ -199,6 +252,10 @@ class JournalEntry:
             auto=auto,
             ids=tuple(ids),
             module=module,
+            version=version,
+            comments=tuple(
+                JournalComment(item["time"], item["author"], item["text"]) for item in comments
+            ),
         )
 
     def matches(self, query: str) -> bool:
@@ -208,178 +265,12 @@ class JournalEntry:
         if not needle:
             return True
         haystack = "\n".join(
-            (self.title, self.text, self.author, self.module, *self.ids)
+            (
+                self.title, self.text, self.author, self.module, *self.ids,
+                *(part for item in self.comments for part in (item.author, item.text)),
+            )
         ).casefold()
         return needle in haystack
-
-
-# Automatic entries are written in the interface language active at the time,
-# exactly as a person would have written them. Core keeps its own small
-# catalogue so it stays independent of the Qt translation layer.
-_AUTO_TEXT: Mapping[str, Mapping[str, str]] = {
-    "zh_CN": {
-        "sep": "、",
-        "import.source": "来源：{source}",
-        "import.mode.replace": "方式：替换现有名单",
-        "import.mode.append": "方式：追加行；冲突处理：{policy}",
-        "import.mode.merge_columns": "方式：合并列；冲突处理：{policy}",
-        "policy.deduplicate": "去除重复",
-        "policy.replace": "用导入行替换",
-        "policy.preserve": "保留已有值",
-        "policy.update": "用导入值更新",
-        "import.rows": "行数：{before} → {after}（导入 {incoming}，新增 {new}，匹配 {matching}）",
-        "import.new_columns": "新增列：{names}",
-        "import.steps": "临时区步骤：",
-        "import.match": "匹配：按 {column}",
-        "import.match_join": "匹配：按 {pairs}（名单列 = 导入表列；没对上的行不写入）",
-        "import.match_pair": "{list} = {draft}",
-        "import.match_rules": "（{rules}）",
-        "import.rule.trim": "忽略首尾空格",
-        "import.rule.case": "忽略大小写",
-        "import.ignored": "没匹配上的 {count} 行未写入",
-        "import.written_columns": "写入的列：{names}",
-        "import.changed": "更新了已有值：{columns}",
-        "import.changed_column": "{column} {count} 处",
-        "column.formula": "公式：{expression}",
-        "column.formula_results": "公式（引用评分结果）：{expression}",
-        "column.overwrite": "覆盖了已有的同名列",
-        "scope.blank": "只计算了筛选出的 {count} 行（共 {total} 行），其余行留空",
-        "scope.kept": "只重新计算了筛选出的 {count} 行（共 {total} 行），其余行保留原值",
-        "scope.python": "只对筛选出的 {count} 行运行（共 {total} 行）；其余行：新增的列留空，修改的列保留原值",
-        "scope.assign_blank": "只分配了筛选出的 {count} 行（共 {total} 行），其余行留空",
-        "scope.assign_kept": "只重新分配了筛选出的 {count} 行（共 {total} 行），其余行保留原来的分配，均衡时计入了它们已分到的数量",
-        "assign.raters": "评分者分配：{names}，每条 {per_item} 人",
-        "assign.seed": "随机种子 {seed}",
-        "assign.no_seed": "随机（未设种子，不能重现）",
-        "assign.strata": "按 {column} 分层",
-        "assign.join": "；",
-        "column.delete": "删除 {count} 列：{names}",
-        "row.title": "{count} 行",
-        "row.list": "easyqcid：{names}",
-        "row.list_more": "easyqcid（前 {shown} 个）：{names} …",
-        "python.title": "Python：{names}",
-        "python.added": "新增列：{names}",
-        "python.modified": "修改列：{names}",
-        "python.code": "代码：",
-        "constant.value": "值：{value}",
-        "constant.change": "值：{old} → {new}",
-        "constant.rename": "改名：{old} → {new}",
-        "constant.deleted": "原来的值：{value}",
-        "module.label": "显示名称：{label}",
-        "module.scores": "评分项：{names}",
-        "module.source": "来源：{source}",
-        "module.rename": "改名：{old} → {new}",
-        "module.changed": "修改了：{fields}",
-        "module.field.label": "显示名称",
-        "module.field.rater": "质控员",
-        "module.field.scores": "评分项",
-        "module.field.tags": "标签",
-        "module.field.commands": "查看器命令",
-        "module.field.control": "查看器设置",
-        "module.field.filter": "质控名单筛选",
-        "module.field.other": "其他设置",
-        "module.filter": "筛选：{description}",
-        "module.filter_matches": "匹配 {count} 条",
-        "module.filter_cleared": "清除了质控名单筛选，名单包含全部 {count} 条",
-        "clone.source": "复制自：{source}",
-        "clone.constants": "常量：{names}",
-        "clone.modules": "质控模块：{names}",
-        "clone.subjects.none": "质控总名单：不复制",
-        "clone.subjects.columns": "质控总名单：只复制列结构",
-        "clone.subjects.full": "质控总名单：完整复制",
-        "clone.tables": "其他表格：{names}",
-        "clone.ratings": "评分结果：{names}",
-        "clone.settings": "其他项目设置：复制",
-        "none": "无",
-        "export.title": "工作日志 · {project}",
-        "export.meta": "导出时间：{time} · 共 {count} 条",
-        "export.author": "记录人：{author}",
-        "export.ids": "关联条目：{ids}",
-        "export.module": "模块：{module}",
-        "export.auto": "自动记录",
-    },
-    "en": {
-        "sep": ", ",
-        "import.source": "Source: {source}",
-        "import.mode.replace": "Mode: replace the current list",
-        "import.mode.append": "Mode: append rows; conflicts: {policy}",
-        "import.mode.merge_columns": "Mode: merge columns; conflicts: {policy}",
-        "policy.deduplicate": "skip duplicates",
-        "policy.replace": "replace with imported rows",
-        "policy.preserve": "keep existing values",
-        "policy.update": "update with imported values",
-        "import.rows": "Rows: {before} → {after} (imported {incoming}, new {new}, matched {matching})",
-        "import.new_columns": "New columns: {names}",
-        "import.steps": "Staging steps:",
-        "import.match": "Matched by {column}",
-        "import.match_join": "Matched by {pairs} (list column = imported column; unmatched rows not written)",
-        "import.match_pair": "{list} = {draft}",
-        "import.match_rules": " ({rules})",
-        "import.rule.trim": "ignoring surrounding spaces",
-        "import.rule.case": "ignoring case",
-        "import.ignored": "{count} unmatched rows not written",
-        "import.written_columns": "Columns written: {names}",
-        "import.changed": "Updated existing values: {columns}",
-        "import.changed_column": "{column} {count} cells",
-        "column.formula": "Formula: {expression}",
-        "column.formula_results": "Formula (uses rating results): {expression}",
-        "column.overwrite": "Replaced the existing column of the same name",
-        "scope.blank": "Computed only the {count} filtered rows (of {total}); the other rows were left blank",
-        "scope.kept": "Recomputed only the {count} filtered rows (of {total}); the other rows kept their values",
-        "scope.python": "Ran on the {count} filtered rows only (of {total}); other rows: new columns left blank, changed columns kept their values",
-        "scope.assign_blank": "Assigned only the {count} filtered rows (of {total}); the other rows were left blank",
-        "scope.assign_kept": "Reassigned only the {count} filtered rows (of {total}); the other rows kept their raters, and what they were given counted towards the balance",
-        "assign.raters": "Rater assignment: {names}, {per_item} per row",
-        "assign.seed": "random seed {seed}",
-        "assign.no_seed": "random (no seed, cannot be repeated)",
-        "assign.strata": "balanced within {column}",
-        "assign.join": "; ",
-        "column.delete": "Deleted {count} columns: {names}",
-        "row.title": "{count} rows",
-        "row.list": "easyqcid: {names}",
-        "row.list_more": "easyqcid (first {shown}): {names} …",
-        "python.title": "Python: {names}",
-        "python.added": "New columns: {names}",
-        "python.modified": "Changed columns: {names}",
-        "python.code": "Code:",
-        "constant.value": "Value: {value}",
-        "constant.change": "Value: {old} → {new}",
-        "constant.rename": "Renamed: {old} → {new}",
-        "constant.deleted": "Previous value: {value}",
-        "module.label": "Display name: {label}",
-        "module.scores": "Scores: {names}",
-        "module.source": "Source: {source}",
-        "module.rename": "Renamed: {old} → {new}",
-        "module.changed": "Changed: {fields}",
-        "module.field.label": "display name",
-        "module.field.rater": "raters",
-        "module.field.scores": "scores",
-        "module.field.tags": "tags",
-        "module.field.commands": "viewer commands",
-        "module.field.control": "viewer settings",
-        "module.field.filter": "QC list filter",
-        "module.field.other": "other settings",
-        "module.filter": "Filter: {description}",
-        "module.filter_matches": "{count} matches",
-        "module.filter_cleared": "Cleared the QC list filter; the list has all {count} entries",
-        "clone.source": "Copied from: {source}",
-        "clone.constants": "Constants: {names}",
-        "clone.modules": "QC modules: {names}",
-        "clone.subjects.none": "QC list: not copied",
-        "clone.subjects.columns": "QC list: columns only",
-        "clone.subjects.full": "QC list: full copy",
-        "clone.tables": "Other tables: {names}",
-        "clone.ratings": "Rating results: {names}",
-        "clone.settings": "Other project settings: copied",
-        "none": "none",
-        "export.title": "Work journal · {project}",
-        "export.meta": "Exported {time} · {count} entries",
-        "export.author": "Author: {author}",
-        "export.ids": "Related entries: {ids}",
-        "export.module": "Module: {module}",
-        "export.auto": "Automatic entry",
-    },
-}
 
 
 class JournalService:
@@ -389,15 +280,12 @@ class JournalService:
         self,
         *,
         author: str | None = None,
-        language: str = "zh_CN",
         clock: Callable[[], datetime] | None = None,
         lock_timeout: float = 3.0,
         on_auto_error: Callable[[str], None] | None = None,
     ) -> None:
         self._author = default_author()
         self.author = author or ""
-        self._language = "zh_CN"
-        self.language = language
         self._clock = clock or datetime.now
         self._lock_timeout = max(float(lock_timeout), 0.0)
         self._state = threading.Lock()
@@ -417,14 +305,6 @@ class JournalService:
     def author(self, value: str) -> None:
         name = _single_line(value)[:MAX_AUTHOR_LENGTH].strip()
         self._author = name or default_author()
-
-    @property
-    def language(self) -> str:
-        return self._language
-
-    @language.setter
-    def language(self, value: str) -> None:
-        self._language = value if value in _AUTO_TEXT else "zh_CN"
 
     @property
     def last_auto_error(self) -> str:
@@ -528,7 +408,7 @@ class JournalService:
         if not isinstance(expected, JournalEntry):
             raise TypeError("expected must be a JournalEntry")
         if expected.auto:
-            raise JournalError("自动记录不能修改，可以另写一条记录补充说明")
+            raise JournalError("自动记录不能修改，可以在下面加批注")
         tag = self._manual_tag(tag)
         fields = self._manual_fields(title, text, ids, module, author or expected.author)
 
@@ -556,6 +436,81 @@ class JournalService:
 
         self._transaction(project, change)
 
+    # ------------------------------------------------------------------ comments
+    def add_comment(
+        self,
+        project: Project,
+        expected: JournalEntry,
+        text: str,
+        *,
+        author: str | None = None,
+    ) -> JournalEntry:
+        """Add one comment to an automatic entry; its own text stays as it is.
+
+        Comments added by others since ``expected`` was read are kept.
+        """
+
+        comment = JournalComment(self._now(), self._clean_author(author), self._comment_text(text))
+        return self._change_comments(project, expected, lambda current: (*current, comment))
+
+    def update_comment(
+        self,
+        project: Project,
+        expected: JournalEntry,
+        comment: JournalComment,
+        text: str,
+    ) -> JournalEntry:
+        """Change one comment's text; its time and author stay."""
+
+        updated = replace(comment, text=self._comment_text(text))
+        return self._change_comments(
+            project,
+            expected,
+            lambda current: _with_comment(current, comment, (updated,)),
+        )
+
+    def delete_comment(
+        self, project: Project, expected: JournalEntry, comment: JournalComment
+    ) -> JournalEntry:
+        return self._change_comments(
+            project, expected, lambda current: _with_comment(current, comment, ())
+        )
+
+    def _change_comments(
+        self,
+        project: Project,
+        expected: JournalEntry,
+        change_comments: Callable[
+            [tuple[JournalComment, ...]], tuple[JournalComment, ...]
+        ],
+    ) -> JournalEntry:
+        if not isinstance(expected, JournalEntry):
+            raise TypeError("expected must be a JournalEntry")
+        if not expected.auto:
+            raise JournalError("只有自动记录可以加批注，手写记录请直接编辑")
+
+        def change(raw: list[dict[str, Any]]) -> JournalEntry:
+            index = next(
+                (i for i, item in enumerate(raw) if item.get("id") == expected.id), None
+            )
+            if index is None:
+                raise JournalConflictError("这条记录已被他人删除，本次修改未保存")
+            current = JournalEntry.from_json(raw[index], position=index + 1)
+            comments = change_comments(current.comments)
+            raw[index].pop("comments", None)
+            if comments:
+                raw[index]["comments"] = [comment.to_json() for comment in comments]
+            return replace(current, comments=comments)
+
+        return self._transaction(project, change)
+
+    def _comment_text(self, text: str) -> str:
+        clean = self._clean_text(text).strip()
+        if not clean:
+            raise JournalError("请填写批注内容")
+        return clean
+
+    # --------------------------------------------------------- automatic entries
     def record(
         self,
         project: Project | None,
@@ -579,7 +534,7 @@ class JournalService:
             if tag not in AUTO_TAGS:
                 raise JournalError(f"不是自动记录标签: {tag}")
             clean_title = _single_line(title)[:MAX_TITLE_LENGTH] or tag
-            clean_text = self._clean_text(text)
+            clean_text = _auto_text(text)
             clean_module = _single_line(module)[:MAX_TITLE_LENGTH]
             author = self.author
 
@@ -593,6 +548,7 @@ class JournalService:
                     text=clean_text,
                     auto=True,
                     module=clean_module,
+                    version=__version__,
                 )
                 raw.append(entry.to_json())
                 return entry
@@ -634,12 +590,14 @@ class JournalService:
             except Exception:  # pragma: no cover - logging must not raise either
                 pass
 
-    # ---------------------------------------------------------- automatic texts
-    def _t(self, key: str, **values: Any) -> str:
-        return _AUTO_TEXT[self._language][key].format(**values)
+    # One method per kind of change: the title says what, the lines say how.
+    def record_project_create(self, project: Project) -> JournalEntry | None:
+        return self.record(project, "project.create", project.name, f"Folder: {project.path}")
 
-    def _names(self, names: Sequence[str]) -> str:
-        return self._t("sep").join(str(name) for name in names)
+    def record_project_import(self, project: Project) -> JournalEntry | None:
+        """An existing project folder was added to this computer's project list."""
+
+        return self.record(project, "project.import", project.name, f"Folder: {project.path}")
 
     def record_import(
         self,
@@ -664,7 +622,15 @@ class JournalService:
         ignored_rows: int = 0,
         written_columns: Sequence[str] | None = None,
         changed: Sequence[tuple[str, int]] = (),
+        removed_rows: Sequence[str] = (),
+        removed_columns: Sequence[str] = (),
     ) -> JournalEntry | None:
+        """One write of the import draft into the master list.
+
+        ``source_detail`` says where the draft came from (code follows on
+        further lines); ``steps`` are the changes made to it before writing.
+        """
+
         tag = (
             "table.create"
             if created
@@ -674,74 +640,69 @@ class JournalService:
         )
         lines: list[str] = []
         if source_detail:
-            lines.append(self._t("import.source", source=source_detail))
+            first, *rest = source_detail.strip().splitlines()
+            lines.extend([f"Source: {first}", *indent("\n".join(rest))])
+        steps = [str(step or "").strip() for step in steps if _single_line(step)]
+        if steps:
+            lines.append("Changes made to the draft before writing:")
+            for index, step in enumerate(steps, 1):
+                first, *rest = step.splitlines()
+                lines.extend([f"{index}. {first}", *indent("\n".join(rest), "   ")])
         if mode == "replace" or conflict_policy is None:
-            lines.append(self._t("import.mode.replace"))
+            lines.append("Mode: replace the current list")
         else:
-            lines.append(
-                self._t(
-                    f"import.mode.{mode}",
-                    policy=self._t(f"policy.{conflict_policy}"),
-                )
-            )
-        lines.append(
-            self._t(
-                "import.rows",
-                before=f"{before_rows:,}",
-                after=f"{after_rows:,}",
-                incoming=f"{incoming_rows:,}",
-                new=f"{new_rows:,}",
-                matching=f"{matching_rows:,}",
-            )
-        )
+            lines.append(f"Mode: {_IMPORT_MODES[mode]}; conflicts: {_IMPORT_POLICIES[conflict_policy]}")
         if key_column is not None and mode != "replace" and not created:
-            rules = [
-                self._t(name)
-                for name, enabled in (("import.rule.trim", trim), ("import.rule.case", ignore_case))
-                if enabled
+            matched = names(f"{left} = {right}" for left, right in join) or key_column
+            notes = [
+                note
+                for note, applies in (
+                    ("list column = imported column", join),
+                    ("unmatched rows not written", join),
+                    ("ignoring surrounding spaces", trim),
+                    ("ignoring case", ignore_case),
+                )
+                if applies
             ]
-            text = (
-                self._t(
-                    "import.match_join",
-                    pairs=self._names(
-                        [self._t("import.match_pair", list=left, draft=right) for left, right in join]
-                    ),
-                )
-                if join
-                else self._t("import.match", column=key_column)
-            )
-            if rules:
-                text += self._t("import.match_rules", rules=self._names(rules))
-            lines.append(text)
+            lines.append(f"Matched by {matched}" + (f" ({'; '.join(notes)})" if notes else ""))
+        lines.append(
+            f"Rows: {before_rows:,} → {after_rows:,} "
+            f"(imported {incoming_rows:,}, new {new_rows:,}, matched {matching_rows:,})"
+        )
         if ignored_rows:
-            lines.append(self._t("import.ignored", count=f"{ignored_rows:,}"))
+            lines.append(f"Unmatched rows not written: {ignored_rows:,}")
+        if removed_rows:
+            lines.append(f"Entries no longer in the list ({len(removed_rows):,}): {names(removed_rows)}")
         if written_columns is not None:
-            lines.append(
-                self._t(
-                    "import.written_columns",
-                    names=self._names(written_columns) or self._t("none"),
-                )
-            )
+            lines.append(f"Columns written: {names(written_columns) or 'none'}")
         if new_columns:
-            lines.append(self._t("import.new_columns", names=self._names(new_columns)))
+            lines.append(f"New columns: {names(new_columns)}")
+        if removed_columns:
+            lines.append(f"Columns no longer in the list: {names(removed_columns)}")
         if changed:
             lines.append(
-                self._t(
-                    "import.changed",
-                    columns=self._names(
-                        [self._t("import.changed_column", column=name, count=f"{count:,}")
-                         for name, count in changed]
-                    ),
-                )
+                "Existing values changed, by column: "
+                + names(f"{name} ({count:,})" for name, count in changed)
             )
-        clean_steps = [str(step or "").strip() for step in steps if _single_line(step)]
-        if clean_steps:
-            lines.append(self._t("import.steps"))
-            for index, step in enumerate(clean_steps, 1):
-                first, *rest = step.splitlines()
-                lines.append(f"{index}. {_single_line(first)}")
-                lines.extend(f"   {line.rstrip()}" for line in rest if line.strip())
         return self.record(project, tag, source, "\n".join(lines))
+
+    @staticmethod
+    def _scope_lines(
+        computed: str, others: str, scope: tuple[int, int] | None, rows: object
+    ) -> list[str]:
+        """Which rows an operation on the filtered rows used, and their filter.
+
+        ``scope`` is (rows computed, all rows), None when every row was.
+        """
+
+        if scope is None:
+            return []
+        lines = [f"{computed} only the {scope[0]:,} filtered rows (of {scope[1]:,}); {others}"]
+        chosen = rows.filter if isinstance(rows, SelectedRows) else None
+        if filter_text(chosen):
+            lines.append(f"Filter: {filter_text(chosen)}")
+            lines.extend(function_lines(*filter_formulas(chosen)))
+        return lines
 
     def record_column_formula(
         self,
@@ -752,20 +713,23 @@ class JournalService:
         uses_results: bool = False,
         overwrite: bool = False,
         scope: tuple[int, int] | None = None,
+        rows: Sequence[str] | None = None,
     ) -> JournalEntry | None:
-        """Record one formula column; ``scope`` is (computed rows, all rows)."""
+        """Record one formula column; ``rows`` are the ones computed."""
 
-        key = "column.formula_results" if uses_results else "column.formula"
-        lines = [self._t(key, expression=expression)]
+        suffix = " (uses rating results)" if uses_results else ""
+        lines = [f"Formula{suffix}: {expression}"]
         if overwrite:
-            lines.append(self._t("column.overwrite"))
-        if scope is not None:
-            lines.append(self._scope_text("scope.kept" if overwrite else "scope.blank", scope))
+            lines.append(_OVERWRITTEN)
+        lines.extend(
+            self._scope_lines(
+                "Computed",
+                "the other rows kept their values" if overwrite else "the other rows were left blank",
+                scope, rows,
+            )
+        )
+        lines.extend(function_lines(expression))
         return self.record(project, "column.add", name, "\n".join(lines))
-
-    def _scope_text(self, key: str, scope: tuple[int, int]) -> str:
-        count, total = scope
-        return self._t(key, count=f"{int(count):,}", total=f"{int(total):,}")
 
     def record_python_run(
         self,
@@ -775,32 +739,25 @@ class JournalService:
         added: Sequence[str] = (),
         modified: Sequence[str] = (),
         scope: tuple[int, int] | None = None,
+        rows: Sequence[str] | None = None,
     ) -> JournalEntry | None:
-        """Record one Python-window write: which columns changed and the code.
+        """Record one Python-window write: which columns changed and the code."""
 
-        ``scope`` is (rows the script saw, all rows) when only the filtered
-        rows were run.
-        """
-
-        names = [*added, *modified]
         lines: list[str] = []
         if added:
-            lines.append(self._t("python.added", names=self._names(added)))
+            lines.append(f"New columns: {names(added)}")
         if modified:
-            lines.append(self._t("python.modified", names=self._names(modified)))
-        if scope is not None:
-            lines.append(self._scope_text("scope.python", scope))
-        lines.append(self._t("python.code"))
-        body = str(code).strip()
-        room = MAX_TEXT_LENGTH - len("\n".join(lines)) - 2
-        if len(body) > room:
-            body = body[: max(room - 2, 0)].rstrip() + " …"
-        lines.append(body)
+            lines.append(f"Changed columns: {names(modified)}")
+        lines.extend(
+            self._scope_lines(
+                "Ran on",
+                "other rows: new columns left blank, changed columns kept their values",
+                scope, rows,
+            )
+        )
+        lines.extend(["Code:", str(code).strip("\n")])
         return self.record(
-            project,
-            "python.run",
-            self._t("python.title", names=self._names(names)),
-            "\n".join(lines),
+            project, "python.run", f"Python: {names([*added, *modified])}", "\n".join(lines)
         )
 
     def record_rater_assignment(
@@ -814,74 +771,96 @@ class JournalService:
         strata: str | None,
         overwrite: bool = False,
         scope: tuple[int, int] | None = None,
+        rows: Sequence[str] | None = None,
     ) -> JournalEntry | None:
         """Record a rater-assignment column with what is needed to repeat it."""
 
-        lines = [self._t("assign.raters", names=self._names(raters), per_item=per_item)]
-        details = [
-            self._t("assign.no_seed") if seed is None else self._t("assign.seed", seed=seed)
+        lines = [
+            f"Rater assignment: {names(raters)}, {per_item} per row",
+            "Random without a seed: cannot be repeated"
+            if seed is None
+            else f"Random seed: {seed}",
         ]
         if strata:
-            details.append(self._t("assign.strata", column=strata))
-        lines.append(self._t("assign.join").join(details))
+            lines.append(f"Balanced within: {strata}")
         if overwrite:
-            lines.append(self._t("column.overwrite"))
-        if scope is not None:
-            key = "scope.assign_kept" if overwrite else "scope.assign_blank"
-            lines.append(self._scope_text(key, scope))
+            lines.append(_OVERWRITTEN)
+        lines.extend(
+            self._scope_lines(
+                "Assigned",
+                "the other rows kept their raters, and what they were given counted towards the balance"
+                if overwrite
+                else "the other rows were left blank",
+                scope, rows,
+            )
+        )
         return self.record(project, "column.add", name, "\n".join(lines))
 
     def record_column_delete(
-        self,
-        project: Project | None,
-        names: Sequence[str],
+        self, project: Project | None, columns: Sequence[str]
     ) -> JournalEntry | None:
-        text = self._t("column.delete", count=f"{len(names):,}", names=self._names(names))
-        return self.record(project, "column.delete", self._names(names), text)
+        return self.record(
+            project, "column.delete", names(columns), f"Deleted {_count(columns, 'column')}: {names(columns)}"
+        )
 
-    def record_column_rename(
-        self,
-        project: Project | None,
-        old: str,
-        new: str,
-    ) -> JournalEntry | None:
-        return self.record(project, "column.rename", f"{old} → {new}", "")
+    def record_column_rename(self, project: Project | None, old: str, new: str) -> JournalEntry | None:
+        return self.record(project, "column.rename", f"{old} → {new}")
 
     def record_row_delete(
+        self, project: Project | None, identities: Sequence[str]
+    ) -> JournalEntry | None:
+        """Every deleted entry by name, and the condition that chose them."""
+
+        chosen = identities.filter if isinstance(identities, SelectedRows) else None
+        lines: list[str] = []
+        if filter_text(chosen):
+            lines.append(f"Condition: {filter_text(chosen)}")
+            lines.extend(function_lines(*filter_formulas(chosen)))
+        lines.append(f"easyqcid: {names(identities)}")
+        return self.record(project, "row.delete", _count(identities, "row"), "\n".join(lines))
+
+    def record_table_export(
         self,
         project: Project | None,
-        identities: Sequence[str],
+        *,
+        table: str,
+        path: str | Path,
+        rows: int,
+        columns: Sequence[str],
+        expression: FilterExpression | None = None,
+        sort_rules: Sequence[SortRule] = (),
+        python_runs: Sequence[tuple[Sequence[str], str]] = (),
     ) -> JournalEntry | None:
-        count = len(identities)
-        if count <= MAX_LISTED_IDENTITIES:
-            text = self._t("row.list", names=self._names(identities))
-        else:
-            text = self._t(
-                "row.list_more",
-                shown=MAX_LISTED_IDENTITIES,
-                names=self._names(identities[:MAX_LISTED_IDENTITIES]),
-            )
-        return self.record(project, "row.delete", self._t("row.title", count=f"{count:,}"), text)
+        """Record what an exported CSV file holds; ``table`` names its source.
+
+        ``python_runs`` are (columns, code) of columns that Python made in the
+        results window only: the exported file is the one place they are kept.
+        """
+
+        condition = filter_text(expression)
+        lines = [
+            f"Table: {table}",
+            f"File: {path}",
+            f"Rows: {rows:,}",
+            f"Filter: {condition or 'none (all rows)'}",
+            *function_lines(*filter_formulas(expression)),
+        ]
+        if sort_rules:
+            lines.append(f"Sorted by: {sort_text(sort_rules)}")
+            lines.extend(function_lines(*(rule.formula for rule in sort_rules if rule.is_formula)))
+        lines.append(f"Columns ({len(columns):,}): {names(columns)}")
+        for made, code in python_runs:
+            shown = [column for column in made if column in columns]
+            if shown:
+                lines.append(f"Columns made by Python for this table: {names(shown)}. Code:")
+                lines.extend(indent(str(code).strip("\n")))
+        return self.record(project, "table.export", Path(path).name, "\n".join(lines))
 
     # ------------------------------------------------------- settings changes
-    @staticmethod
-    def _value(value: Any) -> str:
-        """One readable line for a constant value (text unquoted, rest JSON)."""
-
-        if isinstance(value, str):
-            text = value
-        else:
-            try:
-                text = json.dumps(value, ensure_ascii=False, sort_keys=True)
-            except (TypeError, ValueError):
-                text = repr(value)
-        text = _single_line(text)
-        if len(text) > MAX_VALUE_LENGTH:
-            text = text[: MAX_VALUE_LENGTH - 1] + "…"
-        return text
-
     def record_constant_add(self, project: Project | None, name: str, value: Any) -> JournalEntry | None:
-        return self.record(project, "constant.add", name, self._t("constant.value", value=self._value(value)))
+        return self.record(
+            project, "constant.add", name, "\n".join(item_lines([Item("", "Value", value_text(value))]))
+        )
 
     def record_constant_change(
         self,
@@ -895,11 +874,9 @@ class JournalService:
 
         lines: list[str] = []
         if old_name != name:
-            lines.append(self._t("constant.rename", old=old_name, new=name))
+            lines.append(f"Renamed: {old_name} → {name}")
         if old_value != value or type(old_value) is not type(value):
-            lines.append(
-                self._t("constant.change", old=self._value(old_value), new=self._value(value))
-            )
+            lines.extend(value_change_lines("Value", value_text(old_value), value_text(value)))
         if not lines:
             return None
         title = name if old_name == name else f"{old_name} → {name}"
@@ -907,28 +884,33 @@ class JournalService:
 
     def record_constant_delete(self, project: Project | None, name: str, value: Any) -> JournalEntry | None:
         return self.record(
-            project, "constant.delete", name, self._t("constant.deleted", value=self._value(value))
+            project,
+            "constant.delete",
+            name,
+            "\n".join(item_lines([Item("", "Previous value", value_text(value))])),
         )
 
     def record_module_add(
-        self,
-        project: Project | None,
-        payload: Mapping[str, Any],
-        *,
-        source: str = "",
+        self, project: Project | None, payload: Mapping[str, Any], *, source: str = ""
+    ) -> JournalEntry | None:
+        return self._record_module(
+            project, "module.add", payload, [f"Source: {source}"] if source else []
+        )
+
+    def record_module_delete(
+        self, project: Project | None, payload: Mapping[str, Any]
+    ) -> JournalEntry | None:
+        """The deleted module's settings, which are found nowhere else now."""
+
+        return self._record_module(project, "module.delete", payload, ["Deleted module:"])
+
+    def _record_module(
+        self, project: Project | None, tag: str, payload: Mapping[str, Any], first: list[str]
     ) -> JournalEntry | None:
         name = str(payload.get("name", ""))
-        lines = [self._t("module.label", label=str(payload.get("label") or name))]
-        scores = payload.get("scores")
-        if isinstance(scores, Mapping) and scores:
-            labels = [
-                str(item.get("label") or key) if isinstance(item, Mapping) else str(key)
-                for key, item in scores.items()
-            ]
-            lines.append(self._t("module.scores", names=self._names(labels)))
-        if source:
-            lines.append(self._t("module.source", source=source))
-        return self.record(project, "module.add", name, "\n".join(lines), module=name)
+        return self.record(
+            project, tag, name, _describe(lambda: [*first, *item_lines(module_items(payload))]), module=name
+        )
 
     def record_module_change(
         self,
@@ -936,53 +918,67 @@ class JournalService:
         before: Mapping[str, Any],
         after: Mapping[str, Any],
     ) -> JournalEntry | None:
-        """Record which parts of a module changed; nothing when nothing did."""
+        """Record old and new of every changed setting; nothing when none did."""
 
         old_name = str(before.get("name", ""))
         name = str(after.get("name", ""))
-        changed = {
-            key
-            for key in set(before) | set(after)
-            if key not in _MODULE_IGNORED_KEYS and before.get(key) != after.get(key)
-        }
-        fields: list[str] = []
-        for field, keys in _MODULE_FIELDS:
-            if changed & set(keys):
-                fields.append(self._t(f"module.field.{field}"))
-                changed -= set(keys)
-        if changed:
-            fields.append(self._t("module.field.other"))
-        lines: list[str] = []
+        changed: list[str] = []
+
+        def describe() -> list[str]:
+            found, lines = change_lines(module_items(before), module_items(after))
+            changed.extend(found)
+            return lines
+
+        text = _describe(describe)
         if old_name != name:
-            lines.append(self._t("module.rename", old=old_name, new=name))
-        if fields:
-            lines.append(self._t("module.changed", fields=self._names(fields)))
-        if not lines:
+            text = f"Renamed: {old_name} → {name}\n{text}".rstrip()
+        if not text:
             return None
         title = name if old_name == name else f"{old_name} → {name}"
-        return self.record(project, "module.change", title, "\n".join(lines), module=name)
+        if changed:
+            title += f": {names(changed)}"
+        return self.record(project, "module.change", title, text, module=name)
 
     def record_module_filter(
         self,
         project: Project | None,
         name: str,
         *,
-        description: str,
+        before: FilterExpression | None,
+        expression: FilterExpression,
         matches: int,
-        cleared: bool,
     ) -> JournalEntry | None:
-        if cleared:
-            text = self._t("module.filter_cleared", count=f"{matches:,}")
-        else:
-            lines = []
-            if _single_line(description):
-                lines.append(self._t("module.filter", description=_single_line(description)))
-            lines.append(self._t("module.filter_matches", count=f"{matches:,}"))
-            text = "\n".join(lines)
-        return self.record(project, "module.filter", name, text, module=name)
+        """Record the filter that chooses a module's QC list."""
 
-    def record_module_delete(self, project: Project | None, name: str) -> JournalEntry | None:
-        return self.record(project, "module.delete", name, "", module=name)
+        condition = filter_text(expression)
+        if condition:
+            lines = [f"Filter: {condition}", *function_lines(*filter_formulas(expression))]
+        else:
+            lines = ["Cleared the QC list filter"]
+        if filter_text(before) and filter_text(before) != condition:
+            lines.append(f"Previous filter: {filter_text(before)}")
+        lines.append(f"Entries in the QC list: {matches:,}")
+        return self.record(project, "module.filter", name, "\n".join(lines), module=name)
+
+    def record_association_change(
+        self,
+        project: Project | None,
+        before: Sequence[ResultAssociationRule],
+        after: Sequence[ResultAssociationRule],
+    ) -> JournalEntry | None:
+        """Record added, changed and deleted result-association rules."""
+
+        summary: list[str] = []
+
+        def describe() -> list[str]:
+            found, lines = association_change_lines(before, after)
+            summary.extend(found)
+            return lines
+
+        text = _describe(describe)
+        if not text:
+            return None
+        return self.record(project, "association.change", names(summary) or "Rules", text)
 
     def record_project_clone(
         self,
@@ -999,19 +995,20 @@ class JournalService:
     ) -> JournalEntry | None:
         """Record, in the new project's journal, where it was copied from."""
 
-        none = self._t("none")
-        lines = [self._t("clone.source", source=source_path or source)]
-        lines.append(self._t("clone.constants", names=self._names(constants) or none))
-        lines.append(self._t("clone.modules", names=self._names(modules) or none))
-        subjects_key = f"clone.subjects.{subjects_mode}"
-        if subjects_key in _AUTO_TEXT[self._language]:
-            lines.append(self._t(subjects_key))
+        lines = [
+            f"Copied from: {source_path or source}",
+            f"Constants: {names(constants) or 'none'}",
+            f"QC modules: {names(modules) or 'none'}",
+        ]
+        copied = {"none": "not copied", "columns": "columns only", "full": "full copy"}
+        if subjects_mode in copied:
+            lines.append(f"QC list: {copied[subjects_mode]}")
         if tables:
-            lines.append(self._t("clone.tables", names=self._names(tables)))
+            lines.append(f"Other tables: {names(tables)}")
         if rating_modules:
-            lines.append(self._t("clone.ratings", names=self._names(rating_modules)))
+            lines.append(f"Rating results: {names(rating_modules)}")
         if settings:
-            lines.append(self._t("clone.settings"))
+            lines.append("Other project settings: copied")
         return self.record(project, "project.clone", source, "\n".join(lines))
 
     # ------------------------------------------------------------------- export
@@ -1047,9 +1044,9 @@ class JournalService:
 
         label = tag_label or (lambda tag: tag)
         out = [
-            "# " + self._t("export.title", project=_markdown_inline(project_name or "EasyQC")),
+            f"# Work journal · {_markdown_inline(project_name or 'EasyQC')}",
             "",
-            self._t("export.meta", time=self._now(), count=f"{len(entries):,}"),
+            f"Exported {self._now()} · {len(entries):,} entries",
         ]
         for entry in entries:
             out.extend(
@@ -1060,23 +1057,28 @@ class JournalService:
                     "",
                 ]
             )
-            meta = [self._t("export.author", author=_markdown_inline(entry.author))]
+            meta = [f"Author: {_markdown_inline(entry.author)}"]
             if entry.ids:
-                meta.append(self._t("export.ids", ids=_markdown_inline(self._names(entry.ids))))
+                meta.append(f"Related entries: {_markdown_inline(names(entry.ids))}")
             if entry.module:
-                meta.append(self._t("export.module", module=_markdown_inline(entry.module)))
+                meta.append(f"Module: {_markdown_inline(entry.module)}")
             if entry.auto:
-                meta.append(self._t("export.auto"))
+                version = f" by EasyQC {_markdown_inline(entry.version)}" if entry.version else ""
+                meta.append(f"Automatic entry{version}")
             out.extend(f"- {item}" for item in meta)
             text = entry.text.strip("\n")
-            if not text.strip():
-                continue
-            out.append("")
-            if entry.auto:
-                fence = "````" if "```" in text else "```"
-                out.extend([f"{fence}text", text, fence])
-            else:
-                out.extend(_markdown_paragraphs(text))
+            if text.strip():
+                out.append("")
+                if entry.auto:
+                    fence = "````" if "```" in text else "```"
+                    out.extend([f"{fence}text", text, fence])
+                else:
+                    out.extend(_markdown_paragraphs(text))
+            for comment in entry.comments:
+                out.extend(
+                    ["", f"Comment · {comment.time} · {_markdown_inline(comment.author)}", ""]
+                )
+                out.extend(_markdown_paragraphs(comment.text))
         return "\n".join(out) + "\n"
 
     @staticmethod
@@ -1114,6 +1116,10 @@ class JournalService:
             raise JournalError(f"内容不能超过 {MAX_TEXT_LENGTH:,} 个字符")
         return clean
 
+    def _clean_author(self, author: str | None) -> str:
+        name = _single_line(author if author is not None else self.author)
+        return name[:MAX_AUTHOR_LENGTH].strip() or self.author
+
     def _manual_fields(
         self,
         title: str,
@@ -1138,10 +1144,8 @@ class JournalService:
                 related.append(identity)
         if len(related) > MAX_RELATED_IDS:
             raise JournalError(f"关联条目不能超过 {MAX_RELATED_IDS} 个")
-        clean_author = _single_line(author if author is not None else self.author)
-        clean_author = clean_author[:MAX_AUTHOR_LENGTH].strip() or self.author
         return {
-            "author": clean_author,
+            "author": self._clean_author(author),
             "title": clean_title,
             "text": self._clean_text(text),
             "ids": tuple(related),
@@ -1168,38 +1172,58 @@ class JournalService:
             FileUtils.atomic_write(self.path(project), _serialize(raw))
         return result
 
-    def _writer_lock(self, project: Project):
+    @contextmanager
+    def _writer_lock(self, project: Project) -> Iterator[None]:
         target = Path(project.rating_dir) / ".journal-transaction.json"
-        deadline = time.monotonic() + self._lock_timeout
-        delay = 0.05
-        while True:
-            try:
-                lock = rating_write_lock(target)
-                lock.__enter__()
-            except RatingWriteBusyError as exc:
-                if time.monotonic() >= deadline:
-                    raise JournalBusyError(
-                        "项目正被其他程序写入，工作日志暂时无法保存，请稍后再试"
-                    ) from exc
-                time.sleep(delay)
-                delay = min(delay * 2, 0.4)
-                continue
-            except RatingWriteLockError as exc:
-                raise JournalError(f"无法获取项目写锁: {exc}") from exc
-            return _HeldLock(lock)
+        try:
+            with rating_write_lock(target, wait_seconds=self._lock_timeout):
+                yield
+        except RatingWriteBusyError as exc:
+            raise JournalBusyError(
+                "项目正被其他程序写入，工作日志暂时无法保存，请稍后再试"
+            ) from exc
+        except RatingWriteLockError as exc:
+            raise JournalError(f"无法获取项目写锁: {exc}") from exc
 
 
-class _HeldLock:
-    """Context wrapper around an already-entered lock context manager."""
+def _count(items: Sequence[object], noun: str) -> str:
+    return f"{len(items):,} {noun}{'' if len(items) == 1 else 's'}"
 
-    def __init__(self, lock) -> None:
-        self._lock = lock
 
-    def __enter__(self) -> None:
-        return None
+def _describe(build: Callable[[], list[str]]) -> str:
+    """The lines of ``build``, or why there are none.
 
-    def __exit__(self, exc_type, exc, traceback) -> bool:
-        return bool(self._lock.__exit__(exc_type, exc, traceback))
+    The change itself is already saved: settings that cannot be read must not
+    raise here, and the entry is still written.
+    """
+
+    try:
+        return "\n".join(build())
+    except Exception as exc:  # noqa: BLE001 - recording must never break the caller
+        return f"(details could not be written: {type(exc).__name__}: {exc})"
+
+
+def _with_comment(
+    comments: tuple[JournalComment, ...],
+    old: JournalComment,
+    new: tuple[JournalComment, ...],
+) -> tuple[JournalComment, ...]:
+    """``comments`` with ``old`` replaced by ``new`` (nothing: removed)."""
+
+    if old not in comments:
+        raise JournalConflictError("这条批注已被他人修改或删除，本次修改未保存")
+    index = comments.index(old)
+    return (*comments[:index], *new, *comments[index + 1:])
+
+
+def _auto_text(text: str) -> str:
+    """The text of an automatic entry, cut only when it is extremely long."""
+
+    clean = text.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+    if len(clean) <= MAX_AUTO_TEXT_LENGTH:
+        return clean
+    note = f"\n… (cut here; the full text had {len(clean):,} characters)"
+    return clean[: MAX_AUTO_TEXT_LENGTH - len(note)].rstrip() + note
 
 
 def _markdown_inline(text: object) -> str:
@@ -1247,6 +1271,7 @@ __all__ = [
     "JOURNAL_FILE_NAME",
     "JOURNAL_VERSION",
     "JournalBusyError",
+    "JournalComment",
     "JournalConflictError",
     "JournalEntry",
     "JournalError",

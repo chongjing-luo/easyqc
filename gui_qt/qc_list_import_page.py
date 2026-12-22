@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 import threading
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.configuration_service import ConfigurationService
+from core.journal_text import file_text, filter_formulas, filter_text, function_lines
 from core.list_generator import DEFAULT_SINGLE_COLUMN, ListGeneratorError, ListGeneratorResult
 from core.python_table_session import PythonTableRules
 from core.subject_import import (
@@ -56,16 +58,18 @@ from core.subject_import import (
 from core.table_transform import TableTransformEngine
 from core.table_view_service import TableViewError, TableViewService
 from core.template_service import TemplateService
-from gui_qt.independent_windows import make_independent, show_window
+from gui_qt.independent_windows import make_independent, place_table_window, show_window
 from gui_qt.columns_dialog import ColumnsDialog
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
 from gui_qt.delete_rows_dialog import DeleteRowsDialog
 from gui_qt.derived_column_dialog import DerivedColumnDialog
-from gui_qt.filter_condition_row import journal_filter_description
+from gui_qt.filter_condition_row import filter_description
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.import_match_dialogs import ImportChangesDialog, ImportColumnsDialog
-from gui_qt.list_generator_panel import ListGeneratorEditor, ListGeneratorTemplates
+from gui_qt.code_templates import COLUMN_CODE_KIND, CodeTemplates
+from gui_qt.list_generator_panel import ListGeneratorEditor
 from gui_qt.i18n import (
+    ENGLISH_TEXTS,
     get_or_create_language_controller,
     list_separator,
     protect_user_text,
@@ -89,7 +93,6 @@ from gui_qt.theme import (
     set_button_role,
     set_label_tone,
     set_tool_button,
-    size_window_to_screen,
     tool_icon,
 )
 from models.derived_formula import DerivedColumnFormula
@@ -102,6 +105,18 @@ from models.table_view_state import (
     TableViewResult,
     TableViewState,
 )
+
+
+@dataclass
+class _JournalSource:
+    """Where a draft came from, as the work journal says it (in English)."""
+
+    name: str = ""
+    detail: str = ""
+    file: str = ""  # size and time of the file that was read
+
+    def text(self) -> str:
+        return f"{self.detail} ({self.file})" if self.file else self.detail
 
 
 def _blank_row_like(frame: pd.DataFrame) -> pd.DataFrame:
@@ -216,7 +231,10 @@ class QtQcListImportPage(QWidget):
         # Saved list-making code: this project's and the installation's.
         project = configuration.current_project
         self._project_path = None if project is None else str(project.path)
-        self.list_generator_templates = ListGeneratorTemplates(configuration, templates)
+        self.list_code_templates = CodeTemplates(configuration, templates)
+        self.column_code_templates = CodeTemplates(
+            configuration, templates, COLUMN_CODE_KIND
+        )
         # Set while a code run is in progress; stopping sets the event.
         self._code_cancel: threading.Event | None = None
         self._draft = pd.DataFrame()
@@ -237,7 +255,11 @@ class QtQcListImportPage(QWidget):
         # written into one journal entry when the draft is merged into the list.
         self._draft_source: tuple[str, str] = ("", "")
         self._pending_source: tuple[str, str] = ("", "")
+        # The steps again, in English for the journal and with complete code.
+        self._draft_steps: list[str] = []
         self._journal_steps: list[str] = []
+        self._journal_source = _JournalSource()
+        self._pending_journal_source = _JournalSource()
         self.filter_dialog: FilterDialog | None = None
         self.sort_dialog: SortDialog | None = None
         self.columns_dialog: ColumnsDialog | None = None
@@ -365,9 +387,15 @@ class QtQcListImportPage(QWidget):
 
     @property
     def journal_steps(self) -> tuple[str, ...]:
-        """Staging steps applied to the current draft, in order."""
+        """The staging steps of the current draft as the journal will say them."""
 
         return tuple(self._journal_steps)
+
+    @property
+    def draft_steps(self) -> tuple[str, ...]:
+        """Staging steps applied to the current draft, in order, as shown."""
+
+        return tuple(self._draft_steps)
 
     @property
     def draft_source(self) -> tuple[str, str]:
@@ -375,12 +403,33 @@ class QtQcListImportPage(QWidget):
 
         return self._draft_source
 
-    def _record_step(self, key: str, **values: object) -> None:
+    def _record_step(
+        self,
+        key: str,
+        *,
+        journal: Mapping[str, object] | None = None,
+        formulas: tuple[str, ...] = (),
+        **values: object,
+    ) -> None:
+        """Remember one change of the draft.
+
+        ``journal`` replaces the values that read differently in the journal;
+        the code of custom functions used in ``formulas`` is added there.
+        """
+
         try:
             text = get_or_create_language_controller().tr(key, **values)
         except (KeyError, RuntimeError):
             return
-        self._journal_steps.append(text)
+        self._draft_steps.append(text)
+        self._journal_steps.append(
+            "\n".join(
+                [
+                    ENGLISH_TEXTS.tr(key, **{**values, **(journal or {})}),
+                    *function_lines(*formulas),
+                ]
+            )
+        )
         self._update_draft_summary()
 
     def _describe_source(self, mode: str) -> tuple[str, str]:
@@ -395,6 +444,46 @@ class QtQcListImportPage(QWidget):
         path = self.source_path_edit.text().strip()
         name = Path(path).name or path
         return (name, path)
+
+    def _describe_journal_source(self, mode: str) -> _JournalSource:
+        """Where the draft comes from and how it is read, for the work journal."""
+
+        column = self.single_column_name.text().strip()
+        if mode == "code":
+            return _JournalSource(*self.code_editor.journal_description())
+        if mode == "text":
+            return _JournalSource(
+                ENGLISH_TEXTS.tr("journal.source.text"),
+                f"{ENGLISH_TEXTS.tr('journal.source.text')}"
+                + (f"; entries read into the column {column}" if column else ""),
+            )
+        path = self.source_path_edit.text().strip()
+        name = Path(path).name or path
+        if mode == "file":
+            return _JournalSource(name, path)
+        if not self.folder_match_button.isChecked():
+            return _JournalSource(
+                name, f"{path}\nEvery subfolder name read into the column {column}"
+            )
+        kind = {"directory": "Folders", "file": "Files", "both": "Folders and files"}[
+            str(self.folder_target_combo.currentData())
+        ]
+        match = str(self.folder_match_kind_combo.currentData()).replace("_", " ")
+        scope = {
+            "direct": "directly in the folder",
+            "exact": f"exactly {self.folder_exact_depth_spin.value()} levels down",
+            "all": "at any level",
+        }[str(self.folder_scope_combo.currentData())]
+        detail = (
+            f"{path}\n{kind} {scope}, name match ({match}): {self.folder_pattern_edit.text()}"
+            f"\nNames read into the column {column}"
+        )
+        if self.include_parent_column_checkbox.isChecked():
+            detail += (
+                "; the folder each one is in, into the column "
+                + self.parent_column_name_edit.text().strip()
+            )
+        return _JournalSource(name, detail)
 
     @property
     def preview_columns(self) -> ColumnViewState:
@@ -497,7 +586,7 @@ class QtQcListImportPage(QWidget):
         self.source_stack.addWidget(text_page)
 
         self.code_editor = ListGeneratorEditor(
-            self.list_generator_templates,
+            self.list_code_templates,
             self.configuration.constants,
             self.source_stack,
         )
@@ -1095,6 +1184,8 @@ class QtQcListImportPage(QWidget):
         mode = self._source_mode
         column_name = self.single_column_name.text()
         self._pending_source = self._describe_source(mode)
+        journal_source = self._describe_journal_source(mode)
+        self._pending_journal_source = journal_source
         if mode == "folder":
             path = self.source_path_edit.text()
             if self.folder_match_button.isChecked():
@@ -1131,10 +1222,15 @@ class QtQcListImportPage(QWidget):
                 )
         elif mode == "file":
             path = self.source_path_edit.text()
-            reader = lambda: self._prepare_import_preview(
-                self.configuration.draft_from_file(path, column_name or None),
-                keep_draft=True,
-            )
+
+            def reader() -> _PreparedImportPreview:
+                # The file as it is read now, not when the list is written.
+                journal_source.file = file_text(path)
+                return self._prepare_import_preview(
+                    self.configuration.draft_from_file(path, column_name or None),
+                    keep_draft=True,
+                )
+
         elif mode == "code":
             return self._run_code(column_name)
         else:
@@ -1220,7 +1316,7 @@ class QtQcListImportPage(QWidget):
             # Cannot be written: say so before asking for confirmation.
             self._set_error(duplicate_key_message(self._match))
             return False
-        source, source_detail = self._draft_source
+        source, source_detail = self._journal_source.name, self._journal_source.text()
         steps = tuple(self._journal_steps)
         changes = None
         if self._updates_existing_values():
@@ -1567,6 +1663,8 @@ class QtQcListImportPage(QWidget):
                     self._excluded_columns = set()
                     self._install_prepared_draft(result)
                     self._draft_source = self._pending_source
+                    self._journal_source = self._pending_journal_source
+                    self._draft_steps = []
                     self._journal_steps = []
                     self._update_draft_summary()
                     self.open_preview_window()
@@ -1799,6 +1897,8 @@ class QtQcListImportPage(QWidget):
         for row in list(self.key_pair_rows):
             self.remove_key_pair(row, update=False)
         self._draft_source = ("", "")
+        self._journal_source = _JournalSource()
+        self._draft_steps = []
         self._journal_steps = []
         self._draft_revision += 1
         self._derived_draft_result = None
@@ -2041,6 +2141,7 @@ class QtQcListImportPage(QWidget):
                 apply=lambda result, code, token: (token, result.frame, code, result.changes),
                 on_applied=self._python_draft_applied,
                 constants=self.configuration.constants,
+                templates=self.column_code_templates,
             )
             dialog = DerivedColumnDialog(
                 preview_source,
@@ -2110,7 +2211,12 @@ class QtQcListImportPage(QWidget):
             return self._prepare_import_preview(result, keep_draft=True)
 
         def complete() -> None:
-            self._record_step("journal.step.derive", name=name, expression=expression)
+            self._record_step(
+                "journal.step.derive",
+                formulas=(expression,),
+                name=name,
+                expression=expression,
+            )
             self.status_label.setText(f"已生成导入草稿列：{name}；尚未写入")
             self._reveal_preview_column(name)
 
@@ -2137,7 +2243,15 @@ class QtQcListImportPage(QWidget):
             return self._prepare_import_preview(frame, keep_draft=True)
 
         def complete() -> None:
-            self._record_step("journal.step.python", summary=summary, code=recorded)
+            self._record_step(
+                "journal.step.python",
+                journal={
+                    "summary": python_change_summary(ENGLISH_TEXTS, changes),
+                    "code": str(code).strip("\n"),
+                },
+                summary=summary,
+                code=recorded,
+            )
             self.status_label.setText(
                 language.tr("python.applied.draft", summary=summary)
             )
@@ -2335,9 +2449,11 @@ class QtQcListImportPage(QWidget):
         )
 
     def _record_filter_deletion(self, expression: FilterExpression, count: int) -> None:
-        condition = journal_filter_description(expression)
+        condition = filter_description(expression)
         self._record_step(
             "journal.step.delete_rows",
+            journal={"condition": filter_text(expression)},
+            formulas=filter_formulas(expression),
             count=f"{count:,}",
             condition=condition,
         )
@@ -2642,7 +2758,7 @@ class QtQcListImportPage(QWidget):
             (self.folder_mode_button, "help.import.folder"),
             (self.file_mode_button, "help.import.file"),
             (self.text_mode_button, "help.import.text"),
-            (self.code_mode_button, "help.import.code"),
+            (self.code_mode_button, "help.listcode.code"),
             (self.direct_text_edit, "help.import.text"),
             (self.source_path_edit, "help.import.path"),
             (self.single_column_name, "help.import.single_column"),
@@ -2754,7 +2870,7 @@ class QtQcListImportPage(QWidget):
             )
         )
         self.draft_summary_label.setToolTip(detail or name)
-        steps = list(self._journal_steps)
+        steps = list(self._draft_steps)
         if steps:
             shown = steps[-self.MAX_LISTED_STEPS:]
             first = len(steps) - len(shown) + 1
@@ -2784,9 +2900,7 @@ class QtQcListImportPage(QWidget):
             return None
         window = self.preview_window
         if not window.isVisible():
-            geometry = QSettings().value(self.PREVIEW_WINDOW_GEOMETRY_KEY)
-            if not (geometry and window.restoreGeometry(geometry)):
-                size_window_to_screen(window, width_ratio=0.85, height_ratio=0.85)
+            place_table_window(window, self, self.PREVIEW_WINDOW_GEOMETRY_KEY)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -2800,7 +2914,8 @@ class QtQcListImportPage(QWidget):
         if watched is getattr(self, "preview_window", None):
             if event.type() == QEvent.Type.Resize:
                 self._sync_action_icons()
-            elif event.type() in (QEvent.Type.Hide, QEvent.Type.Close):
+            elif event.type() == QEvent.Type.Hide:
+                # Not on Close: a window that was never opened is closed too.
                 QSettings().setValue(
                     self.PREVIEW_WINDOW_GEOMETRY_KEY, watched.saveGeometry()
                 )

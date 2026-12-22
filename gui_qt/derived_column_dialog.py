@@ -43,8 +43,8 @@ from core.formula_engine import (
     FormulaEvaluationError,
 )
 from core.formula_parser import FormulaError, ParsedFormula
-from core.row_scope import FilteredRows, RowScopeError, row_mask
-from gui_qt.independent_windows import make_independent
+from core.row_scope import FilteredRows, RowScopeError, SelectedRows, row_mask
+from gui_qt.independent_windows import make_independent, place_table_window
 from gui_qt.field_help import (
     install_field_help,
     install_item_help,
@@ -127,10 +127,11 @@ class DerivedColumnDialog(QDialog):
                 mask = None
             if mask is not None:
                 self._scope_mask = mask
-                self._scope_ids = tuple(
+                self._scope_ids = SelectedRows(
                     self._preview_source.loc[mask, "easyqcid"]
                     .astype("string")
-                    .str.strip()
+                    .str.strip(),
+                    filtered_rows.filter,
                 )
         self._allow_overwrite = bool(allow_overwrite)
         self._engine = FormulaEngine()
@@ -254,9 +255,13 @@ class DerivedColumnDialog(QDialog):
 
         self.python_page: PythonColumnPage | None = None
         if python is not None:
-            self.python_page = PythonColumnPage(python, self)
+            self.python_page = PythonColumnPage(
+                python, self, columns=self._preview_source.columns
+            )
             self.python_page.resultChanged.connect(self._python_result_changed)
             self.python_page.busyChanged.connect(self._python_busy_changed)
+            # Its large window and template windows go with this one.
+            self.finished.connect(lambda _result: self.python_page.close_windows())
             self.mode_tabs.addTab(self.python_page, "Python")
 
         self.assignment_page = self._build_assignment_page()
@@ -1087,9 +1092,7 @@ class DerivedColumnDialog(QDialog):
             return None
         window = self.preview_window
         if not window.isVisible():
-            geometry = QSettings().value(self._WINDOW_GEOMETRY_KEY)
-            if not (geometry and window.restoreGeometry(geometry)):
-                size_window_to_screen(window, width_ratio=0.7, height_ratio=0.8, max_width=1400)
+            place_table_window(window, self, self._WINDOW_GEOMETRY_KEY)
         window.show()
         window.raise_()
         window.activateWindow()
@@ -1224,9 +1227,11 @@ class DerivedColumnDialog(QDialog):
         settings.setValue(self._GEOMETRY_KEY, self.saveGeometry())
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
-        if watched is getattr(self, "preview_window", None) and event.type() in (
-            QEvent.Type.Hide,
-            QEvent.Type.Close,
+        # Hide, not Close: a window that was never opened is closed too, and its
+        # size then is the tiny one it was created with.
+        if (
+            watched is getattr(self, "preview_window", None)
+            and event.type() == QEvent.Type.Hide
         ):
             QSettings().setValue(self._WINDOW_GEOMETRY_KEY, watched.saveGeometry())
         return super().eventFilter(watched, event)

@@ -108,6 +108,29 @@ def _rating_identity(rating: Rating) -> RatingIdentity:
     )
 
 
+@dataclass
+class SeenRating:
+    """What one QC session last read, or wrote itself, in the rating file of
+    its current item: a digest of the content, "" while there is no file.
+
+    Several windows may rate the same module as the same rater. A save that
+    passes this is refused when the file says something else by now, so that a
+    window which still shows the old state never overwrites a newer rating.
+    """
+
+    content: str = ""
+
+    @classmethod
+    def of(cls, path: Path) -> "SeenRating":
+        try:
+            return cls(_rating_content_digest(FileUtils.safe_json_load(path)))
+        except FileNotFoundError:
+            return cls()
+        except (OSError, ValueError):
+            # Reading the rating itself says what is wrong with the file.
+            return cls("unreadable")
+
+
 class RatingServiceError(RuntimeError):
     """Base class for rating persistence failures."""
 
@@ -187,6 +210,10 @@ class RatingScanError(RatingServiceError):
         if details:
             message = f"评分文件扫描失败：{details}"
         super().__init__(message)
+
+
+class RatingChangedElsewhereError(RatingWriteRefusedError):
+    """The file was saved by another window or program since it was read."""
 
 
 @dataclass
@@ -576,7 +603,11 @@ class RatingService:
         module_snapshot: QCModule | dict[str, Any] | None = None,
         *,
         directory_index: RatingRaterDirectoryIndex | None = None,
+        seen: SeenRating | None = None,
     ) -> Path:
+        """Save into one rater's folder; ``seen`` is what the caller last saw
+        in this file (see :class:`SeenRating`) and is brought up to date."""
+
         identity = _rating_identity(rating)
         target_path = canonical_rating_path(target_dir.parent.parent, identity)
         if target_path.parent != target_dir:
@@ -592,6 +623,7 @@ class RatingService:
             rating,
             module_snapshot,
             directory_index,
+            seen,
         )
 
     @staticmethod
@@ -601,6 +633,7 @@ class RatingService:
         rating: Rating,
         module_snapshot: QCModule | dict[str, Any] | None,
         directory_index: RatingRaterDirectoryIndex | None = None,
+        seen: SeenRating | None = None,
     ) -> Path:
         if module_snapshot is None and rating.module_payload is None:
             raise ValueError("保存评分 JSON 需要完整质控模块快照")
@@ -676,12 +709,15 @@ class RatingService:
                 # last saw something else, the file was changed outside; put
                 # that back, so the next attempt is refused the same way until
                 # the file is read again.
-                if (
-                    seen_content is not None
-                    and _LAST_SEEN_RATING_CONTENT.get(state_key) != seen_content
-                ):
-                    _LAST_SEEN_RATING_CONTENT[state_key] = seen_content
-                    raise RatingWriteRefusedError(
+                on_disk = _LAST_SEEN_RATING_CONTENT.get(state_key)
+                if seen is not None:
+                    changed = on_disk != seen.content
+                else:
+                    changed = seen_content is not None and on_disk != seen_content
+                if changed:
+                    if seen_content is not None:
+                        _LAST_SEEN_RATING_CONTENT[state_key] = seen_content
+                    raise RatingChangedElsewhereError(
                         target_path,
                         identity,
                         "这个评分文件在打开之后被改过（可能是在外部编辑，或另一个窗口保存的），"
@@ -693,6 +729,8 @@ class RatingService:
             written_content = _rating_content_digest(json.loads(json.dumps(payload)))
             FileUtils.safe_json_save(target_path, payload)
             _LAST_SEEN_RATING_CONTENT[_state_key(target_path)] = written_content
+            if seen is not None:
+                seen.content = written_content
             _SEEN_PROJECT_FOLDERS.add(_state_key(project_folder))
             for directory in dict.fromkeys(
                 [target_path.parent, *directory_parents_to_sync]
@@ -1151,5 +1189,7 @@ __all__ = [
     "RatingScanResult",
     "RatingService",
     "RatingServiceError",
+    "RatingChangedElsewhereError",
     "RatingWriteRefusedError",
+    "SeenRating",
 ]

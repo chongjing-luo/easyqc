@@ -25,7 +25,10 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
+from PySide6.QtGui import (
+    QAction, QCloseEvent, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen,
+    QSyntaxHighlighter, QTextCharFormat,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -33,6 +36,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListView,
@@ -40,6 +44,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStackedWidget,
     QStyle,
@@ -52,14 +57,17 @@ from PySide6.QtWidgets import (
 from core.journal_service import (
     AUTO_TAGS,
     MANUAL_TAGS,
+    JournalComment,
     JournalConflictError,
     JournalEntry,
     JournalError,
     JournalService,
     default_author,
 )
+from core.journal_text import ADDED, REMOVED
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.i18n import (
+    ENGLISH_TEXTS,
     MESSAGES,
     LanguageController,
     get_or_create_language_controller,
@@ -89,6 +97,26 @@ _PILL_TONES = {"note": "accent", "issue": "warning", "meeting": "success", "chan
 def tag_label(language: LanguageController, tag: str) -> str:
     key = f"journal.tag.{tag}"
     return language.tr(key) if key in MESSAGES else tag
+
+
+class _ChangeHighlighter(QSyntaxHighlighter):
+    """Colors the old and new lines of a change in an automatic entry."""
+
+    def __init__(self, document) -> None:
+        super().__init__(document)
+        self.enabled = False
+        self._formats = {}
+        for prefix, tone in ((REMOVED, "danger"), (ADDED, "success")):
+            text_format = QTextCharFormat()
+            text_format.setForeground(QColor(PALETTE[tone]))
+            self._formats[prefix] = text_format
+
+    def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt override
+        if not self.enabled:
+            return
+        for prefix, text_format in self._formats.items():
+            if text.startswith(prefix) or text == prefix.rstrip():
+                self.setFormat(0, len(text), text_format)
 
 
 def tag_tone(entry_or_tag: JournalEntry | str) -> tuple[str, str]:
@@ -258,6 +286,10 @@ class JournalEntryDelegate(QStyledItemDelegate):
                     entry.ids[0]
                     if len(entry.ids) == 1
                     else self._language.tr("journal.list.ids", count=len(entry.ids))
+                )
+            if entry.comments:
+                meta_parts.append(
+                    self._language.tr("journal.comments", count=len(entry.comments))
                 )
             meta_top = top + title_metrics.height() + self.LINE_GAP
             painter.setFont(meta_font)
@@ -529,7 +561,20 @@ class QtJournalWindow(QMainWindow):
         self.view_text.setReadOnly(True)
         self.view_text.setFrameShape(QFrame.Shape.NoFrame)
         self.view_text.document().setDocumentMargin(0)
+        self._change_highlighter = _ChangeHighlighter(self.view_text.document())
         layout.addWidget(self.view_text, 1)
+
+        self.comments_heading = QLabel("", page)
+        self.comments_heading.setObjectName("journalCommentsHeading")
+        self.comments_heading.setIndent(0)
+        layout.addWidget(self.comments_heading)
+        self.comments_area = QScrollArea(page)
+        self.comments_area.setObjectName("journalComments")
+        self.comments_area.setWidgetResizable(True)
+        self.comments_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.comments_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.comments_area.viewport().installEventFilter(self)
+        layout.addWidget(self.comments_area)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -537,6 +582,10 @@ class QtJournalWindow(QMainWindow):
         self.view_hint_label.setProperty("role", "tertiary")
         self.view_hint_label.setWordWrap(True)
         actions.addWidget(self.view_hint_label, 1)
+        self.comment_button = QPushButton("", page)
+        self.comment_button.setObjectName("journalCommentButton")
+        self.comment_button.clicked.connect(lambda _checked=False: self.add_comment())
+        actions.addWidget(self.comment_button)
         self.delete_button = QPushButton("", page)
         self.delete_button.setObjectName("journalDeleteButton")
         set_button_role(self.delete_button, "quiet")
@@ -639,6 +688,8 @@ class QtJournalWindow(QMainWindow):
         self.list_view.setAccessibleName(tr("journal.list"))
         self.type_filter.setAccessibleName(tr("journal.filter"))
         self._populate_type_filter()
+        self.comment_button.setText(tr("journal.comment.add"))
+        self.comment_button.setToolTip(tr("journal.comment.add.tooltip"))
         self.edit_button.setText(tr("journal.edit"))
         self.delete_button.setText(tr("journal.delete"))
         self.type_label.setText(tr("journal.field.type"))
@@ -806,7 +857,7 @@ class QtJournalWindow(QMainWindow):
             content = self.journal.export_markdown(
                 entries,
                 project_name=name,
-                tag_label=lambda tag: tag_label(self.language, tag),
+                tag_label=lambda tag: tag_label(ENGLISH_TEXTS, tag),
             )
         return self.journal.write_export(target, content)
 
@@ -909,7 +960,10 @@ class QtJournalWindow(QMainWindow):
         )
         self.view_kind_label.setText(tr("journal.kind.auto") if entry.auto else tr("journal.kind.manual"))
         self.view_title_label.setText(entry.title)
-        self.view_meta_label.setText(f"{entry.time} · {entry.author}")
+        meta = [entry.time, entry.author]
+        if entry.version:
+            meta.append(f"EasyQC {entry.version}")
+        self.view_meta_label.setText(" · ".join(meta))
         related: list[str] = []
         if entry.ids:
             related.append(tr("journal.related.ids", ids=", ".join(entry.ids)))
@@ -917,11 +971,132 @@ class QtJournalWindow(QMainWindow):
             related.append(tr("journal.related.module", module=entry.module))
         self.view_related_label.setText("\n".join(related))
         self.view_related_label.setVisible(bool(related))
+        self._change_highlighter.enabled = entry.auto
         self.view_text.setPlainText(entry.text or "")
+        self._show_comments(entry)
+        self.comment_button.setVisible(entry.auto)
         self.edit_button.setVisible(not entry.auto)
         self.delete_button.setVisible(not entry.auto)
         self.view_hint_label.setText(tr("journal.auto.hint") if entry.auto else "")
         self.detail_stack.setCurrentIndex(self.PAGE_VIEW)
+
+    # -------------------------------------------------------------- comments
+    MAX_COMMENTS_HEIGHT = 200
+
+    def _show_comments(self, entry: JournalEntry) -> None:
+        """List the entry's comments below its text, oldest first."""
+
+        shown = bool(entry.comments)
+        self.comments_heading.setVisible(shown)
+        self.comments_area.setVisible(shown)
+        if not shown:
+            return
+        tr = self.language.tr
+        self.comments_heading.setText(tr("journal.comments", count=len(entry.comments)))
+        content = QWidget()
+        content.setObjectName("journalCommentsContent")
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        for comment in entry.comments:
+            head = QHBoxLayout()
+            head.setSpacing(4)
+            meta = QLabel(f"{comment.time} · {comment.author}", content)
+            meta.setProperty("role", "secondary")
+            protect_user_text(meta, "text")
+            head.addWidget(meta, 1)
+            for key, action in (
+                ("journal.edit", self.edit_comment), ("journal.delete", self.delete_comment)
+            ):
+                button = QPushButton(tr(key), content)
+                set_button_role(button, "quiet")
+                button.clicked.connect(
+                    lambda _checked=False, run=action, item=comment: run(item)
+                )
+                head.addWidget(button)
+            column.addLayout(head)
+            text = QLabel(comment.text, content)
+            text.setTextFormat(Qt.TextFormat.PlainText)
+            text.setWordWrap(True)
+            text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            protect_user_text(text, "text")
+            column.addWidget(text)
+            column.addSpacing(6)
+        column.addStretch(1)
+        self.comments_area.setWidget(content)
+        # Their styles set the heights that _fit_comments measures.
+        for child in content.findChildren(QWidget):
+            child.ensurePolished()
+        self._fit_comments()
+
+    def _fit_comments(self) -> None:
+        """As high as the comments need, up to a limit; longer ones scroll."""
+
+        content = self.comments_area.widget()
+        if content is None:
+            return
+        needed = content.layout().totalHeightForWidth(self.comments_area.viewport().width())
+        self.comments_area.setFixedHeight(min(max(needed, 1), self.MAX_COMMENTS_HEIGHT))
+
+    @Slot()
+    def add_comment(self) -> bool:
+        return self._write_comment(
+            self.language.tr("journal.comment.add"),
+            "",
+            lambda entry, text: self.journal.add_comment(self._project, entry, text),
+        )
+
+    def edit_comment(self, comment: JournalComment) -> bool:
+        return self._write_comment(
+            self.language.tr("journal.comment.edit"),
+            comment.text,
+            lambda entry, text: self.journal.update_comment(self._project, entry, comment, text),
+        )
+
+    def _write_comment(
+        self,
+        title: str,
+        text: str,
+        save: Callable[[JournalEntry, str], JournalEntry],
+    ) -> bool:
+        entry = self.selected_entry()
+        if entry is None or not entry.auto or self._project is None:
+            return False
+        while True:
+            text, accepted = QInputDialog.getMultiLineText(
+                self, title, self.language.tr("journal.comment.prompt", title=entry.title), text
+            )
+            if not accepted:
+                return False
+            try:
+                save(entry, text)
+            except JournalError as exc:
+                # Ask again with what was typed, so that nothing is lost.
+                QMessageBox.warning(self, title, self.language.translate_source(str(exc)))
+                continue
+            self.reload()
+            return True
+
+    def delete_comment(self, comment: JournalComment) -> bool:
+        entry = self.selected_entry()
+        if entry is None or self._project is None:
+            return False
+        title = self.language.tr("journal.comment.delete")
+        answer = QMessageBox.question(
+            self,
+            title,
+            self.language.tr("journal.comment.delete.confirm"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        try:
+            self.journal.delete_comment(self._project, entry, comment)
+        except JournalError as exc:
+            QMessageBox.warning(self, title, self.language.translate_source(str(exc)))
+        self.reload()
+        return True
 
     # --------------------------------------------------------------- editing
     def start_new_entry(
@@ -1179,6 +1354,12 @@ class QtJournalWindow(QMainWindow):
                 self.restoreGeometry(geometry)
             except TypeError:
                 pass
+
+    def eventFilter(self, watched, event: QEvent) -> bool:  # noqa: N802 - Qt override
+        # Another width wraps the comments differently.
+        if event.type() == QEvent.Type.Resize and watched is self.comments_area.viewport():
+            self._fit_comments()
+        return super().eventFilter(watched, event)
 
     def event(self, event: QEvent) -> bool:  # noqa: D401 - Qt override
         if event.type() == QEvent.Type.WindowActivate and not self.editing:
