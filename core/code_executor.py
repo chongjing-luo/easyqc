@@ -20,6 +20,7 @@ from core.command_output import (
     CommandOutputJournal,
     ViewerExecutionContext,
 )
+from core.terminal_environment import COMMAND_WAIT, terminal_environment
 from utils.logger import log_error
 
 
@@ -389,6 +390,19 @@ def build_external_process_environment(
             result.pop("LD_LIBRARY_PATH", None)
 
     return result
+
+
+def external_command_environment(*, system: str | None = None) -> dict[str, str]:
+    """The environment a viewer or Shell command is started with.
+
+    EasyQC's own, repaired by :func:`build_external_process_environment`, plus
+    the variables of the user's terminal when they have been read
+    (:mod:`core.terminal_environment`). A read still running is waited for
+    briefly, so a command started right after EasyQC opens finds its program.
+    """
+
+    terminal_environment.wait(COMMAND_WAIT)
+    return terminal_environment.apply(build_external_process_environment(system=system))
 
 
 # Seconds ``taskkill`` gets to end one process tree.
@@ -982,7 +996,7 @@ class CodeExecutor:
             return subprocess.run(
                 args,
                 cwd=cwd,
-                env=build_external_process_environment(system=self.system),
+                env=external_command_environment(system=self.system),
                 shell=shell_enabled and not script_carrier,
                 check=False,
                 text=True,
@@ -1063,7 +1077,7 @@ class CodeExecutor:
         )
         command_label = self._command_label(args)
         temp_files = self._consume_pending_temp_files()
-        child_environment = build_external_process_environment(system=self.system)
+        child_environment = external_command_environment(system=self.system)
         journal = self._output_journal()
         try:
             capture = journal.begin_execution(

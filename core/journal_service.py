@@ -70,7 +70,7 @@ _MODULE_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("rater", ("rater",)),
     ("scores", ("scores",)),
     ("tags", ("tags",)),
-    ("commands", ("code", "interper", "commands", "code_exe")),
+    ("commands", ("code", "interper", "commands", "code_exe", "software")),
     ("control", ("control",)),
     ("filter", ("qc_filter", "select_filter")),
 )

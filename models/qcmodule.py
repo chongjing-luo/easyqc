@@ -1,10 +1,73 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
 import re
 from typing import Any, ClassVar
+
+
+MAX_SOFTWARE_TEXT = 80
+
+
+@dataclass(frozen=True, order=True)
+class SoftwareVersion:
+    """An external program and its version, e.g. FSLeyes, 1.13.0.
+
+    One line of text each, as the user states it: EasyQC stores what was
+    chosen and does not check it against the program.
+    """
+
+    name: str
+    version: str
+
+    def __post_init__(self) -> None:
+        for attribute in ("name", "version"):
+            value = getattr(self, attribute)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("软件名和版本都要填写")
+            cleaned = " ".join(value.split())
+            if len(cleaned) > MAX_SOFTWARE_TEXT:
+                raise ValueError(f"软件名和版本各不能超过 {MAX_SOFTWARE_TEXT} 个字符")
+            object.__setattr__(self, attribute, cleaned)
+
+    def __str__(self) -> str:
+        return f"{self.name} {self.version}"
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """Two spellings that differ only in letter case are the same."""
+
+        return self.name.casefold(), self.version.casefold()
+
+    def to_dict(self) -> dict[str, str]:
+        return {"name": self.name, "version": self.version}
+
+
+def unique_software(items: Iterable[SoftwareVersion]) -> tuple[SoftwareVersion, ...]:
+    """``items`` in order, each once."""
+
+    first: dict[tuple[str, str], SoftwareVersion] = {}
+    for item in items:
+        first.setdefault(item.key, item)
+    return tuple(first.values())
+
+
+def software_from_list(value: Any) -> tuple[SoftwareVersion, ...]:
+    """Read the stored form, ``[{"name": …, "version": …}, …]``."""
+
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ValueError("软件版本必须是由 name 和 version 组成的列表")
+    return unique_software(
+        SoftwareVersion(item.get("name"), item.get("version")) for item in value
+    )
+
+
+def software_to_list(items: Iterable[SoftwareVersion]) -> list[dict[str, str]]:
+    return [item.to_dict() for item in items]
 
 
 def _from_isoformat(value: str) -> datetime:
@@ -140,9 +203,12 @@ def normalize_module_commands(module: "QCModule") -> None:
     空白组丢弃；0 组 → code/commands 置空；1 组 → 折叠回 code/interper
     （与旧格式字节级同构，不写新键）；≥2 组 → 保留原键 commands、code
     置空、interper 取首组模式。core 保存门与模板编辑器共用此规则。
+    软件版本跟着命令走：单组时放在模块的 software，多组时留在各组里。
     """
 
     if not module.commands:
+        if not (module.code or "").strip():
+            module.software = ()
         return
     kept = [
         group
@@ -152,9 +218,11 @@ def normalize_module_commands(module: "QCModule") -> None:
     if not kept:
         module.commands = None
         module.code = None
+        module.software = ()
     elif len(kept) == 1:
         module.code = kept[0].code
         module.interper = kept[0].interper
+        module.software = kept[0].software
         module.commands = None
     else:
         kept_ids = {id(group) for group in kept}
@@ -165,6 +233,20 @@ def normalize_module_commands(module: "QCModule") -> None:
         }
         module.code = None
         module.interper = kept[0].interper
+        module.software = ()
+
+
+def module_software(module: "QCModule") -> tuple[SoftwareVersion, ...]:
+    """The software stated for all of a module's commands, each once."""
+
+    if module.commands:
+        return unique_software(
+            item
+            for group in ordered_command_groups(module.commands)
+            if (group.code or "").strip()
+            for item in group.software
+        )
+    return module.software if (module.code or "").strip() else ()
 
 
 @dataclass
@@ -265,11 +347,12 @@ class Tag:
 
 @dataclass
 class CommandGroup:
-    """One viewer command with its own execution mode (shell/direct)."""
+    """One viewer command with its execution mode (shell/direct) and software."""
 
     key: str
     code: str | None = None
     interper: str = "direct"
+    software: tuple[SoftwareVersion, ...] = ()
 
     @classmethod
     def from_legacy_dict(cls, key: str, data: dict[str, Any]) -> "CommandGroup":
@@ -280,13 +363,17 @@ class CommandGroup:
             key=str(key),
             code=code,
             interper=_parse_interper(data.get("interper", "direct")),
+            software=software_from_list(data.get("software")),
         )
 
     def to_legacy_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "code": self.code,
             "interper": self.interper,
         }
+        if self.software:
+            payload["software"] = software_to_list(self.software)
+        return payload
 
 
 @dataclass
@@ -304,6 +391,8 @@ class QCModule:
     time: datetime | None = None
     interper: str = "direct"
     commands: dict[str, CommandGroup] | None = None
+    # 单组命令（code/interper）的软件版本；多组时各组自带。
+    software: tuple[SoftwareVersion, ...] = ()
     control: bool = False
     showing: bool = True
     select_filter: str | None = None
@@ -336,6 +425,7 @@ class QCModule:
             # 静默变成直接执行，所以非法值在加载时就报错。
             interper=_parse_interper(data.get("interper", "direct")),
             commands=_parse_command_groups(data.get("commands")),
+            software=software_from_list(data.get("software")),
             control=_parse_bool_value(data.get("control", False)),
             showing=_parse_bool_value(data.get("showing", True)),
             select_filter=data.get("select_filter"),
@@ -363,6 +453,9 @@ class QCModule:
             "notes": self.notes,
             "button": self.button,
         }
+        # 没填软件版本时不写这个键：文件与旧格式一样。
+        if self.software:
+            payload["software"] = software_to_list(self.software)
         # 单组命令仍落在 code/interper（旧格式字节级同构）；仅多组才写新键。
         if self.commands:
             payload["commands"] = {
@@ -374,11 +467,17 @@ class QCModule:
 
 __all__ = [
     "CommandGroup",
+    "MAX_SOFTWARE_TEXT",
     "QCModule",
     "Score",
+    "SoftwareVersion",
     "Tag",
+    "module_software",
     "_format_datetime",
     "_parse_datetime",
     "normalize_module_commands",
     "ordered_command_groups",
+    "software_from_list",
+    "software_to_list",
+    "unique_software",
 ]

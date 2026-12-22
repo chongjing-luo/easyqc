@@ -45,6 +45,7 @@ FORBIDDEN_NAMES = (
     "modules",
     "constant_templates.json",
     "list_generators.json",
+    "software_versions.json",
     "custom_functions.json",
     ".env",
     "Claude outputs",
@@ -62,6 +63,7 @@ UNIQUE_STATE_NAMES = frozenset(
         "app_settings.json",
         "constant_templates.json",
         "list_generators.json",
+        "software_versions.json",
         "custom_functions.json",
         "Claude outputs",
     }

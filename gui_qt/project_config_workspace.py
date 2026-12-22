@@ -74,6 +74,7 @@ from gui_qt.i18n import (
 from gui_qt.module_command_editor import (
     CommandDebugSource,
     ModuleCommandGroupsEditor,
+    command_groups,
     confirm_command_group_syntax,
 )
 from gui_qt.module_score_table import (
@@ -97,9 +98,9 @@ from gui_qt.template_copy_dialogs import (
 )
 from gui_qt.theme import CONTROL_SPACING, set_button_role
 from models.qcmodule import (
-    CommandGroup,
     QCModule,
     Score,
+    SoftwareVersion,
     Tag,
     normalize_module_commands,
     ordered_command_groups,
@@ -920,6 +921,7 @@ class QtProjectConfigWorkspace(QWidget):
         # The debug window's "Apply and save module" saves the whole form the
         # way the 保存模块 button does, and closes only when that saved.
         self.command_editor.set_apply_saver(self._save_module_form)
+        self.command_editor.set_software_library(self.templates)
         viewer_layout.addWidget(self.command_editor)
         self.module_control = QCheckBox(
             "重新启动前关闭由 EasyQC 管理的查看器",
@@ -1396,6 +1398,7 @@ class QtProjectConfigWorkspace(QWidget):
         groups: tuple[tuple[str, str], ...],
         *,
         parent: QWidget | None = None,
+        software: tuple[tuple[SoftwareVersion, ...], ...] = (),
     ) -> QCModule | None:
         """Save only a module's command groups (the debugger's Save to module).
 
@@ -1427,11 +1430,7 @@ class QtProjectConfigWorkspace(QWidget):
         if allow_separators is None:
             return None
         module = deepcopy(stored)
-        kept = [(code, mode) for code, mode in groups if code.strip()]
-        module.commands = {
-            str(index): CommandGroup(str(index), code, mode)
-            for index, (code, mode) in enumerate(kept, start=1)
-        } or None
+        module.commands = command_groups(groups, software) or None
         module.code = None
         normalize_module_commands(module)
         self.configuration.save_module(
@@ -1533,6 +1532,7 @@ class QtProjectConfigWorkspace(QWidget):
             ),
             self.tag_editor.tags(),
             self.command_editor.groups(),
+            self.command_editor.group_software(),
             self.module_control.isChecked(),
         )
 
