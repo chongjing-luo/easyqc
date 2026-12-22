@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -41,11 +41,13 @@ from core.project_context_service import (
     ProjectContextSnapshot,
 )
 from core.qc_workflow_service import QcWorkflowService
+from core.table_export_service import ExportReceipt
 from core.table_view_service import TableViewService
 from gui_qt.detachable_pages import NavigationDetachDelegate, PageDetacher
 from gui_qt.independent_windows import show_window
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 from gui_qt.command_output_panel import CommandFailureWatcher
+from gui_qt.code_templates import COLUMN_CODE_KIND, CodeTemplates
 from gui_qt.journal_window import JOURNAL_AUTHOR_KEY, QtJournalWindow
 from gui_qt.python_column_page import PythonTabConfig, python_change_summary as _python_summary
 from gui_qt.icons import brand_pixmap, glyph_icon, glyph_pixmap
@@ -163,7 +165,6 @@ class QtMainWindow(QMainWindow):
         services.journal_service.author = (
             stored_author if isinstance(stored_author, str) else ""
         )
-        services.journal_service.language = self.language.language
         self.context_service = services.project_context_service
         self._injected_preview = source is not None
         self.initialization_complete = False
@@ -658,6 +659,13 @@ class QtMainWindow(QMainWindow):
             parent=self.workspace_stack,
         )
         self.results_workspace = self.results_page.table_workspace
+        if not self._injected_preview:
+            self.table_workspace.export_recorder = self._recorder_for_export(
+                lambda: "QC list"
+            )
+            self.results_workspace.export_recorder = self._recorder_for_export(
+                lambda: f"QC results ({self.results_page.current_mode} table)"
+            )
         self.association_action = QAction("结果关联", self)
         self.results_association_action = QAction("结果关联", self)
         for action, workspace in ((self.association_action, self.table_workspace),
@@ -953,6 +961,13 @@ class QtMainWindow(QMainWindow):
 
     # ---- "新增列 › Python" for the master list and the results view ----
 
+    def _column_code_templates(self) -> CodeTemplates:
+        return CodeTemplates(
+            self.services.configuration_service,
+            self.services.template_service,
+            COLUMN_CODE_KIND,
+        )
+
     def _master_python_tab(self) -> PythonTabConfig:
         context = self.services.project_context_service
         config = self.services.configuration_service
@@ -971,7 +986,7 @@ class QtMainWindow(QMainWindow):
                 modified=changes.modified_names,
                 expected_revision=revision,
                 notify=False,
-                scoped_rows=result.scoped_rows,
+                rows=result.rows,
             )
             return changes
 
@@ -992,6 +1007,7 @@ class QtMainWindow(QMainWindow):
             apply=apply,
             on_applied=on_applied,
             constants=config.constants,
+            templates=self._column_code_templates(),
         )
 
     def _results_python_tab(self) -> PythonTabConfig:
@@ -1001,12 +1017,12 @@ class QtMainWindow(QMainWindow):
         def source():
             return frame, PythonTableRules.results(), version
 
-        def apply(result, _code: str, token):
-            return result.frame, result.changes.added, token
+        def apply(result, code: str, token):
+            return result.frame, result.changes.added, token, code
 
         def on_applied(payload) -> None:
-            new_frame, added, token = payload
-            page.add_python_columns(new_frame, added, token)
+            new_frame, added, token, code = payload
+            page.add_python_columns(new_frame, added, token, code)
             sep = self.language.list_separator()
             page.table_workspace.derive_status_label.setText(
                 self.language.tr("python.applied.results", columns=sep.join(added))
@@ -1020,6 +1036,8 @@ class QtMainWindow(QMainWindow):
             apply=apply,
             on_applied=on_applied,
             constants=self.services.configuration_service.constants,
+            columns=frame.columns,
+            templates=self._column_code_templates(),
         )
 
     @Slot()
@@ -1125,7 +1143,6 @@ class QtMainWindow(QMainWindow):
         self.journal_button.setAccessibleName(journal_description)
         self.navigation_rail_journal_button.setToolTip(journal_description)
         self.navigation_rail_journal_button.setAccessibleName(journal_description)
-        self.services.journal_service.language = self.language.language
         self._update_navigation_toggle_presentation()
         self.table_workspace.retranslate_ui()
         self.results_workspace.retranslate_ui()
@@ -1604,6 +1621,31 @@ class QtMainWindow(QMainWindow):
             self.navigation.fontMetrics().lineSpacing() * int(line_count) + 16 + gaps,
         )
         item.setSizeHint(QSize(0, height))
+
+    def _recorder_for_export(
+        self, table: Callable[[], str]
+    ) -> Callable[[TableViewState], Callable[[ExportReceipt], object]]:
+        """Write a work-journal entry about each finished table export."""
+
+        journal = self.services.journal_service
+
+        def prepare(state: TableViewState) -> Callable[[ExportReceipt], object]:
+            # Taken when the export starts: the project may be switched meanwhile.
+            project = self.services.configuration_service.current_project
+            name = table()
+            runs = self.results_page.python_runs if name != "QC list" else ()
+            return lambda receipt: journal.record_table_export(
+                project,
+                table=name,
+                path=receipt.destination,
+                rows=receipt.rows,
+                columns=receipt.columns,
+                expression=state.effective_filter,
+                sort_rules=state.sort_rules,
+                python_runs=runs,
+            )
+
+        return prepare
 
     def _persist_derived_subject_column(
         self,
@@ -2623,6 +2665,10 @@ class QtMainWindow(QMainWindow):
         if self._closing or self._injected_preview:
             return
         data = event.data or {}
+        # Other windows that rate the same module as the same rater show it.
+        for controller in tuple(self.qc_controllers):
+            if controller.workflow.holds_rating(data.get("path", "")):
+                controller.workspace.rating_saved_elsewhere(str(data["easyqcid"]))
         if data.get("context_revision") != self.current_context.context_revision:
             return
         self._submit_context(

@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
+import os
 import re
 import threading
 from typing import Any
@@ -16,8 +17,10 @@ import pandas as pd
 from core.assignment import assign_rater_column, check_rater_names, count_assigned
 from core.code_executor import CodeExecutorError, validate_module_command_template
 from core.event_bus import Event, EventType
+from core.formula_parser import FormulaParser
 from core.journal_service import JournalService
 from core.list_generator import (
+    LIST_CODE,
     DEFAULT_SINGLE_COLUMN,
     ListGeneratorError,
     ListGeneratorResult,
@@ -35,7 +38,7 @@ from core.project_service import (
     ProjectSettingsState,
     ProjectStateConflictError,
 )
-from core.row_scope import merge_column, row_mask
+from core.row_scope import SelectedRows, merge_column, row_mask
 from core.rating_identity import (
     RatingIdentityError,
     validate_easyqcid,
@@ -74,6 +77,7 @@ from models.qcmodule import (
 from models.table_view_state import (
     FilterExpression,
     TableViewStateContractError,
+    filter_expression_from_json_object,
     filter_expression_to_json_object,
 )
 from utils.file_utils import FileUtils
@@ -92,7 +96,6 @@ _CAPTURE_CURRENT_TABLE_REVISION = object()
 
 # Project settings key holding the saved list-generating code (a list of
 # {"name", "language", "code", "description"?} objects).
-LIST_GENERATORS_KEY = "list_generators"
 
 
 @dataclass(frozen=True)
@@ -189,13 +192,19 @@ class ConfigurationService:
         return self.project_service.current_project
 
     def create_project(self, name: str, path: str | Path) -> Project:
-        return self.project_service.create(name.strip(), Path(path))
+        project = self.project_service.create(name.strip(), Path(path))
+        if self.journal is not None:
+            self.journal.record_project_create(project)
+        return project
 
     def import_project(self, path: str | Path, *, notify: bool = True) -> Project:
         self.project_service.import_project_from_dir(path, notify=notify)
         project = self.current_project
         if project is None:
             raise ConfigurationError("Imported project did not become current")
+        # A project folder that can only be read is used without a journal entry.
+        if self.journal is not None and os.access(project.path, os.W_OK):
+            self.journal.record_project_import(project)
         return project
 
     def load_project(self, name: str, *, notify: bool = True) -> Project:
@@ -507,23 +516,24 @@ class ConfigurationService:
             return replace(result, error=str(exc), frame=None)
         return replace(result, frame=frame)
 
-    def list_generator_templates(self) -> tuple[ListGeneratorScript, ...]:
-        """The current project's saved list-generating code (may be empty)."""
+    def code_templates(self, kind: str = LIST_CODE) -> tuple[ListGeneratorScript, ...]:
+        """The current project's saved code of one kind, e.g. ``LIST_CODE`` (may be empty)."""
 
         if self.current_project is None:
             return ()
         try:
             return templates_from_list(
-                self.project_service.settings.get(LIST_GENERATORS_KEY)
+                self.project_service.settings.get(kind)
             )
         except ListGeneratorError as exc:
             raise ConfigurationError(f"项目代码模板无效: {exc}") from exc
 
-    def save_list_generator_template(
+    def save_code_template(
         self,
         script: ListGeneratorScript,
         *,
         overwrite: bool = False,
+        kind: str = LIST_CODE,
     ) -> None:
         """Store ``script`` (named) in project settings; replaces only with ``overwrite``."""
 
@@ -532,26 +542,26 @@ class ConfigurationService:
         expected, candidate = self._settings_candidate_with_state()
         try:
             stored = upsert_template(
-                templates_from_list(candidate.get(LIST_GENERATORS_KEY)),
+                templates_from_list(candidate.get(kind)),
                 script,
                 overwrite=overwrite,
             )
         except ListGeneratorError as exc:
             raise ConfigurationError(str(exc)) from exc
-        candidate[LIST_GENERATORS_KEY] = stored
+        candidate[kind] = stored
         self._commit_settings_candidate(
             candidate, expected, change_event="settings_saved"
         )
 
-    def edit_list_generator_template(
-        self, name: str, *, new_name: str, description: str,
+    def edit_code_template(
+        self, name: str, *, new_name: str, description: str, kind: str = LIST_CODE,
     ) -> None:
         """Change one project template's name and description, not its code."""
 
         expected, candidate = self._settings_candidate_with_state()
         try:
-            candidate[LIST_GENERATORS_KEY] = edit_template(
-                templates_from_list(candidate.get(LIST_GENERATORS_KEY)),
+            candidate[kind] = edit_template(
+                templates_from_list(candidate.get(kind)),
                 name,
                 new_name=new_name,
                 description=description,
@@ -562,13 +572,13 @@ class ConfigurationService:
             candidate, expected, change_event="settings_saved"
         )
 
-    def delete_list_generator_template(self, name: str) -> bool:
+    def delete_code_template(self, name: str, *, kind: str = LIST_CODE) -> bool:
         """Remove one project template by name; ``False`` when it is not there."""
 
         expected, candidate = self._settings_candidate_with_state()
         try:
             stored = remove_template(
-                templates_from_list(candidate.get(LIST_GENERATORS_KEY)),
+                templates_from_list(candidate.get(kind)),
                 name,
             )
         except ListGeneratorError as exc:
@@ -576,9 +586,9 @@ class ConfigurationService:
         if stored is None:
             return False
         if stored:
-            candidate[LIST_GENERATORS_KEY] = stored
+            candidate[kind] = stored
         else:
-            candidate.pop(LIST_GENERATORS_KEY, None)
+            candidate.pop(kind, None)
         self._commit_settings_candidate(
             candidate, expected, change_event="settings_saved"
         )
@@ -730,15 +740,15 @@ class ConfigurationService:
         modified: tuple[str, ...],
         expected_revision: str | None,
         notify: bool = True,
-        scoped_rows: int | None = None,
+        rows: tuple[str, ...] | None = None,
     ) -> tuple[pd.DataFrame, str | None]:
         """Persist one Python-window candidate and journal the code.
 
         The caller (PythonTableSession) has already limited the candidate to
         added and changed columns; this boundary re-validates identities and
         names and refuses to write over a table that changed since the run.
-        ``scoped_rows`` is how many rows the script saw when it ran on the
-        filtered rows only; it is written to the journal.
+        ``rows`` are the easyqcids the script saw when it ran on the filtered
+        rows only; they are written to the journal.
         """
 
         if not isinstance(frame, pd.DataFrame):
@@ -771,7 +781,8 @@ class ConfigurationService:
                 code,
                 added=tuple(added),
                 modified=tuple(modified),
-                scope=None if scoped_rows is None else (int(scoped_rows), len(validated)),
+                scope=None if rows is None else (len(rows), len(validated)),
+                rows=rows,
             )
         if notify:
             self.publish_subjects_changed()
@@ -788,7 +799,8 @@ class ConfigurationService:
         Input is one nonempty tuple of unique, nonblank ``easyqcid`` strings.
         Output is the number of rows removed. The only side effect is replacing
         ``TABLE_ALL`` and publishing after that save succeeds; rating storage is
-        intentionally outside this contract.
+        intentionally outside this contract. ``SelectedRows`` also carries the
+        condition that chose the rows, for the work journal.
         """
 
         if not isinstance(easyqcids, tuple):
@@ -817,7 +829,10 @@ class ConfigurationService:
             expected_revision=snapshot.revision,
         )
         if self.journal is not None:
-            self.journal.record_row_delete(self.current_project, normalized)
+            self.journal.record_row_delete(
+                self.current_project,
+                SelectedRows(normalized, getattr(easyqcids, "filter", None)),
+            )
         if notify:
             self.publish_subjects_changed()
         return len(normalized)
@@ -1047,9 +1062,13 @@ class ConfigurationService:
                 self.current_project,
                 column_name,
                 request.expression,
-                uses_results=True,
+                uses_results=bool(
+                    set(rating_columns)
+                    & set(FormulaParser().parse(request.expression).referenced_columns)
+                ),
                 overwrite=replaced_existing,
                 scope=None if mask is None else (int(mask.sum()), len(frame)),
+                rows=rows,
             )
         if notify:
             self.publish_subjects_changed()
@@ -1154,6 +1173,7 @@ class ConfigurationService:
                 strata=strata,
                 overwrite=replaced,
                 scope=None if mask is None else (int(mask.sum()), len(frame)),
+                rows=rows,
             )
         if notify:
             self.publish_subjects_changed()
@@ -1229,8 +1249,8 @@ class ConfigurationService:
         Input is one detached table plus a compatible mode/policy pair. Output
         is the validated impact summary. The persistent side effects are one
         ``TABLE_ALL`` replacement, then one automatic work-journal entry that
-        carries the optional source description and staging steps, then an
-        optional success event.
+        carries the optional source description and staging steps (English
+        text, like the rest of the journal), then an optional success event.
         """
 
         snapshot = self._subjects_snapshot()
@@ -1254,6 +1274,7 @@ class ConfigurationService:
             expected_revision=snapshot.revision,
         )
         if self.journal is not None:
+            kept = set(candidate["easyqcid"].astype("string"))
             self.journal.record_import(
                 self.current_project,
                 created=len(current) == 0,
@@ -1278,6 +1299,16 @@ class ConfigurationService:
                 ignore_case=options.ignore_case if options is not None else False,
                 ignored_rows=summary.ignored_rows,
                 written_columns=summary.written_columns,
+                removed_rows=tuple(
+                    identity
+                    for identity in current["easyqcid"].astype("string")
+                    if identity not in kept
+                ),
+                removed_columns=tuple(
+                    str(column)
+                    for column in current.columns
+                    if column not in candidate.columns
+                ),
                 changed=tuple(
                     (change.column, change.count) for change in changes.columns
                 ) if changes is not None else (),
@@ -1601,6 +1632,14 @@ class ConfigurationService:
         self.project_service.commit_settings(
             candidate, expected_state=expected, change_event="settings_saved", notify=notify,
         )
+        if self.journal is not None:
+            try:
+                previous = parse_association_rules(
+                    expected.settings.get("result_associations") or []
+                )
+            except (TypeError, ValueError):
+                previous = ()  # unreadable old rules: every rule is reported as added
+            self.journal.record_association_change(project, previous, rules)
 
     def _settings_candidate_with_state(
         self,
@@ -1985,7 +2024,6 @@ class ConfigurationService:
         filter_subjects: pd.DataFrame | None = None,
         expected_identities: tuple[str, ...] | None = None,
         expected_state: ProjectSettingsState | None = None,
-        journal_description: str = "",
     ) -> tuple[str, ...]:
         """Validate and atomically save only one module's structured filter.
 
@@ -1996,8 +2034,6 @@ class ConfigurationService:
         unknown column.
         When ``expected_identities`` is supplied, the current complete list
         must still resolve to that exact ordered tuple before settings commit.
-        ``journal_description`` is the readable filter text written to the
-        work journal (the caller formats it in the interface language).
         """
 
         if not isinstance(module_name, str) or not module_name.strip():
@@ -2043,6 +2079,7 @@ class ConfigurationService:
                 )
 
         selected = matches[0]
+        before = filter_expression_from_json_object(selected.get("qc_filter"))
         selected["qc_filter"] = serialized
         selected["select_filter"] = None
         try:
@@ -2057,20 +2094,22 @@ class ConfigurationService:
             self.journal.record_module_filter(
                 self.current_project,
                 name,
-                description=journal_description,
+                before=before,
+                expression=expression,
                 matches=len(identities),
-                cleared=not any(group.conditions for group in expression.groups),
             )
         return identities
 
     def remove_module(self, name: str) -> None:
         expected = self.capture_settings_state()
-        payloads = [module.to_legacy_dict() for module in self.modules() if module.name != name]
-        if len(payloads) == len(self.modules()):
+        modules = self.modules()
+        payloads = [module.to_legacy_dict() for module in modules if module.name != name]
+        removed = [module.to_legacy_dict() for module in modules if module.name == name]
+        if not removed:
             raise ConfigurationError(f"Unknown module: {name}")
         self._commit_module_payloads(payloads, expected_state=expected)
         if self.journal is not None:
-            self.journal.record_module_delete(self.current_project, name)
+            self.journal.record_module_delete(self.current_project, removed[0])
 
     def move_module(self, name: str, delta: int) -> bool:
         expected = self.capture_settings_state()

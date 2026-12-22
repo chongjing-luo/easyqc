@@ -15,11 +15,12 @@ import pandas as pd
 import pytest
 
 from core.configuration_service import (
-    LIST_GENERATORS_KEY,
     ConfigurationError,
     ConfigurationService,
 )
 from core.list_generator import (
+    COLUMN_CODE,
+    LIST_CODE,
     ListGeneratorError,
     ListGeneratorScript,
     edit_template,
@@ -456,40 +457,40 @@ def test_edit_template_changes_name_and_description_only() -> None:
 def test_edited_templates_are_stored_in_both_places(tmp_path) -> None:
     service, _projects = _service(tmp_path)
     script = ListGeneratorScript("shell", "ls").named("a")
-    service.save_list_generator_template(script)
-    service.edit_list_generator_template("a", new_name="b", description="note")
+    service.save_code_template(script)
+    service.edit_code_template("a", new_name="b", description="note")
     with pytest.raises(ConfigurationError):
-        service.edit_list_generator_template("a", new_name="c", description="")
+        service.edit_code_template("a", new_name="c", description="")
     library = TemplateService(tmp_path / "install")
-    library.save_list_generator(script)
-    library.edit_list_generator("a", new_name="b", description="note")
+    library.save_code_template(script)
+    library.edit_code_template("a", new_name="b", description="note")
     with pytest.raises(TemplateServiceError):
-        library.edit_list_generator("a", new_name="c", description="")
-    for stored in (service.list_generator_templates(), TemplateService(tmp_path / "install").list_generators()):
+        library.edit_code_template("a", new_name="c", description="")
+    for stored in (service.code_templates(), TemplateService(tmp_path / "install").code_templates()):
         assert stored == (ListGeneratorScript("shell", "ls").named("b", "note"),)
 
 
 def test_project_templates_persist_in_settings(tmp_path) -> None:
     service, projects = _service(tmp_path)
-    assert service.list_generator_templates() == ()
+    assert service.code_templates() == ()
     script = ListGeneratorScript("shell", "ls {ROOT}").named("folders", "list folders")
-    service.save_list_generator_template(script)
+    service.save_code_template(script)
     with pytest.raises(ConfigurationError, match="已存在"):
-        service.save_list_generator_template(script)
-    service.save_list_generator_template(
+        service.save_code_template(script)
+    service.save_code_template(
         ListGeneratorScript("python", "df = 1").named("Folders"), overwrite=True,
     )
     settings = json.loads(service.current_project.settings_path.read_text("utf-8"))
-    assert settings[LIST_GENERATORS_KEY] == [
+    assert settings[LIST_CODE] == [
         {"name": "Folders", "language": "python", "code": "df = 1"}
     ]
     projects.reload_settings()
-    assert [item.name for item in service.list_generator_templates()] == ["Folders"]
-    assert service.delete_list_generator_template("missing") is False
-    assert service.delete_list_generator_template("folders") is True
+    assert [item.name for item in service.code_templates()] == ["Folders"]
+    assert service.delete_code_template("missing") is False
+    assert service.delete_code_template("folders") is True
     settings = json.loads(service.current_project.settings_path.read_text("utf-8"))
-    assert LIST_GENERATORS_KEY not in settings
-    assert service.list_generator_templates() == ()
+    assert LIST_CODE not in settings
+    assert service.code_templates() == ()
 
 
 # ---- TemplateService (all projects) ---------------------------------------
@@ -498,34 +499,60 @@ def test_project_templates_persist_in_settings(tmp_path) -> None:
 def test_installation_templates_are_saved_per_application_root(tmp_path) -> None:
     first = TemplateService(tmp_path / "install-a")
     second = TemplateService(tmp_path / "install-b")
-    assert first.list_generators() == ()
+    assert first.code_templates() == ()
     script = ListGeneratorScript("python", "df = pd.DataFrame({'easyqcid': ['a']})")
-    first.save_list_generator(script.named("one"))
+    first.save_code_template(script.named("one"))
     with pytest.raises(TemplateServiceError, match="已存在"):
-        first.save_list_generator(script.named("ONE"))
-    first.save_list_generator(script.named("ONE", "new"), overwrite=True)
-    assert [item.to_dict() for item in first.list_generators()] == [
+        first.save_code_template(script.named("ONE"))
+    first.save_code_template(script.named("ONE", "new"), overwrite=True)
+    assert [item.to_dict() for item in first.code_templates()] == [
         {**script.named("ONE", "new").to_dict()}
     ]
-    assert second.list_generators() == ()
-    payload = json.loads(first.list_generator_path.read_text("utf-8"))
+    assert second.code_templates() == ()
+    payload = json.loads(first.code_template_path(LIST_CODE).read_text("utf-8"))
     assert payload["schema_version"] == 1
-    assert first.delete_list_generator("one") is True
-    assert first.delete_list_generator("one") is False
-    assert first.list_generators() == ()
+    assert first.delete_code_template("one") is True
+    assert first.delete_code_template("one") is False
+    assert first.code_templates() == ()
 
 
 def test_installation_templates_reject_a_broken_file(tmp_path) -> None:
     service = TemplateService(tmp_path)
-    service.list_generator_path.parent.mkdir(parents=True, exist_ok=True)
-    service.list_generator_path.write_text(
+    service.code_template_path(LIST_CODE).parent.mkdir(parents=True, exist_ok=True)
+    service.code_template_path(LIST_CODE).write_text(
         json.dumps({"schema_version": 1, "list_generators": [{"name": "x"}]}),
         encoding="utf-8",
     )
     with pytest.raises(TemplateServiceError):
-        service.list_generators()
+        service.code_templates()
 
 
 def test_generated_frame_is_a_plain_dataframe() -> None:
     result = run_list_generator(ListGeneratorScript("shell", "echo a"))
     assert isinstance(result.frame, pd.DataFrame)
+
+
+def test_column_code_is_kept_apart_from_list_code(tmp_path):
+    """Same storage and rules, but a list of its own in both places."""
+
+    service, projects = _service(tmp_path)
+    installation = TemplateService(tmp_path / "install")
+    script = ListGeneratorScript("python", "df['site'] = 1", "Site", "needs an ID")
+    for keeper in (service, installation):
+        keeper.save_code_template(script, kind=COLUMN_CODE)
+        assert keeper.code_templates() == ()
+        assert keeper.code_templates(COLUMN_CODE) == (script,)
+        keeper.save_code_template(ListGeneratorScript("python", "df = 1", "Site"))
+        keeper.edit_code_template(
+            "site", new_name="Station", description="new", kind=COLUMN_CODE
+        )
+        assert [(item.name, item.description) for item in keeper.code_templates(COLUMN_CODE)] == [
+            ("Station", "new")
+        ]
+        assert [item.name for item in keeper.code_templates(LIST_CODE)] == ["Site"]
+        assert keeper.delete_code_template("Station", kind=COLUMN_CODE)
+        assert keeper.code_templates(COLUMN_CODE) == () != keeper.code_templates(LIST_CODE)
+    assert COLUMN_CODE not in projects.settings
+    assert installation.code_template_path(COLUMN_CODE).name == "column_code.json"
+    with pytest.raises(ValueError, match="unknown kind"):
+        installation.code_template_path("../elsewhere")

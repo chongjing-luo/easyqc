@@ -98,6 +98,9 @@ class QtQcResultsPage(QWidget):
         # refresh replaces the wide table and clears them (the user re-runs).
         self.wide_version = 0
         self.python_columns: tuple[str, ...] = ()
+        # (columns, code) of the runs that made them, for the export's journal
+        # entry: the code is kept nowhere else.
+        self.python_runs: tuple[tuple[tuple[str, ...], str], ...] = ()
         self._mode_states: dict[str, TableViewState | None] = {
             "wide": None,
             "long": None,
@@ -304,6 +307,7 @@ class QtQcResultsPage(QWidget):
         self.long_service = long
         self.wide_version += 1
         self.python_columns = ()
+        self.python_runs = ()
         service = self._service_for_mode(self.current_mode)
         preferred = self._mode_states[self.current_mode]
         if preferred is None:
@@ -343,6 +347,7 @@ class QtQcResultsPage(QWidget):
         frame: pd.DataFrame,
         added: tuple[str, ...],
         version: int,
+        code: str = "",
     ) -> None:
         """Show columns computed by Python in the wide view (not persisted)."""
 
@@ -354,12 +359,14 @@ class QtQcResultsPage(QWidget):
             )
             raise ValueError(message)
         previous = self.python_columns
+        runs = self.python_runs
         self.replace_services(
             TableViewService(frame),
             self.long_service,
             preserve_state=True,
         )
         self.python_columns = tuple(dict.fromkeys([*previous, *added]))
+        self.python_runs = (*runs, (tuple(added), code))
         if self.current_mode != "wide":
             self.toggle_result_mode()
 

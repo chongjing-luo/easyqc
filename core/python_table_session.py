@@ -133,6 +133,8 @@ class PythonScriptResult:
     frame: pd.DataFrame | None = field(default=None, compare=False, repr=False)
     # Rows the script saw when it ran on the filtered rows only (else None).
     scoped_rows: int | None = None
+    # Those rows themselves, None when the script ran on all of them.
+    rows: tuple[str, ...] | None = None
 
     @property
     def applicable(self) -> bool:
@@ -230,7 +232,7 @@ def _run_on_rows(
         cancel_event=cancel_event,
     )
     if result.frame is None or result.changes is None:
-        return replace(result, scoped_rows=count)
+        return replace(result, scoped_rows=count, rows=rows)
     if IDENTITY_COLUMN in full.columns:
         full[IDENTITY_COLUMN] = full[IDENTITY_COLUMN].astype("string")
     candidate = full.drop(columns=list(rules.readonly_columns & set(full.columns)))
@@ -239,7 +241,7 @@ def _run_on_rows(
     for name in result.changes.added:
         candidate[name] = merge_column(result.frame[name], mask).array
     changes = replace(result.changes, rows_before=len(full), rows_after=len(full))
-    return replace(result, changes=changes, frame=candidate, scoped_rows=count)
+    return replace(result, changes=changes, frame=candidate, scoped_rows=count, rows=rows)
 
 
 def run_python_namespace(

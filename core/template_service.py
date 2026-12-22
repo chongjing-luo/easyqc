@@ -22,6 +22,8 @@ from core.custom_functions import (
     normalize_function_note,
 )
 from core.list_generator import (
+    CODE_KINDS,
+    LIST_CODE,
     ListGeneratorError,
     ListGeneratorScript,
     edit_template,
@@ -98,7 +100,6 @@ class TemplateService:
         self.constant_path = self.application_root / "constant_templates.json"
         self.settings_path = self.application_root / "app_settings.json"
         self.function_path = self.application_root / "custom_functions.json"
-        self.list_generator_path = self.application_root / "list_generators.json"
         self.software_path = self.application_root / "software_versions.json"
         self.module_repository = ModuleRepository(
             self.application_root / "modules",
@@ -181,64 +182,68 @@ class TemplateService:
         )
         return True
 
-    # ---- list-generating code (Python / Shell) ---------------------------
+    # ---- saved code (list-making and column code) -------------------------
 
-    def list_generators(self) -> tuple[ListGeneratorScript, ...]:
-        """Return the installation's saved list-generating code."""
+    def code_template_path(self, kind: str) -> Path:
+        """Each kind of code is a file of its own, e.g. ``list_generators.json``."""
 
-        if not self.list_generator_path.exists():
+        if kind not in CODE_KINDS:
+            raise ValueError(f"unknown kind of code: {kind!r}")
+        return self.application_root / f"{kind}.json"
+
+    def code_templates(self, kind: str = LIST_CODE) -> tuple[ListGeneratorScript, ...]:
+        """Return the installation's saved code of one kind."""
+
+        path = self.code_template_path(kind)
+        if not path.exists():
             return ()
-        payload = self._load_object(self.list_generator_path)
+        payload = self._load_object(path)
         try:
-            return templates_from_list(payload.get("list_generators", []))
+            return templates_from_list(payload.get(kind, []))
         except ListGeneratorError as exc:
-            raise TemplateServiceError(
-                f"{self.list_generator_path}: {exc}"
-            ) from exc
+            raise TemplateServiceError(f"{path}: {exc}") from exc
 
-    def save_list_generator(
+    def save_code_template(
         self,
         script: ListGeneratorScript,
         *,
         overwrite: bool = False,
+        kind: str = LIST_CODE,
     ) -> None:
         """Add one named script, or replace the same name with ``overwrite``."""
 
         try:
-            stored = upsert_template(
-                self.list_generators(), script, overwrite=overwrite,
-            )
+            stored = upsert_template(self.code_templates(kind), script, overwrite=overwrite)
         except ListGeneratorError as exc:
             raise TemplateServiceError(str(exc)) from exc
-        self._write_list_generators(stored)
+        self._write_code_templates(kind, stored)
 
-    def edit_list_generator(self, name: str, *, new_name: str, description: str) -> None:
+    def edit_code_template(
+        self, name: str, *, new_name: str, description: str, kind: str = LIST_CODE,
+    ) -> None:
         """Change one saved script's name and description, not its code."""
 
         try:
             stored = edit_template(
-                self.list_generators(), name, new_name=new_name, description=description,
+                self.code_templates(kind), name, new_name=new_name, description=description,
             )
         except ListGeneratorError as exc:
             raise TemplateServiceError(str(exc)) from exc
-        self._write_list_generators(stored)
+        self._write_code_templates(kind, stored)
 
-    def delete_list_generator(self, name: str) -> bool:
+    def delete_code_template(self, name: str, *, kind: str = LIST_CODE) -> bool:
         """Delete one saved script by name; ``False`` when it is not there."""
 
-        stored = remove_template(self.list_generators(), name)
+        stored = remove_template(self.code_templates(kind), name)
         if stored is None:
             return False
-        self._write_list_generators(stored)
+        self._write_code_templates(kind, stored)
         return True
 
-    def _write_list_generators(self, stored: list[dict[str, str]]) -> None:
+    def _write_code_templates(self, kind: str, stored: list[dict[str, str]]) -> None:
         FileUtils.safe_json_save(
-            self.list_generator_path,
-            {
-                "schema_version": TEMPLATE_SCHEMA_VERSION,
-                "list_generators": stored,
-            },
+            self.code_template_path(kind),
+            {"schema_version": TEMPLATE_SCHEMA_VERSION, kind: stored},
         )
 
     # ---- software versions to choose from --------------------------------

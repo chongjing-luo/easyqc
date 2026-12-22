@@ -281,6 +281,12 @@ QLabel#journalTitle {
     font-size: 17px;
     font-weight: 650;
 }
+QLabel#journalCommentsHeading {
+    color: $text;
+    font-weight: 650;
+    border-top: 1px solid $border;
+    padding-top: 8px;
+}
 QLabel#journalEditHeading {
     color: $text;
     font-size: 15px;
@@ -605,9 +611,14 @@ QToolButton::menu-indicator, QPushButton::menu-indicator {
 }
 QToolButton#listGeneratorTemplatesButton::menu-indicator,
 QToolButton#listGeneratorConstantsButton::menu-indicator,
+QToolButton#pythonColumnsButton::menu-indicator,
 QToolButton#softwareVersionButton::menu-indicator {
     right: 8px;
     bottom: 11px;
+}
+QListWidget#pythonColumnList::item {
+    padding: 4px 8px;
+    border-radius: 6px;
 }
 QListWidget#listGeneratorTemplateList::item {
     padding: 7px 8px;

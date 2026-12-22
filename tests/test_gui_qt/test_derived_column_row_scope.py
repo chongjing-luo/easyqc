@@ -11,6 +11,7 @@ from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtWidgets import QMessageBox
 
 from core.configuration_service import ConfigurationService
+from core.journal_service import JournalService
 from core.project_service import ProjectService
 from core.python_table_session import PythonTableRules
 from core.row_scope import FilteredRows
@@ -470,7 +471,9 @@ def test_scope_texts_in_english(qtbot, tmp_path) -> None:
 
 
 def _config(tmp_path) -> ConfigurationService:
-    config = ConfigurationService(ProjectService(tmp_path / "projects.json"), TableService())
+    config = ConfigurationService(
+        ProjectService(tmp_path / "projects.json"), TableService(), journal=JournalService()
+    )
     config.create_project("SAMPLE", tmp_path / "project")
     config.replace_subjects(_source(), notify=False)
     return config
@@ -518,4 +521,9 @@ def test_workspace_hands_the_filtered_rows_and_warns_when_they_change(qtbot, tmp
     values = config.subjects()["older"].tolist()
     assert values[0::2] == ["no", "yes", "yes"]
     assert all(pd.isna(value) for value in values[1::2])
+    # The condition reaches the work journal, not only the number of rows.
+    assert config.journal.load(config.current_project)[-1].text.splitlines()[1:] == [
+        "Computed only the 3 filtered rows (of 5); the other rows were left blank",
+        'Filter: [site] = "A"',
+    ]
     assert workspace.derived_column_dialog is None

@@ -650,8 +650,8 @@ def describe_filter_expression(
     return joined(groups, expression.group_join)
 
 
-def journal_filter_description(expression: FilterExpression) -> str:
-    """The filter as one line for the work journal, in the interface language."""
+def filter_description(expression: FilterExpression) -> str:
+    """The filter as one line, in the interface language."""
 
     try:
         language = get_or_create_language_controller()
@@ -666,7 +666,7 @@ def journal_filter_description(expression: FilterExpression) -> str:
 
 __all__ = [
     "FORMULA_COLUMN_KEY",
-    "journal_filter_description",
+    "filter_description",
     "FilterConditionRow",
     "describe_filter_condition",
     "describe_filter_expression",

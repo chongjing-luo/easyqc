@@ -25,12 +25,31 @@ import numpy as np
 import pandas as pd
 from pandas.api import types as ptypes
 
+from models.table_view_state import FilterExpression
+
 
 IDENTITY_COLUMN = "easyqcid"
 
 
 class RowScopeError(ValueError):
     """The rows to compute cannot be applied to this table."""
+
+
+class SelectedRows(tuple[str, ...]):
+    """The easyqcids an operation works on, and the filter that chose them.
+
+    Used wherever a plain tuple of easyqcids is; the work journal reads
+    ``filter`` to say which condition the rows met.
+    """
+
+    filter: FilterExpression | None
+
+    def __new__(
+        cls, easyqcids: Iterable[str], chosen_by: FilterExpression | None = None
+    ) -> "SelectedRows":
+        rows = super().__new__(cls, easyqcids)
+        rows.filter = chosen_by
+        return rows
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,12 +60,13 @@ class FilteredRows:
     the rows it showed (unique, in table order). ``view_rows`` is how many
     table rows it showed: the same number for the master list and the wide
     results table, more for the long results table, where one easyqcid has
-    one row per module and rater.
+    one row per module and rater. ``filter`` is the filter itself.
     """
 
     active: bool
     easyqcids: tuple[str, ...] = ()
     view_rows: int = 0
+    filter: FilterExpression | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "easyqcids", unique_rows(self.easyqcids, allow_empty=True))
@@ -149,6 +169,7 @@ __all__ = [
     "FilteredRows",
     "IDENTITY_COLUMN",
     "RowScopeError",
+    "SelectedRows",
     "merge_column",
     "row_mask",
     "unique_rows",

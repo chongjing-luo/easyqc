@@ -9,7 +9,7 @@ import time
 import pytest
 
 from core.code_executor import CodeExecutor, CodeExecutorError
-from core.journal_service import _MODULE_FIELDS
+from core.journal_text import change_lines, module_items
 from core.rating_service import RatingService
 from core.template_service import TemplateService, TemplateServiceError
 from models.qcmodule import (
@@ -89,7 +89,10 @@ def test_the_list_of_this_computer(tmp_path):
 
 
 def test_the_journal_reports_a_changed_version_as_a_command_change():
-    assert "software" in dict(_MODULE_FIELDS)["commands"]
+    old, new = _with(software=(OLD,)), _with(software=(NEW,))
+    assert change_lines(module_items(old), module_items(new)) == (
+        ["Command 1 software"], [f"Command 1 software: {OLD} → {NEW}"]
+    )
 
 
 # --- The record of a rating -------------------------------------------------

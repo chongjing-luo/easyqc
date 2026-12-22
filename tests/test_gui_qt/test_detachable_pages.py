@@ -285,6 +285,7 @@ def test_switching_project_closes_windows_bound_to_the_old_one(qtbot, tmp_path) 
 
 
 _ALLOWED_MODAL = {
+    ("qc_workspace.py", "box.exec()"),  # which of two ratings to keep
     # Short questions answered at once (kept modal on purpose).
     ("missing_rater_dialog.py", "self.setModal(True)"),
     ("main_window.py", "dialog.exec()"),  # the "no rater yet" question at QC start

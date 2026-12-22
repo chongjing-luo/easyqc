@@ -1467,7 +1467,7 @@ def test_draft_card_lists_the_tidy_up_steps(qtbot, tmp_path, monkeypatch) -> Non
     _wait(page, qtbot)  # the row is inserted on the worker
     text = page.draft_steps_label.text()
     assert text.startswith("已做的整理（1 步）：1. ")
-    assert len(page.journal_steps) == 1
+    assert len(page.draft_steps) == 1
 
 
 def test_duplicate_keys_are_flagged_on_the_folded_write_bar(qtbot, tmp_path) -> None:
@@ -2241,15 +2241,15 @@ def test_tidying_the_draft_is_prepared_on_the_worker(
     if change == "insert":
         assert len(page.draft) == 4
         assert pd.isna(page.draft.iloc[-1]["site"])
-        assert page.journal_steps == ("插入 1 个空行",)
+        assert page.draft_steps == ("插入 1 个空行",)
         assert page.status_label.text() == "已增加 1 行导入草稿；尚未写入"
     elif change == "delete rows":
         assert page.draft["easyqcid"].tolist() == ["N2"]
-        assert page.journal_steps == ('按条件删除 2 行：[site] = "A"',)
+        assert page.draft_steps == ('按条件删除 2 行：[site] = "A"',)
         assert page.status_label.text() == "已删除 2 行导入草稿；尚未写入"
     else:
         assert page.draft.columns.tolist() == ["easyqcid"]
-        assert page.journal_steps == ("删除变量 site",)
+        assert page.draft_steps == ("删除变量 site",)
         assert page.status_label.text() == "已删除 1 个导入草稿列：site；尚未写入"
     assert table_path.read_bytes() == table_before
     pd.testing.assert_frame_equal(configuration.subjects(), current)
@@ -2320,7 +2320,7 @@ def test_failed_tidying_shows_the_error_and_keeps_the_draft(
         status_before if status == "untouched" else status
     )
     pd.testing.assert_frame_equal(page.draft, before)
-    assert page.journal_steps == ()
+    assert page.draft_steps == ()
     assert page.add_row_button.isEnabled()
     assert page.delete_rows_button.isEnabled()
 
@@ -2337,7 +2337,7 @@ def test_tidy_up_of_a_replaced_draft_is_discarded(qtbot, tmp_path, monkeypatch) 
     _wait(page, qtbot)
 
     pd.testing.assert_frame_equal(page.draft, newer)
-    assert page.journal_steps == ()
+    assert page.draft_steps == ()
     assert page.error_text == "导入草稿已变化，请重新整理"
     assert page.status_label.text() == "名单导入任务失败"
     assert page.add_row_button.isEnabled()
@@ -2364,7 +2364,7 @@ def test_generated_column_is_installed_on_the_worker(qtbot, tmp_path, monkeypatc
     release.set()
     _wait(page, qtbot)
     assert page.draft.columns.tolist() == ["easyqcid", "site", "copy"]
-    assert page.journal_steps == ("新增变量 copy = \"x\"",)
+    assert page.draft_steps == ("新增变量 copy = \"x\"",)
     assert page.status_label.text() == "已生成导入草稿列：copy；尚未写入"
     assert not page.error_text
 
@@ -2394,7 +2394,7 @@ def test_python_result_is_installed_on_the_worker(qtbot, tmp_path, monkeypatch) 
     _wait(page, qtbot)
     assert page.draft.columns.tolist() == ["easyqcid", "flag"]
     assert page.status_label.text().startswith("已在临时表应用 Python：新增列：flag；删除列：site")
-    assert page.journal_steps[-1].startswith(
+    assert page.draft_steps[-1].startswith(
         "运行 Python（新增列：flag；删除列：site）：\ndf['flag'] = 1"
     )
     assert not page.error_text
@@ -2555,7 +2555,7 @@ def test_column_committed_while_a_search_runs_is_prepared_after_it(
     qtbot.waitUntil(lambda: "batch_copy" in page.draft.columns, timeout=3000)
     _wait(page, qtbot)
     assert page.draft["batch_copy"].tolist() == ["X", "Y", "Z"]
-    assert page.journal_steps == ("新增变量 batch_copy = [batch]",)
+    assert page.draft_steps == ("新增变量 batch_copy = [batch]",)
     assert page.status_label.text() == "已生成导入草稿列：batch_copy；尚未写入"
     assert work == []
     pd.testing.assert_frame_equal(configuration.subjects(), current)
