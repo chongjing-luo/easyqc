@@ -235,8 +235,19 @@ jobs:
             $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/LOG=$log" -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "EasyQC setup failed: $($process.ExitCode)" }
             $app = Join-Path $env:LOCALAPPDATA 'Programs\EasyQC\EasyQC.exe'
-            & $app --help
-            if ($LASTEXITCODE -ne 0) { throw "Installed EasyQC --help failed: exit code $LASTEXITCODE" }
+            # 打包出来的是不带控制台的窗口程序（easyqc.spec 的 console=False）：用 & 调用它，PowerShell
+            # 不等它结束，也不设置 $LASTEXITCODE（运行 #11 里报的就是空的退出码）。用 Start-Process 等
+            # 它结束、读 ExitCode；把输出重定向到文件，程序里才有可写的 stdout，--help 才打印得出来。
+            $helpOut = Join-Path $env:RUNNER_TEMP 'easyqc-help.out'
+            $helpErr = Join-Path $env:RUNNER_TEMP 'easyqc-help.err'
+            $process = Start-Process -FilePath $app -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $helpOut -RedirectStandardError $helpErr
+            if ($process.ExitCode -ne 0) {
+              throw "Installed EasyQC --help failed: exit code $($process.ExitCode): $(Get-Content -LiteralPath $helpErr -Raw)"
+            }
+            $helpText = Get-Content -LiteralPath $helpOut -Raw
+            if (-not $helpText -or $helpText -notmatch 'easyqc') {
+              throw "Installed EasyQC --help printed nothing about EasyQC: $helpText"
+            }
             $uninstaller = Join-Path $env:LOCALAPPDATA 'Programs\EasyQC\unins000.exe'
             $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "EasyQC uninstall failed: $($process.ExitCode)" }
