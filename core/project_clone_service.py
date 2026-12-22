@@ -24,6 +24,7 @@ from typing import Any, Literal
 from core.journal_service import JournalService
 from core.module_repository import ModuleRecord, ModuleRepository
 from core.project_service import ProjectService
+from core.result_association import missing_list_columns, parse_association_rules
 from core.table_service import TableService
 from core.table_view_service import filter_condition_columns
 from models.project import Project
@@ -288,6 +289,15 @@ def _filter_columns(module: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(columns)
 
 
+def _association_rules(settings: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The result links a clone would copy; unreadable ones are not reported here."""
+
+    try:
+        return parse_association_rules(settings.get("result_associations") or [])
+    except (TypeError, ValueError):
+        return ()
+
+
 def _looks_like_absolute_path(value: Any) -> bool:
     if not isinstance(value, str) or not value.strip():
         return False
@@ -504,6 +514,16 @@ class ProjectCloneService:
                         CloneIssue(
                             "filter_columns_missing",
                             {"module": module.name, "columns": ", ".join(missing)},
+                        )
+                    )
+        if options.copy_other_settings:
+            for rule in _association_rules(summary.other_settings):
+                missing = missing_list_columns(rule, available_columns | {"easyqcid"})
+                if missing:
+                    warnings.append(
+                        CloneIssue(
+                            "association_columns_missing",
+                            {"name": rule.name, "columns": ", ".join(missing)},
                         )
                     )
         for constant_name, value in options.constants.items():

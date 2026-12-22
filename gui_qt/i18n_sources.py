@@ -27,6 +27,8 @@ build each text.
 from __future__ import annotations
 
 EXACT: dict[str, str] = {
+    # core/project_context_service.py: shown after the result links left out
+    '可以在质控总名单或质控结果的“结果关联”里修改或删除这些关联': 'You can change or delete these links under “Result associations” in the Master QC list or QC results',
     # core/configuration_service.py, gui_qt/derived_column_dialog.py
     '不能把评分者分配写进 easyqcid': 'The rater assignment cannot be written into easyqcid',
     # core/python_table_session.py

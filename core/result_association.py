@@ -223,6 +223,20 @@ def rule_columns(rule: ResultAssociationRule) -> set[str]:
     return columns
 
 
+def missing_list_columns(rule: ResultAssociationRule, available: Iterable[object]) -> list[str]:
+    """List columns a rule reads that are not among ``available``, sorted.
+
+    Result columns (``Module.rater.field``) are never missing: they come from
+    ratings, and are blank until somebody rates.
+    """
+
+    present = set(available)
+    return sorted(
+        column for column in rule_columns(rule)
+        if column not in present and RESULT_COLUMN.fullmatch(column) is None
+    )
+
+
 def result_modules(rule: ResultAssociationRule) -> tuple[tuple[str, str], ...]:
     """(module, rater) of the result columns a rule copies, in field order."""
 
@@ -252,13 +266,14 @@ def _prepare_table(table: pd.DataFrame, rules: Sequence[ResultAssociationRule]) 
         seen.add(identity)
     missing: list[str] = []
     for rule in rules:
-        for column in sorted(rule_columns(rule)):
-            if column in table.columns or column in missing:
-                continue
-            if RESULT_COLUMN.fullmatch(column) is None:
-                raise ValueError(f"结果关联用到的列不在总表中：{column}")
-            # A result column nobody has rated yet: blank, not an error.
-            missing.append(column)
+        absent = missing_list_columns(rule, table.columns)
+        if absent:
+            raise ValueError(f"结果关联用到的列不在总表中：{', '.join(absent)}")
+        # A result column nobody has rated yet: blank, not an error.
+        missing.extend(
+            column for column in sorted(rule_columns(rule))
+            if column not in table.columns and column not in missing
+        )
         for _, output in rule.fields:
             # A discriminated rule shows output + suffix, never the bare name.
             if not rule.discriminator and output in table.columns:
@@ -918,6 +933,36 @@ def project_associations(
     )
 
 
+def project_usable_associations(
+    table: pd.DataFrame,
+    ratings: Sequence[Rating],
+    rules: Sequence[ResultAssociationRule],
+) -> tuple[AssociationProjection, tuple[str, ...]]:
+    """:func:`project_associations` for a project being read.
+
+    A saved rule the table no longer fits (a list column it reads is gone, as
+    in a project cloned without its list, or a new column name is now a list
+    column) is left out, with one message saying why, so the project still
+    opens and the rule can be changed there. The other rules work as usual.
+    """
+
+    try:
+        return project_associations(table, ratings, rules), ()
+    except (TypeError, ValueError):
+        pass
+    usable: list[ResultAssociationRule] = []
+    messages: list[str] = []
+    projection = project_associations(table, ratings, ())
+    for rule in rules:
+        try:
+            projection = project_associations(table, ratings, (*usable, rule))
+        except (TypeError, ValueError) as exc:
+            messages.append(f"关联“{rule.name}”这次没有生成新列：{exc}")
+        else:
+            usable.append(rule)
+    return projection, tuple(messages)
+
+
 __all__ = [
     "AssociationConflict",
     "AssociationMatch",
@@ -931,8 +976,10 @@ __all__ = [
     "conflict_message",
     "filter_columns",
     "match_association",
+    "missing_list_columns",
     "parse_association_rules",
     "project_associations",
+    "project_usable_associations",
     "result_modules",
     "rule_columns",
     "suggest_discriminators",
