@@ -1565,16 +1565,17 @@ class ConfigurationService:
         """Protect rule dependencies before a list write, without reading ratings.
 
         Result columns (``Module.rater.field``) come from ratings, not the
-        list, so only the list columns a rule reads must stay.
+        list, so only the list columns a rule reads must stay. A column that
+        is not in the present list either (a project cloned without its list)
+        is not lost by this write and does not stop it.
         """
-        from core.result_association import RESULT_COLUMN, rule_columns
+        from core.result_association import missing_list_columns
 
         columns = set(frame.columns)
         for rule in self.result_associations():
-            required = {
-                column for column in rule_columns(rule) if RESULT_COLUMN.fullmatch(column) is None
-            }
-            missing = required - columns
+            missing = set(missing_list_columns(rule, columns))
+            if missing:
+                missing &= set(self._subjects_snapshot().dataframe.columns)
             # A discriminated rule makes output + suffix, never the bare name.
             collisions = (
                 {name for _, name in rule.fields} & columns

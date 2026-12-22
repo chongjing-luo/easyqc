@@ -858,3 +858,16 @@ def test_rating_scan_error_with_several_issues_is_english_throughout(tmp_path):
         "\u3000" <= char <= "\u9fff" or "\uff01" <= char <= "\uff65"
         for char in translated
     )
+
+
+def test_messages_shown_together_are_translated_one_line_at_a_time(tmp_path):
+    controller = LanguageController(settings=_settings(tmp_path / "stacked.ini"))
+    controller.set_language("en")
+    line = "关联“{}”这次没有生成新列：结果关联用到的列不在总表中：kind, ses"
+    hint = "可以在质控总名单或质控结果的“结果关联”里修改或删除这些关联"
+    text = controller.translate_source("\n".join((line.format("A"), line.format("B"), hint)))
+    lines = text.split("\n")
+    assert len(lines) == 3
+    assert lines[0].startswith("Link “A” made no new columns") and lines[0].endswith("kind, ses")
+    assert lines[1].startswith("Link “B” made no new columns")
+    assert lines[2].startswith("You can change or delete these links")

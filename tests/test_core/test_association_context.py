@@ -474,3 +474,86 @@ def test_a_repeated_combination_of_discriminator_values_is_refused(tmp_path):
         config.save_result_associations([{**_runs_rule(), "discriminator": ["session", "run"]}], notify=False)
     assert config.current_project.settings_path.read_bytes() == before
     assert services.project_service.settings.get("result_associations", []) == []
+
+
+@pytest.mark.parametrize("mode", ["none", "structure", "full"])
+def test_a_clone_opens_whatever_the_link_columns_and_can_be_repaired(tmp_path, mode):
+    """A clone keeps the links; without the list their columns are missing."""
+
+    from core.project_clone_service import ProjectCloneOptions, ProjectCloneService
+
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    clone = ProjectCloneService(services.project_service)
+    options = ProjectCloneOptions(
+        new_name="Copy", location=tmp_path, master_list=mode,
+        module_ids=tuple(module.module_id for module in clone.inspect("Synthetic").modules),
+    )
+    warned = [
+        issue.params for issue in clone.plan("Synthetic", options).warnings
+        if issue.code == "association_columns_missing"
+    ]
+    clone.clone("Synthetic", options)
+    snapshot = services.project_context_service.load_project("Copy")
+    assert [rule.name for rule in snapshot.association_rules] == ["Rest scores"]
+    notices = "\n".join(snapshot.load_warnings)
+    if mode != "none":
+        assert not warned and not notices
+        return
+    assert warned == [{"name": "Rest scores", "columns": "kind, subses"}]
+    assert "关联“Rest scores”这次没有生成新列：结果关联用到的列不在总表中：kind, subses" in notices
+    assert "修改或删除" in notices
+    assert snapshot.association_columns == ()
+
+    # Another list without those columns can be imported; the link stays idle.
+    config.replace_subjects(pd.DataFrame({"easyqcid": ["N01"], "age": [30]}), notify=False)
+    assert services.project_context_service.load_project("Copy").association_columns == ()
+    # With the columns the link works again, and protects them again.
+    config.replace_subjects(
+        pd.DataFrame({"easyqcid": ["N01"], "subses": ["01"], "kind": ["anat"]}), notify=False,
+    )
+    snapshot = services.project_context_service.load_project("Copy")
+    assert snapshot.load_warnings == () and snapshot.association_columns == ("linked.rest",)
+    with pytest.raises(ValueError, match="请先修改结果关联"):
+        config.delete_subject_columns(("subses",), notify=False)
+
+
+def test_deleting_the_unusable_link_clears_the_notice(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    services.table_service.save_table(
+        config.current_project, "easyqc_all", config.subjects().drop(columns=["subses"]),
+    )
+    assert services.project_context_service.load_project("Synthetic").load_warnings
+    config.save_result_associations([], notify=False)
+    snapshot = services.project_context_service.load_project("Synthetic")
+    assert snapshot.load_warnings == () and snapshot.association_rules == ()
+
+
+def test_one_unusable_link_leaves_the_others_working(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    other = {**_rule(), "rule_id": "broken", "name": "Broken",
+             "source_key": "session", "target_key": "session", "fields": [["score1", "linked.other"]]}
+    subjects = config.subjects()
+    config.replace_subjects(subjects.assign(session="01"), notify=False)
+    config.save_result_associations([other, _rule()], notify=False)
+    services.table_service.save_table(config.current_project, "easyqc_all", subjects)
+    snapshot = services.project_context_service.load_project("Synthetic")
+    assert snapshot.association_columns == ("linked.rest",)
+    assert _frame(snapshot.table_view_service).loc[0, "linked.rest"] == "Good"
+    assert "Broken" in snapshot.load_warnings[0] and "Rest scores" not in "".join(snapshot.load_warnings)
+
+
+def test_a_list_column_named_like_a_link_output_does_not_stop_opening(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    services.table_service.save_table(
+        config.current_project, "easyqc_all", config.subjects().assign(**{"linked.rest": "own"}),
+    )
+    snapshot = services.project_context_service.load_project("Synthetic")
+    assert "重名" in snapshot.load_warnings[0]
+    assert _frame(snapshot.table_view_service)["linked.rest"].tolist() == ["own"] * 3

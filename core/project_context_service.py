@@ -49,7 +49,7 @@ from core.result_association import (
     association_table,
     conflict_message,
     parse_association_rules,
-    project_associations,
+    project_usable_associations,
 )
 
 
@@ -349,7 +349,12 @@ class ProjectContextService:
         if rules:
             # Rules read the results table itself (list + result columns),
             # never another rule's output.
-            projection = project_associations(table_source, ratings, rules)
+            projection, unusable = project_usable_associations(table_source, ratings, rules)
+            if unusable:
+                association_warnings.extend(unusable)
+                association_warnings.append(
+                    "可以在质控总名单或质控结果的“结果关联”里修改或删除这些关联"
+                )
             # What went wrong with the data since the rules were saved (a
             # target row now matching several sources, generated names that
             # clash) is shown, not hidden, and never stops the project from

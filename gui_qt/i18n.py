@@ -234,6 +234,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "模块 {module} 的质控名单筛选引用了新项目中不存在的列：{columns}",
         "en": "The list filter of module {module} uses columns missing in the new project: {columns}",
     },
+    "clone.issue.association_columns_missing": {
+        "zh_CN": "结果关联“{name}”用到了新项目中不存在的列：{columns}。新项目可以打开，但这条关联不生效；名单有了这些列就会恢复",
+        "en": "Result link “{name}” uses columns missing in the new project: {columns}. The new project opens, but this link does nothing until its list has these columns",
+    },
     "clone.issue.location_missing": {
         "zh_CN": "存放位置不存在：{path}",
         "en": "Location does not exist: {path}",
@@ -4726,6 +4730,16 @@ class LanguageController(QObject):
             exact = i18n_sources.EXACT.get(source)
         if exact is not None:
             return exact
+        if "\n" in source:
+            # Several messages shown together, each of them known: line by
+            # line, or the last value of the first one would take the others.
+            lines = source.split("\n")
+            translated = [self.translate_source(line) for line in lines]
+            if all(
+                new != line or not _HAN_RE.search(line)
+                for line, new in zip(lines, translated)
+            ):
+                return "\n".join(translated)
         for pattern, template in (*_SOURCE_PATTERNS, *_MESSAGE_PATTERNS):
             match = pattern.fullmatch(source)
             if match:
