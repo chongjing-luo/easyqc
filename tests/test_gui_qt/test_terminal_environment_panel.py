@@ -217,9 +217,12 @@ def test_the_window_lists_every_variable_with_its_origin(qtbot, tmp_path, freevi
     terminal, inherited = ("自动读取", "EasyQC 启动时") if language == "zh_CN" else ("Automatic", "EasyQC at startup")
     assert rows["FSLDIR"] == ("/opt/fsl", terminal)
     assert rows["HOME"][1] == inherited
+    matching = [name for name, (value, _origin) in rows.items()
+                if "fsld" in name.casefold() or "fsld" in value.casefold()]
     dialog.search_edit.setText("fsld")
     assert [dialog.table.item(r, 0).text() for r in range(dialog.table.rowCount())
-            if not dialog.table.isRowHidden(r)] == ["FSLDIR"]
+            if not dialog.table.isRowHidden(r)] == matching
+    assert "FSLDIR" in matching
     if language == "en":
         shown = [dialog.windowTitle(), dialog.intro_label.text(), dialog.status_label.text()]
         assert not re.search(r"[\u4e00-\u9fff]", "".join(shown))
