@@ -592,7 +592,7 @@ PySide6/Qt、PyInstaller 等第三方组件保留各自许可证；公开发布�
 
 如果在研究中使用了 EasyQC，请引用：
 
-> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.0, 2026).
+> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.1, 2026).
 
 BibTeX：
 
@@ -602,7 +602,7 @@ BibTeX：
   title   = {EasyQC: A Configurable Workstation for Manual Visual Quality Control of MRI Data},
   year    = {2026},
   url     = {https://github.com/chongjing-luo/easyqc},
-  version = {1.4.0},
+  version = {1.4.1},
   license = {MIT}
 }
 ```
