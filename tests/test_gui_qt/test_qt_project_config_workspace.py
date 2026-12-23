@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from shiboken6 import isValid
 from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QFontDatabase
+from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -34,6 +34,7 @@ from core.project_template_service import ProjectTemplateService
 from core.table_service import TableService
 from core.template_service import TemplateService
 from gui_qt import project_config_workspace as workspace_module
+from gui_qt.theme import PALETTE
 from gui_qt.i18n import LanguageController
 from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.template_copy_dialogs import ModuleTemplateCopyDialog
@@ -3983,6 +3984,51 @@ def test_module_filter_and_command_debugger_read_associated_columns(
     config.create_project("OTHER", tmp_path / "other")
     workspace.refresh(_plain_configuration_snapshot(config, "OTHER", subjects))
     assert "restscore" not in workspace._module_filter_subjects.columns
+
+
+def test_a_refresh_keeps_showing_and_editing_the_text_of_a_constant(qtbot, tmp_path) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    config.set_constant("data_dir", "{project_dir}/../data")
+    workspace.refresh(config.snapshot())
+    table = workspace.constants_table
+
+    # The built-in folder is no constant of the project, so it has no row.
+    assert [table.item(row, 0).text() for row in range(table.rowCount())] == ["data_dir"]
+    assert table.item(0, 1).text() == "{project_dir}/../data"
+    assert table.item(0, 3).text().endswith("data")
+
+    # Saving what the form was filled with changes nothing.
+    workspace._edit_constant_row(0, 0)
+    workspace.save_constant_button.click()
+    assert config.constants() == {"data_dir": "{project_dir}/../data"}
+
+
+def test_constants_page_points_out_names_that_look_like_a_mistake(
+    qtbot, tmp_path, monkeypatch
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    table = workspace.constants_table
+    config.replace_subjects(pd.DataFrame({"easyqcid": ["A"], "scan": ["1"]}))
+    config.set_constant("data_dir", "/data")
+    config.set_constant("t1", "{data_dri}/{scan}/T1.nii.gz")
+    config.set_constant("home", "$HOME/bin")
+    workspace._refresh_subjects()
+    workspace._refresh_constants()
+
+    item = table.item(_constant_row(workspace, "t1"), 3)
+    assert not table.isColumnHidden(3)
+    assert item.text() == "没有叫 data_dri 的常量；scan 是名单的列，不能用在常量里"
+    assert item.foreground().color() == QColor(PALETTE["warning"])
+    assert table.item(_constant_row(workspace, "home"), 3).text() == ""
+
+    # It speaks the language of the interface and goes away once corrected.
+    workspace.language.set_language("en")
+    workspace.retranslate_ui()
+    item = table.item(_constant_row(workspace, "t1"), 3)
+    assert item.text().startswith("There is no constant called data_dri; scan is a list column")
+    config.set_constant("t1", "{data_dir}/T1.nii.gz")
+    workspace._refresh_constants()
+    assert table.item(_constant_row(workspace, "t1"), 3).text() == "/data/T1.nii.gz"
 
 
 def test_constants_page_shows_what_a_value_built_on_others_stands_for(

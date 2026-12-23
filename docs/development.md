@@ -23,7 +23,7 @@ easyqc/
 
 根目录没有 `__init__.py`：`easyqc.py` 启动时把根目录放进 `sys.path`，再用 `from core.X` 这样的方式导入。所以总是运行根目录的 `python easyqc.py`，不支持 `pip install`。
 
-**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.7 节](manual/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.0 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
+**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.6 节](manual/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.0 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
 
 ## 测试
 

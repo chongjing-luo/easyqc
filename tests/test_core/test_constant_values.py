@@ -8,6 +8,7 @@ import pytest
 
 from core.constant_values import (
     PROJECT_DIR,
+    constant_problems,
     constants_using,
     find_circle,
     rename_reference,
@@ -113,6 +114,31 @@ def test_a_long_chain_does_not_reach_the_recursion_limit():
 
     assert find_circle(chain) == ()
     assert find_circle(chain | {"c3000": "{c0}"})
+
+
+@pytest.mark.parametrize(
+    ("text", "problems"),
+    [
+        ("{data_dir}/x", []),
+        ("{project_dir}/../x", []),
+        ("{data_dri}/x", [("unknown", "data_dri")]),
+        ("{Data_Dir}/x", [("unknown", "Data_Dir")]),
+        ("${data_dri}/$data_dri", [("unknown", "data_dri")]),
+        ("/d/{sub}/${sub}", [("column", "sub")]),
+        ("{none}/x", [("empty", "none")]),
+        ("{data_dri}/{sub}", [("unknown", "data_dri"), ("column", "sub")]),
+        # Variables of the Shell and of its environment are no mistakes.
+        ("$HOME/x ${FREESURFER_HOME}/bin $1 {0}", []),
+        ("$data_dirs/x", []),
+        ("/opt/bin:$text", []),
+    ],
+)
+def test_names_that_look_like_a_mistake_are_pointed_out(text, problems):
+    constants = {"data_dir": "/d", "none": " ", "text": text, "number": 3}
+
+    found = constant_problems("text", constants, ["easyqcid", "sub"], {"data_dirs": "/s"})
+    assert [(item.kind, item.name) for item in found] == problems
+    assert constant_problems("number", constants) == ()
 
 
 def test_users_of_a_constant_and_renaming():

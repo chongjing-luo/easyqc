@@ -8,7 +8,6 @@ EasyQC 一键打包脚本 — 支持 Linux / macOS / Windows
     python build.py              # macOS / Windows 当前平台
     python build.py --clean ...  # 清理后重新打包
     python build.py --version <版本号>  # 指定版本号（不填则取 easyqc.py 的 EASYQC_VERSION）
-    python build.py --docker-image  # 可选的 Docker 应用镜像（不是 PyInstaller 打包）
 
 前提:
     pip install pyinstaller
@@ -3249,36 +3248,6 @@ def platform_notes():
     print(f"    • Windows: python build.py")
     print()
 
-# ---------------------------------------------------------------------------
-# Docker 应用镜像（可选构建产物）
-# ---------------------------------------------------------------------------
-def _build_docker_image(args: argparse.Namespace, parser: argparse.ArgumentParser):
-    """把 --docker-image 交给 packaging/build_docker_image.py，不进入 PyInstaller 流程。"""
-    conflicts = []
-    if args.clean:
-        conflicts.append("--clean")
-    if args.skip_smoke:
-        conflicts.append("--skip-smoke")
-    if args.linux_cursor_deb is not None:
-        conflicts.append("--linux-cursor-deb")
-    if any(
-        value is not None
-        for value in (args.release_input, args.release_input_sha256, args.packet_root)
-    ):
-        conflicts.append("--release-input/--release-input-sha256/--packet-root")
-    if args.version is not None:
-        conflicts.append("--version")
-    if conflicts:
-        _abort(
-            "--docker-image 不能与 " + " ".join(conflicts) + " 同用："
-            "镜像标签取自 easyqc.py 的 EASYQC_VERSION"
-        )
-    # 延迟导入：PyInstaller 与 release 构建路径不依赖 Docker 构建脚本。
-    # 传空 argv：否则脚本会去解析本进程的 --docker-image。
-    from build_docker_image import main as docker_image_main
-
-    raise SystemExit(docker_image_main([]))
-
 def _resolve_product_version() -> str:
     """读取 easyqc.py 的 EASYQC_VERSION：产品版本号的唯一来源。"""
     # 延迟导入：只有 legacy 流程读它；release 路径下没有 scripts/。
@@ -3323,15 +3292,7 @@ def main(argv: list[str] | None = None):
         type=Path,
         help="release：必须尚不存在的输出 packet 根目录",
     )
-    parser.add_argument(
-        "--docker-image",
-        action="store_true",
-        help="构建可选的 Docker 应用镜像 easyqc:<版本>（X11 转发显示），不运行 PyInstaller",
-    )
     args = parser.parse_args(argv)
-
-    if args.docker_image:
-        _build_docker_image(args, parser)
 
     release_values = (
         args.release_input,

@@ -25,7 +25,7 @@ The introduction and the quick start are in English. The detailed chapters are i
 
 ## IV. Help
 
-- [11 Installation (Chinese)](11-install.md): installers for three systems, source, Docker, upgrading
+- [11 Installation (Chinese)](11-install.md): installers for three systems, source, upgrading
 - [12 FAQ (Chinese)](12-faq.md): find the cause by what you see
 - [13 Formulas and functions (Chinese)](13-formula.md): the syntax and all 41 functions
 - [14 Quick reference (Chinese)](14-reference.md): command line, shortcuts, naming rules

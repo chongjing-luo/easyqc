@@ -20,7 +20,6 @@ freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
 |---|---|---|
 | 安装包（推荐） | 日常使用 | 不需要 |
 | 源码 | 想看或改代码，或系统没有对应的安装包 | 需要 3.10 或更高版本 |
-| Docker 镜像 | Linux 服务器上不方便安装时 | 不需要，但容器里没有看图的软件，见 11.4 节 |
 
 安装包在 [GitHub 的 Releases 页面](https://github.com/chongjing-luo/easyqc/releases)下载，下面的 `<版本>` 换成实际的版本号。
 
@@ -76,32 +75,7 @@ python easyqc.py
 
 以后每次进入 `easyqc` 文件夹，先运行 `.venv\Scripts\activate`，再运行 `python easyqc.py`。
 
-## 11.4 用 Docker 运行 EasyQC
-
-EasyQC 的镜像把界面显示到本机的 X11 桌面上，只用于 Linux x86_64：
-
-```bash
-xhost +si:localuser:"$(id -un)"        # 允许本机当前用户的程序在桌面上开窗口
-mkdir -p "$HOME/EasyQC-docker-data"    # 必须先建好，否则会归 root 所有、写不进去
-
-docker run --rm --name easyqc \
-  -e DISPLAY="$DISPLAY" \
-  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-  --ipc=host \
-  --user="$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$HOME/EasyQC-docker-data:/data" \
-  ghcr.io/chongjing-luo/easyqc:<版本>
-```
-
-要注意：
-
-- **容器里没有 Freeview 等看图软件**，模块的命令在容器里找不到它们。这种方式适合整理名单、只记录评分或查看结果；要看图，用安装包或源码方式。
-- 拉不到镜像时，在源码文件夹中运行 `python build.py --docker-image` 自己构建，得到本机标签 `easyqc:<版本>`。
-- 容器只看得到用 `-v` 挂进去的文件夹。项目要放在挂载的目录里，数据目录也要另外挂载。
-
-这里说的是“把 EasyQC 装进容器”。让 EasyQC 去调用容器里的 MRIQC 等软件是另一回事，见 [6.10 节](06-viewers.md)。
-
-## 11.5 启动
+## 11.4 启动
 
 | 系统 | 从图标启动 | 从终端启动 |
 |---|---|---|
@@ -123,7 +97,7 @@ easyqc ISYB reconstruction rater1 001_anat01        # 安装包
 
 四个参数依次是项目、模块、质控员和条目，必须同时给出。适合做成每位评分人的快捷方式，或从自己的脚本里调用。`--version` 显示版本，`--help` 显示帮助。
 
-## 11.6 三个系统的差别
+## 11.5 三个系统的差别
 
 项目文件夹在三个系统之间可以直接互换，差别在命令和路径上：
 
@@ -143,7 +117,7 @@ easyqc ISYB reconstruction rater1 001_anat01        # 安装包
 
 `open` 在 Linux 上也常见，但含义因系统而异：有的发行版里它等于 `xdg-open`，有的没有。要在各系统通用时，把这个命令也设成常量，例如 `opener = xdg-open`，命令写 `{opener} {subjects_dir}/{subses}`。
 
-## 11.7 升级、数据位置和卸载
+## 11.6 升级、数据位置和卸载
 
 **升级**：安装新版本的安装包即可，不必先卸载；源码安装在 `easyqc` 文件夹中运行 `git pull` 和 `./setup.sh`。
 

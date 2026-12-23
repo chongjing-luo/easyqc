@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from difflib import get_close_matches
 from typing import Any
 
 from core.command_values import PLACEHOLDER
@@ -76,6 +78,54 @@ def find_circle(constants: Mapping[str, Any]) -> tuple[str, ...]:
                 path.append(target)
                 stack.append((target, iter(references(target, constants[target], constants))))
     return ()
+
+
+@dataclass(frozen=True)
+class ConstantProblem:
+    """A name in the text of a constant that was most likely meant otherwise."""
+
+    # "unknown": no constant has the name; "column": a list column has it,
+    # which differs per entry; "empty": the constant exists without a value.
+    kind: str
+    name: str
+
+
+def constant_problems(
+    name: str,
+    constants: Mapping[str, Any],
+    columns: Collection[str] = (),
+    environment: Collection[str] = (),
+) -> tuple[ConstantProblem, ...]:
+    """Names in constant ``name`` that stay as they are or bring in nothing.
+
+    ``{NAME}`` can only mean a constant. ``$NAME`` and ``${NAME}`` may also be
+    a variable the Shell or the environment code of a module sets, so an
+    unknown one counts only when it closely resembles an existing constant.
+    """
+
+    value = constants[name]
+    if not isinstance(value, str):
+        return ()
+    found: dict[ConstantProblem, None] = {}
+    for match in PLACEHOLDER.finditer(value):
+        used = _name(match)
+        if _is_own_shell_name(match, name) or used.isdigit():
+            continue
+        if used in constants:
+            if isinstance(constants[used], str) and not constants[used].strip():
+                found[ConstantProblem("empty", used)] = None
+        elif used == PROJECT_DIR:
+            continue
+        elif used in columns:
+            found[ConstantProblem("column", used)] = None
+        elif match.group("brace") or (
+            used not in environment
+            and get_close_matches(
+                used.lower(), [other.lower() for other in constants if other != name], 1, 0.8
+            )
+        ):
+            found[ConstantProblem("unknown", used)] = None
+    return tuple(found)
 
 
 def constants_using(name: str, constants: Mapping[str, Any]) -> tuple[str, ...]:
@@ -167,7 +217,9 @@ def resolve_constants(
 
 
 __all__ = [
+    "ConstantProblem",
     "PROJECT_DIR",
+    "constant_problems",
     "constants_using",
     "find_circle",
     "references",

@@ -24,8 +24,8 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 
-# The files keep their places beside the code in a checkout, in an installed
-# application and in the Docker image.
+# The files keep their places beside the code in a checkout and in an
+# installed application.
 APPLICATION_ROOT = Path(__file__).resolve().parents[1]
 MANUAL_DIRECTORY = "docs/manual"
 CONTENTS = {

@@ -643,7 +643,8 @@ class ConfigurationService:
             projects=self.projects(),
             current_project_name=project.name if project is not None else "",
             subjects=subjects,
-            constants=self.constant_values(),
+            # As written: the pages show and edit this text.
+            constants=self.constants(),
             modules=self.modules(),
         )
 

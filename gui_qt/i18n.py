@@ -1051,6 +1051,19 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.origin.column": {"zh_CN": "名单列", "en": "List column"},
     "debug.origin.constant": {"zh_CN": "常量", "en": "Constant"},
     "debug.origin.builtin": {"zh_CN": "软件自带", "en": "Built in"},
+    "constants.problem.unknown": {
+        "zh_CN": "没有叫 {name} 的常量",
+        "en": "There is no constant called {name}",
+    },
+    "constants.problem.column": {
+        "zh_CN": "{name} 是名单的列，不能用在常量里",
+        "en": "{name} is a list column and cannot be used in a constant",
+    },
+    "constants.problem.empty": {
+        "zh_CN": "用到的常量 {name} 是空的",
+        "en": "It uses the constant {name}, which is empty",
+    },
+    "constants.problem.separator": {"zh_CN": "；", "en": "; "},
     "constants.delete.used": {
         "zh_CN": "这些常量的值里用到了它，删除后会算不出来：{names}",
         "en": "These constants use it in their values, which will no longer work out: {names}",

@@ -12,7 +12,7 @@ python scripts/migrate_project_schema_v3.py \
   --backup-parent ~/easyqc_backups
 ```
 
-`--registry` 是项目列表的位置。上面是源码安装的；用安装包时见用户手册 [11.7 节](manual/11-install.md)。
+`--registry` 是项目列表的位置。上面是源码安装的；用安装包时见用户手册 [11.6 节](manual/11-install.md)。
 
 脚本依次做这些事，任何一步不通过就停下，原项目不变：
 

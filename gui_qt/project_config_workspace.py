@@ -46,7 +46,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.constant_values import constants_using, resolve_constants
+from core.code_executor import external_command_environment
+from core.constant_values import constant_problems, constants_using, resolve_constants
 from core.configuration_service import (
     ConfigurationService,
     ConfigurationSnapshot,
@@ -254,6 +255,8 @@ class QtProjectConfigWorkspace(QWidget):
         # What the command debug window fills in: project constants and the
         # saved modules (for the module's own QC-list filter).
         self._debug_constants: dict = {}
+        self._constant_items: list[tuple[str, object]] = []
+        self._list_columns: tuple[str, ...] = ()
         self._debug_modules: dict = {}
         # What ``ProjectOverview.show_project`` takes, for the open project.
         self._overview_values: dict = {
@@ -1246,6 +1249,7 @@ class QtProjectConfigWorkspace(QWidget):
             button.setAccessibleName(text)
             button.setToolTip(text)
         self.constants_hint_label.setText(self.language.tr("page.constants.hint"))
+        self._show_actual_values()
         self._fit_constant_actions()
         self.module_rater_title.setText(self.language.tr("cross.rater"))
         self.tag_editor.retranslate_ui()
@@ -1322,6 +1326,8 @@ class QtProjectConfigWorkspace(QWidget):
                 else pd.DataFrame(columns=["easyqcid"])
             )
         self.subjects_tab.refresh_current(frame)
+        self._list_columns = tuple(str(column) for column in frame.columns)
+        self._show_actual_values()
 
     def _refresh_constants(self, constants: dict | None = None) -> None:
         project = self.configuration.current_project
@@ -1337,9 +1343,7 @@ class QtProjectConfigWorkspace(QWidget):
             resolve_constants(dict(items), project.path) if project is not None else {}
         )
         self._debug_constants = values
-        self.constants_table.setColumnHidden(
-            3, all(values.get(name) == value for name, value in items)
-        )
+        self._constant_items = items
         self.constants_table.setRowCount(len(items))
         for row, (name, value) in enumerate(items):
             name_item = QTableWidgetItem(str(name))
@@ -1348,10 +1352,6 @@ class QtProjectConfigWorkspace(QWidget):
             value_item.setToolTip(str(value))
             self.constants_table.setItem(row, 0, name_item)
             self.constants_table.setItem(row, 1, value_item)
-            actual = values.get(name, value)
-            actual_item = QTableWidgetItem("" if actual == value else str(actual))
-            actual_item.setToolTip(str(actual))
-            self.constants_table.setItem(row, 3, actual_item)
             actions = QWidget(self.constants_table)
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(0, 0, 0, 0)
@@ -1383,8 +1383,36 @@ class QtProjectConfigWorkspace(QWidget):
             action_layout.addWidget(template_button)
             action_layout.addWidget(delete_button)
             self.constants_table.setCellWidget(row, 2, actions)
+        self._show_actual_values()
         self._fit_constant_actions()
         self._filter_constants(self.constant_search.text())
+
+    def _show_actual_values(self) -> None:
+        """Fill the column with the worked-out values, or what looks wrong.
+
+        A mistyped name is no error, the text could be meant that way, but
+        otherwise it shows only when a viewer does not find its file.
+        """
+
+        constants = dict(self._constant_items)
+        environment = external_command_environment() if constants else {}
+        wanted = False
+        for row, (name, value) in enumerate(self._constant_items):
+            actual = self._debug_constants.get(name, value)
+            problems = [
+                self.language.tr(f"constants.problem.{problem.kind}", name=problem.name)
+                for problem in constant_problems(
+                    name, constants, self._list_columns, environment
+                )
+            ]
+            wanted = wanted or bool(problems) or actual != value
+            item = QTableWidgetItem("" if actual == value else str(actual))
+            item.setToolTip("\n".join([*problems, str(actual)]))
+            if problems:
+                item.setText(self.language.tr("constants.problem.separator").join(problems))
+                item.setForeground(QColor(PALETTE["warning"]))
+            self.constants_table.setItem(row, 3, item)
+        self.constants_table.setColumnHidden(3, not wanted)
 
     def _fit_constant_actions(self) -> None:
         """Make the actions column as wide as its buttons in this language."""
