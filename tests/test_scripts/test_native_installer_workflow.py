@@ -44,12 +44,18 @@ def test_the_build_matrix_has_one_row_per_product_with_its_runner_and_lock() -> 
         "runner: ubuntu-22.04",
         "variant: ubuntu-22.04",
         "lock: packaging/locks/python-3.10.17/linux-x86_64/build.txt",
+        "key: linux-x86_64-ubuntu-24.04",
+        "runner: ubuntu-24.04",
+        "variant: ubuntu-24.04",
         "key: windows-x86_64",
         "runner: windows-2022",
         "lock: packaging/locks/python-3.10.17/windows-x86_64/build.txt",
         "key: macos-arm64",
         "runner: macos-15",
         "lock: packaging/locks/python-3.10.17/macos-arm64/build.txt",
+        "key: macos-x86_64",
+        "runner: macos-15-intel",
+        "lock: packaging/locks/python-3.10.17/macos-x86_64/build.txt",
         "uv pip sync --require-hashes",
         "scripts/build_native_installer.py",
         "scripts/build_portable_archive.py",
@@ -296,3 +302,17 @@ def test_every_run_publishes_what_the_rows_built_to_a_release() -> None:
     assert downloaded == [row.key for row in publisher.ROWS]
     for action in re.findall(r"uses:\s*(actions/download-artifact@\S+)", publish):
         assert re.search(r"@[0-9a-f]{40}$", action), action
+
+def test_the_intel_mac_lock_is_the_macos_lock() -> None:
+    """The macOS build lock lists the hashes of every platform's wheels — the PySide6
+    macOS wheel is one universal file for both chips — so the Intel row builds from
+    the same lock as the Apple silicon row.  The file is a copy, kept identical here
+    so that the two cannot be changed one without the other; uv resolved every
+    package of it for x86_64-apple-darwin with --require-hashes on 2026-12-23."""
+    root = Path(__file__).resolve().parents[2]
+    locks = root / "packaging" / "locks" / "python-3.10.17"
+    intel = (locks / "macos-x86_64" / "build.txt").read_text(encoding="utf-8")
+
+    assert intel == (locks / "macos-arm64" / "build.txt").read_text(encoding="utf-8")
+    assert intel.startswith("--index-url https://pypi.org/simple\n--only-binary :all:\n")
+    assert "--hash=sha256:" in intel
