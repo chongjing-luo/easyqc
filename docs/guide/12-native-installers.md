@@ -2,15 +2,15 @@
 
 ## 1. 目标与边界
 
-原生安装包解决的是“用户无需准备 Python，下载后按操作系统习惯安装”。三套
-产物来自同一 git revision、同一 `easyqc.py` 和同一 Qt/Core/Models 代码；
-平台差异只存在于冻结和安装容器中。
+原生包解决的是“用户无需准备 Python，下载后就能用”。每一套产物来自同一 git revision、同一 `easyqc.py` 和同一 Qt/Core/Models 代码；平台差异只存在于冻结和打包的容器中。每个目标有两种形式：解压即用的压缩包（不安装，也不需要管理员权限）和按操作系统习惯安装的安装包。
 
-| 目标 | 产物 | 原生构建工具 | 安装范围 |
-|---|---|---|---|
-| Ubuntu 22.04/24.04 x86_64 | `.deb` | PyInstaller + `dpkg-deb` | 系统 `/opt/easyqc` + `/usr/bin/easyqc` |
-| Windows 11 x86_64 | `Setup.exe` | PyInstaller + Inno Setup 6 | 当前用户 `%LOCALAPPDATA%\Programs\EasyQC` |
-| macOS 13+ arm64 | `.dmg` | PyInstaller + `hdiutil` | 用户拖动 `EasyQC.app` |
+| 目标 | 解压即用 | 安装包 | 原生构建工具 | 安装范围 |
+|---|---|---|---|---|
+| Ubuntu 22.04/24.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | `.deb` | PyInstaller + `dpkg-deb` | 系统 `/opt/easyqc` + `/usr/bin/easyqc` |
+| Windows 11 x86_64 | `EasyQC-<version>-windows-x86_64.zip` | `Setup.exe` | PyInstaller + Inno Setup 6 | 当前用户 `%LOCALAPPDATA%\Programs\EasyQC` |
+| macOS 13+ arm64 | `EasyQC-<version>-macos-arm64.zip` | `.dmg` | PyInstaller + `hdiutil` | 用户拖动 `EasyQC.app` |
+
+压缩包由 `scripts/build_portable_archive.py` 从冻结出来的程序目录直接打包：可执行位保留，符号链接按链接存，另附一份 `HOW-TO-RUN.txt`（模板在 `packaging/portable/`）。同样的目录每次打出同样的包。它用的是目标电脑上已有的系统库：Linux 要有图形桌面的那一批（`build.py` 对 `libqxcb.so` 跑 `ldd` 的清单），极简系统或服务器上打不开，没有管理员权限也补不了。
 
 macOS Intel、Microsoft Store、Mac App Store、Snap、Flatpak 和自动更新服务不在
 当前范围。源码/私有 Python 安装路线继续存在。
@@ -23,7 +23,13 @@ macOS Intel、Microsoft Store、Mac App Store、Snap、Flatpak 和自动更新�
 artifact-manifest.json
 SHA256SUMS
 EasyQC-<version>-<target>.<deb|exe|dmg>
+portable/
+  EasyQC-<version>-<target>[-<variant>].zip
+  portable-manifest.json
+  SHA256SUMS
 ```
+
+压缩包在 `portable/` 子目录里，有自己的清单和校验和；清单的字段与安装包的相同，另多一个 `variant`，用来区分同一目标的不同系统版本（如 `ubuntu-22.04`）。
 
 Linux/macOS 可在该目录执行：
 
@@ -73,6 +79,16 @@ EasyQC-...-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 未签名测试包可能被 Gatekeeper 阻止。正式方案是对 `.app` 进行 Developer ID
 签名、notarize 和 staple，而不是让用户永久关闭系统安全设置。
 
+### 3.4 解压即用
+
+把压缩包解压到有写入权限的地方，进入 `EasyQC` 文件夹，启动 `EasyQC`（Windows
+为 `EasyQC.exe`，macOS 为 `EasyQC.app`）。不安装，不需要管理员权限；删掉文件夹
+就是卸载。程序不往这个文件夹里写东西，设置在第 4 节的状态目录里。
+
+CI 里的检查：解压到一个路径带空格和中文的新目录，再运行 `--help`；Linux 上
+先把解压出来的目录设成只读，并核对符号链接的数目与压缩包里的一致；macOS
+上用 `ditto` 和 `unzip` 各解压一次，`ditto` 解出来的那份再核对 `.app` 的签名。
+
 ## 4. 安装状态与项目数据
 
 原生包的程序文件可能位于只读目录，不能把 `projects.json`、模板和命令设置写
@@ -117,6 +133,30 @@ python scripts/build_native_installer.py \
 Linux 构建还使用哈希固定的 Ubuntu `libxcb-cursor0` 输入。Windows runner 必须
 提供 Inno Setup 6；macOS runner 必须提供系统 `hdiutil`。缺少工具时工作流直接
 失败，不降级成 ZIP 或把其他平台产物改名。
+
+每一行接着打一个解压即用的压缩包：
+
+```bash
+python scripts/build_portable_archive.py \
+  --version 1.0.0 \
+  --target linux-x86_64 --variant ubuntu-22.04 \
+  --app-path dist/EasyQC-v1.0.0-linux-x86_64 \
+  --output-dir dist/native/<row>/portable \
+  --source-revision <40-character-git-sha>
+```
+
+全部构建行通过之后，`publish` 任务用 `scripts/publish_release_assets.py` 发布，
+发布前逐个核对文件与随它构建的校验和、清单：
+
+- 推送 `vX.Y.Z` 标签：挂到那个标签的 Release（标签还没有 Release 时新建）。
+- 手动运行：挂到固定的预发布 Release `latest-build`，每次覆盖附件、改写标题，
+  并把 `latest-build` 标签移到这次构建的提交。`version` 输入可以留空，取
+  `easyqc.py` 里的版本。
+
+脚本写进 Release 的文字放在 `<!-- easyqc:assets:start -->` 和
+`<!-- easyqc:assets:end -->` 之间，每次只替换这一段，其余文字原样保留；没有
+这一段的 Release 会在末尾得到它。运行产物（artifact）的名字不带尝试编号并设了
+`overwrite: true`，所以重跑失败的任务之后，发布仍然找得到每个平台的产物。
 
 ### 5.1 本机 Ubuntu 打包目录
 

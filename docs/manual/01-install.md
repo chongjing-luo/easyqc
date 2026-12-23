@@ -12,16 +12,36 @@ EasyQC 运行同样的命令，其中的路径替换为当前条目的路径。
 
 ## 1.2 安装
 
-EasyQC 有两种安装方式：
+EasyQC 有三种使用方式：
 
-| 方式   | 适用                               | Python               |
-| ------ | ---------------------------------- | -------------------- |
-| 安装包 | 一般使用                           | 已内置               |
-| 源码   | 查看或修改代码，或系统不支持安装包 | 需要 3.10 或更高版本 |
+| 方式     | 适用                                   | Python               |
+| -------- | -------------------------------------- | -------------------- |
+| 开箱即用 | 一般使用；没有安装权限的电脑也能用     | 已内置               |
+| 安装包   | 一般使用                               | 已内置               |
+| 源码     | 查看或修改代码，或系统不支持以上两种   | 需要 3.10 或更高版本 |
+
+### 开箱即用
+
+开箱即用的版本解压后直接运行，不需要安装，也不需要管理员权限。程序不往自己的文件夹里写东西，设置保存在你的用户目录下；删掉文件夹就是卸载。
+
+发布在 GitHub 的 Releases 页面：[https://github.com/chongjing-luo/easyqc/releases](https://github.com/chongjing-luo/easyqc/releases)。
+
+| 系统                           | 文件                                              | 用法                                                                                                   |
+| ------------------------------ | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Ubuntu 22.04 及更新的 64 位桌面版 | `EasyQC-<版本号>-linux-x86_64-ubuntu-22.04.zip` | 解压，进入 `EasyQC` 文件夹，双击 `EasyQC`；或在该文件夹里运行 `./EasyQC`。                            |
+| Windows 11（x86_64）           | `EasyQC-<版本号>-windows-x86_64.zip`            | 解压，进入 `EasyQC` 文件夹，双击 `EasyQC.exe`。                                                        |
+| macOS 13 及以上（Apple 芯片）  | `EasyQC-<版本号>-macos-arm64.zip`               | 解压，进入 `EasyQC` 文件夹，双击 `EasyQC.app`；也可以把 `EasyQC.app` 拖入"应用程序"。                 |
+
+- 整个 `EasyQC` 文件夹要一起保留，不要只挪出里面的单个文件。
+- Ubuntu 上双击没有反应时，在文件管理器里右键 `EasyQC` › 属性 › 权限，勾选"允许作为程序执行"后再试。它需要带图形界面的桌面系统，极简系统或服务器上打不开。
+- 设置的位置：Ubuntu 为 `~/.local/share/EasyQC/`，Windows 为 `%LOCALAPPDATA%\EasyQC\`，macOS 为 `~/Library/Application Support/EasyQC/`，各在下面以 `native-<版本号>` 命名的文件夹里。
+- 程序未经开发者签名，首次打开时系统会弹出提示，处理方法和下面"安装包"一节相同。
+
+压缩包里附有一份 `HOW-TO-RUN.txt`，写的就是上面这些。
 
 ### 安装包
 
-安装包发布在 GitHub 的 Releases 页面：[https://github.com/chongjing-luo/easyqc/releases](https://github.com/chongjing-luo/easyqc/releases)。页面上还没有对应系统的安装包时，按下面的源码方式安装。
+安装包发布在 GitHub 的 Releases 页面：[https://github.com/chongjing-luo/easyqc/releases](https://github.com/chongjing-luo/easyqc/releases)。页面上还没有对应系统的文件时，按下面的源码方式安装。
 
 | 系统                           | 文件                                         | 安装方法                                                                                                               |
 | ------------------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -34,7 +54,7 @@ EasyQC 有两种安装方式：
 - Windows 提示"Windows 已保护你的电脑"：点"更多信息"，再点"仍要运行"。
 - macOS 提示无法验证开发者：打开"系统设置 › 隐私与安全性"，在 EasyQC 一条旁点"仍要打开"。
 
-每个安装包附有 `SHA256SUMS` 文件，用于核对下载是否完整。在下载目录中运行 `sha256sum --check SHA256SUMS`（macOS 为 `shasum -a 256 -c SHA256SUMS`），结果为 `OK` 即文件完整。
+Release 上的 `SHA256SUMS` 列出每个文件的校验和，用于核对下载是否完整。在下载目录中运行 `sha256sum --check SHA256SUMS`（macOS 为 `shasum -a 256 -c SHA256SUMS`）；只下载了其中一个文件时，只看它对应的那一行，结果为 `OK` 即文件完整。
 
 卸载方法：Ubuntu 运行 `sudo apt remove easyqc`；Windows 在"设置 › 应用 › 已安装的应用"中卸载；macOS 把 `EasyQC.app` 移到废纸篓。卸载只删除程序，项目文件夹保留在原处。
 

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: EasyQC release version (MAJOR.MINOR.PATCH)
-        required: true
-        default: 1.0.0
+        description: EasyQC release version (MAJOR.MINOR.PATCH); leave empty to take it from easyqc.py
+        required: false
+        default: ''
         type: string
   push:
     tags:
@@ -19,25 +19,36 @@ concurrency:
   group: native-installers-${{ github.ref }}
   cancel-in-progress: false
 
+# 每一行产出两样东西里的至少一样：一个安装包，一个解压即用的压缩包（不需要管理员权限）。
+# key 是这一行的名字：它的运行产物叫这个名字，发布任务也按这个名字取回它。
 jobs:
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.key }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: linux-x86_64
+          - key: linux-x86_64-ubuntu-22.04
             runner: ubuntu-22.04
             lock: packaging/locks/python-3.10.17/linux-x86_64/build.txt
             app_path: dist/EasyQC-vVERSION-linux-x86_64
-          - target: windows-x86_64
+            target: linux-x86_64
+            variant: ubuntu-22.04
+            installer: true
+          - key: windows-x86_64
             runner: windows-2022
             lock: packaging/locks/python-3.10.17/windows-x86_64/build.txt
             app_path: dist/EasyQC-vVERSION-windows-AMD64
-          - target: macos-arm64
+            target: windows-x86_64
+            variant: ''
+            installer: true
+          - key: macos-arm64
             runner: macos-15
             lock: packaging/locks/python-3.10.17/macos-arm64/build.txt
             app_path: dist/EasyQC.app
+            target: macos-arm64
+            variant: ''
+            installer: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -64,12 +75,11 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
+          # 手动运行可以不填版本：不填就用源码里的那一个。填了就必须和源码一致。
           version="$REQUESTED_VERSION"
-          if [ -z "$version" ]; then
-            version="${GITHUB_REF_NAME#v}"
-          fi
-          VERSION="$version" python -c 'import os,pathlib; from scripts.build_native_installer import normalize_version,read_product_version; requested=normalize_version(os.environ["VERSION"]); source=read_product_version(pathlib.Path(".")); assert requested == source, f"requested version {requested} does not match source {source}"; print(requested)'
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          resolved=$(VERSION="$version" python -c 'import os,pathlib; from scripts.build_native_installer import normalize_version,read_product_version; source=read_product_version(pathlib.Path(".")); requested=os.environ["VERSION"].strip(); assert not requested or normalize_version(requested) == source, f"requested version {requested} does not match source {source}"; print(normalize_version(requested) if requested else source)')
+          echo "version: $resolved"
+          printf 'version=%s\n' "$resolved" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux packaging and Qt libraries
         if: runner.os == 'Linux'
@@ -123,6 +133,8 @@ jobs:
           python -m pytest \
             tests/test_scripts/test_native_installer_build.py \
             tests/test_scripts/test_native_installer_workflow.py \
+            tests/test_scripts/test_build_portable_archive.py \
+            tests/test_scripts/test_publish_release_assets.py \
             tests/test_scripts/test_ci_annotations.py \
             tests/test_packaging_tools \
             -q -ra 2>&1 | tee "$RUNNER_TEMP/contract-tests.log"
@@ -172,6 +184,7 @@ jobs:
           fi
 
       - name: Build native installer and integrity metadata
+        if: ${{ matrix.installer }}
         shell: bash
         env:
           APP_PATH_TEMPLATE: ${{ matrix.app_path }}
@@ -183,7 +196,7 @@ jobs:
             --version "${{ steps.release.outputs.version }}" \
             --target "${{ matrix.target }}" \
             --app-path "$app_path" \
-            --output-dir "dist/native/${{ matrix.target }}" \
+            --output-dir "dist/native/${{ matrix.key }}" \
             --source-revision "$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/installer.log"
           status="${PIPESTATUS[0]}"
           set -e
@@ -194,10 +207,11 @@ jobs:
           fi
 
       - name: Validate package integrity metadata
+        if: ${{ matrix.installer }}
         shell: bash
         run: |
           set +e
-          python -c 'import hashlib,json,pathlib; root=pathlib.Path("dist/native/${{ matrix.target }}"); m=json.loads((root/"artifact-manifest.json").read_text("utf-8")); p=root/m["artifact"]; digest=hashlib.sha256(p.read_bytes()).hexdigest(); assert p.is_file(); assert digest==m["sha256"]; assert (root/"SHA256SUMS").read_text("utf-8")==f"{digest}  {p.name}\n"; assert m["signed"] is False' 2>&1 | tee "$RUNNER_TEMP/integrity.log"
+          python -c 'import hashlib,json,pathlib; root=pathlib.Path("dist/native/${{ matrix.key }}"); m=json.loads((root/"artifact-manifest.json").read_text("utf-8")); p=root/m["artifact"]; digest=hashlib.sha256(p.read_bytes()).hexdigest(); assert p.is_file(); assert digest==m["sha256"]; assert (root/"SHA256SUMS").read_text("utf-8")==f"{digest}  {p.name}\n"; assert m["signed"] is False' 2>&1 | tee "$RUNNER_TEMP/integrity.log"
           status="${PIPESTATUS[0]}"
           set -e
           if [ "$status" -ne 0 ]; then
@@ -207,13 +221,13 @@ jobs:
           fi
 
       - name: Install, launch and uninstall Debian package
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.installer
         shell: bash
         run: |
           # 安装、启动、卸载依次进行，任何一步失败就把输出写进注解，再以那一行的退出码退出。
           set +e
           {
-            sudo dpkg --install "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-linux-x86_64.deb" \
+            sudo dpkg --install "dist/native/${{ matrix.key }}/EasyQC-${{ steps.release.outputs.version }}-linux-x86_64.deb" \
               && /usr/bin/easyqc --help \
               && sudo dpkg --remove easyqc
           } 2>&1 | tee "$RUNNER_TEMP/install-launch.log"
@@ -226,10 +240,10 @@ jobs:
           fi
 
       - name: Install, launch and uninstall Windows setup
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.installer
         shell: pwsh
         run: |
-          $setup = "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-windows-x86_64-setup.exe"
+          $setup = "dist/native/${{ matrix.key }}/EasyQC-${{ steps.release.outputs.version }}-windows-x86_64-setup.exe"
           $log = Join-Path $env:RUNNER_TEMP 'easyqc-inno-install.log'
           try {
             $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/LOG=$log" -Wait -PassThru
@@ -262,7 +276,7 @@ jobs:
           }
 
       - name: Mount and inspect macOS disk image
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.installer
         shell: bash
         run: |
           mountpoint="$RUNNER_TEMP/easyqc-dmg-mount"
@@ -275,7 +289,7 @@ jobs:
             # hdiutil 的选项都是单横线：--mountpoint 会报 unknown option（运行 #9）。
             hdiutil attach -readonly -nobrowse \
               -mountpoint "$mountpoint" \
-              "dist/native/${{ matrix.target }}/EasyQC-${{ steps.release.outputs.version }}-macos-arm64.dmg" \
+              "dist/native/${{ matrix.key }}/EasyQC-${{ steps.release.outputs.version }}-macos-arm64.dmg" \
               && "$mountpoint/EasyQC.app/Contents/MacOS/EasyQC" --help \
               && hdiutil detach "$mountpoint"
           } 2>&1 | tee "$RUNNER_TEMP/dmg-check.log"
@@ -288,21 +302,140 @@ jobs:
           fi
           trap - EXIT
 
+      - name: Build portable archive
+        shell: bash
+        env:
+          APP_PATH_TEMPLATE: ${{ matrix.app_path }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          app_path="${APP_PATH_TEMPLATE/VERSION/${{ steps.release.outputs.version }}}"
+          variant_args=()
+          if [ -n "$VARIANT" ]; then variant_args=(--variant "$VARIANT"); fi
+          # 解压即用的压缩包：冻结出来的程序原样打进去，另附一份说明。输出留底，失败时写进注解。
+          set +e
+          python scripts/build_portable_archive.py \
+            --version "${{ steps.release.outputs.version }}" \
+            --target "${{ matrix.target }}" \
+            "${variant_args[@]}" \
+            --app-path "$app_path" \
+            --output-dir "dist/native/${{ matrix.key }}/portable" \
+            --source-revision "$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/portable.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/portable.log" \
+              --title "Portable archive failed" --tail 60 || true
+            exit "$status"
+          fi
+
+      - name: Verify portable archive on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # 解压到一个带空格和中文的新目录，把解压出来的目录设成只读再启动：证明这个包放到哪都能跑、
+          # 不往自己的目录里写。符号链接的数目要和解压前一样——链接被解开成副本，包就不是验证过的那棵树了。
+          archive=(dist/native/${{ matrix.key }}/portable/EasyQC-*.zip)
+          if [ "${#archive[@]}" -ne 1 ]; then echo "expected one portable archive, found ${#archive[@]}" >&2; exit 1; fi
+          where="$RUNNER_TEMP/解压 检查"
+          mkdir -p "$where"
+          set +e
+          {
+            unzip -q "${archive[0]}" -d "$where" &&
+              links_in_archive=$(python -c 'import stat,sys,zipfile; print(sum(1 for i in zipfile.ZipFile(sys.argv[1]).infolist() if stat.S_ISLNK(i.external_attr >> 16)))' "${archive[0]}") &&
+              links_after_unpack=$(find "$where/EasyQC" -type l | wc -l) &&
+              echo "symbolic links: $links_in_archive in the archive, $links_after_unpack after unpacking" &&
+              [ "$links_in_archive" = "$links_after_unpack" ] &&
+              chmod -R a-w "$where/EasyQC" &&
+              "$where/EasyQC/EasyQC" --help > "$RUNNER_TEMP/portable-help.out" 2> "$RUNNER_TEMP/portable-help.err" &&
+              grep -q "EasyQC" "$RUNNER_TEMP/portable-help.out" &&
+              echo "✓ the archive starts from a read-only folder after unpacking"
+          } 2>&1 | tee "$RUNNER_TEMP/portable-check.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          chmod -R u+w "$where/EasyQC" || true
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/portable-check.log" \
+              --title "Portable archive check failed" --tail 60 || true
+            exit "$status"
+          fi
+
+      - name: Verify portable archive on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # 用 ditto 解压（访达的“归档实用工具”用的就是它），核对 .app 的签名还在，再启动一遍；
+          # 命令行的 unzip 也解一次、启动一遍。任何一步失败就把输出写进注解。
+          archive=(dist/native/${{ matrix.key }}/portable/EasyQC-*.zip)
+          if [ "${#archive[@]}" -ne 1 ]; then echo "expected one portable archive, found ${#archive[@]}" >&2; exit 1; fi
+          where="$RUNNER_TEMP/解压 检查"
+          mkdir -p "$where/ditto" "$where/unzip"
+          app="$where/ditto/EasyQC/EasyQC.app"
+          set +e
+          {
+            ditto -x -k "${archive[0]}" "$where/ditto" &&
+              if codesign --display "$app" >/dev/null 2>&1; then codesign --verify --deep --strict "$app"; else echo "the bundle is not signed: nothing to verify"; fi &&
+              "$app/Contents/MacOS/EasyQC" --help > "$RUNNER_TEMP/portable-help.out" 2> "$RUNNER_TEMP/portable-help.err" &&
+              grep -q "EasyQC" "$RUNNER_TEMP/portable-help.out" &&
+              unzip -q "${archive[0]}" -d "$where/unzip" &&
+              "$where/unzip/EasyQC/EasyQC.app/Contents/MacOS/EasyQC" --help > "$RUNNER_TEMP/portable-help-2.out" 2>&1 &&
+              grep -q "EasyQC" "$RUNNER_TEMP/portable-help-2.out" &&
+              echo "✓ the archive starts after unpacking with ditto and with unzip"
+          } 2>&1 | tee "$RUNNER_TEMP/portable-check.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/portable-check.log" \
+              --title "Portable archive check failed" --tail 60 || true
+            exit "$status"
+          fi
+
+      - name: Verify portable archive on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem -Path "dist/native/${{ matrix.key }}/portable" -Filter "EasyQC-*.zip")
+          if ($archives.Count -ne 1) { throw "expected one portable archive, found $($archives.Count)" }
+          # 解压到一个带空格和中文的新目录再启动，证明这个包放到哪都能跑。
+          $where = Join-Path $env:RUNNER_TEMP "解压 检查"
+          try {
+            Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $where
+            $app = Join-Path $where "EasyQC\EasyQC.exe"
+            # 同安装后的启动检查：窗口程序要用 Start-Process 等它结束、读 ExitCode。
+            $helpOut = Join-Path $env:RUNNER_TEMP "portable-help.out"
+            $helpErr = Join-Path $env:RUNNER_TEMP "portable-help.err"
+            $process = Start-Process -FilePath $app -ArgumentList '--help' -Wait -PassThru -RedirectStandardOutput $helpOut -RedirectStandardError $helpErr
+            if ($process.ExitCode -ne 0) {
+              throw "Unpacked EasyQC --help failed: exit code $($process.ExitCode): $(Get-Content -LiteralPath $helpErr -Raw)"
+            }
+            $helpText = Get-Content -LiteralPath $helpOut -Raw
+            if (-not $helpText -or $helpText -notmatch "easyqc") {
+              throw "Unpacked EasyQC --help printed nothing about EasyQC: $helpText"
+            }
+            Write-Host "the archive starts after unpacking"
+          }
+          catch {
+            $report = @("scripts/ci_annotations.py", "--title", "Portable archive check failed", "--tail", "60", "--line", $_.Exception.Message)
+            python @report
+            throw
+          }
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ always() }}
         with:
-          name: EasyQC-${{ steps.release.outputs.version }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: dist/native/${{ matrix.target }}/
+          # 名字里不带“这是第几次尝试”：重跑失败的任务之后，发布任务才找得到其余平台早先上传的产物
+          # （第 15 次运行的第 4 次尝试就因为带了编号而一个都找不到）；重跑的那一行用 overwrite 换掉自己的旧产物。
+          name: EasyQC-${{ steps.release.outputs.version }}-${{ matrix.key }}-${{ github.run_id }}
+          path: dist/native/${{ matrix.key }}/
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
-  # 运行的 Artifacts 30 天后过期；用户手册让人到 Releases 页面取安装包。三个平台都
-  # 构建并安装验证通过之后，把安装包、校验和和清单挂到这次推送的标签的 Release 上。
-  # 手动触发的运行不发布。只有这一个任务有写权限。
+  # 运行的 Artifacts 30 天后过期；用户手册让人到 Releases 页面取安装包。所有平台都构建并验证通过
+  # 之后，把开箱即用的压缩包、安装包、校验和和清单挂到 Release 上：推送版本标签时挂到那个标签的
+  # Release；手动运行时挂到固定的“最新构建”（预发布），每次覆盖。只有这一个任务有写权限。
   publish:
     name: Attach the installers to the release
     needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -313,26 +446,28 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: EasyQC-*-linux-x86_64-${{ github.run_id }}-${{ github.run_attempt }}
-          path: release/linux-x86_64
+          pattern: EasyQC-*-linux-x86_64-ubuntu-22.04-${{ github.run_id }}
+          path: release/linux-x86_64-ubuntu-22.04
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: EasyQC-*-windows-x86_64-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: EasyQC-*-windows-x86_64-${{ github.run_id }}
           path: release/windows-x86_64
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          pattern: EasyQC-*-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: EasyQC-*-macos-arm64-${{ github.run_id }}
           path: release/macos-arm64
 
       - name: Attach the installers to the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # 推送标签时就是那个标签；手动运行时是固定的 latest-build。
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest-build' }}
         run: |
-          # 脚本先核对每个安装包与随它构建的校验和、清单一致，再发布；任何不符都以非零状态退出。
+          # 脚本先核对每个文件与随它构建的校验和、清单一致，再发布；任何不符都以非零状态退出。
           # 失败时把输出写进注解（工作流日志要登录且有管理权限才能读）；脚本的报错里不含令牌。
           set +e
-          python3 scripts/publish_release_assets.py --tag "$GITHUB_REF_NAME" --directory release \
+          python3 scripts/publish_release_assets.py --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --directory release \
             2>&1 | tee "$RUNNER_TEMP/publish.log"
           status="${PIPESTATUS[0]}"
           set -e
