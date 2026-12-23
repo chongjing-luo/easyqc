@@ -23,7 +23,7 @@ demodata 有五名被试（`001`–`005`），每人一次扫描：一个 T1 结
 │   └── 001/rest/reg/mean_func2norm.nii.gz     配准到结构像的平均功能像
 ├── HCP_DIR/             标准空间的结果
 │   └── 001/MNINonLinear/…
-└── SFCSFA/              功能连接结果
+└── SFC/                 功能连接结果
     ├── 001_rest01/wholemaps.dscalar.nii
     └── sfc_isyb.csv     每个功能像一行的指标，其中 fd_mean 是平均头动
 ```
@@ -42,12 +42,12 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 
 数据处理是一环扣一环的，质控也要按同样的顺序，前一步不合格的，后一步不用看：
 
-| 顺序 | 模块 | 看什么 | 检查哪些条目 | 不合格意味着 |
-|---|---|---|---|---|
-| 1 | `anatomy` | T1 原图：头动、伪影、覆盖范围 | 5 个结构像 | 后面的结果都不可靠 |
-| 2 | `skullstrip` | 脑掩膜有没有缺脑、残留颅骨 | 5 个结构像 | 皮层重建可能出错 |
-| 3 | `reconstruction` | 白质面和软膜面贴不贴合 | 5 个结构像 | 不能做皮层分析 |
-| 4 | `coregistration` | 功能像和结构像对没对上 | **重建合格**的功能像 | 功能像的信号对不到正确的位置 |
+| 顺序 | 模块               | 看什么                        | 检查哪些条目               | 不合格意味着                 |
+| ---- | ------------------ | ----------------------------- | -------------------------- | ---------------------------- |
+| 1    | `anatomy`        | T1 原图：头动、伪影、覆盖范围 | 5 个结构像                 | 后面的结果都不可靠           |
+| 2    | `skullstrip`     | 脑掩膜有没有缺脑、残留颅骨    | 5 个结构像                 | 皮层重建可能出错             |
+| 3    | `reconstruction` | 白质面和软膜面贴不贴合        | 5 个结构像                 | 不能做皮层分析               |
+| 4    | `coregistration` | 功能像和结构像对没对上        | **重建合格**的功能像 | 功能像的信号对不到正确的位置 |
 
 一项检查一个模块，是因为它们要用不同的软件、不同的视图，合格标准也不同。
 
@@ -57,14 +57,13 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 
 1. “项目管理”页点“新建项目”，名称 `demo`，位置选 `/data/ISYB`。
 2. 到“常量设置”页，逐个添加：
-
-   | 常量名 | 值 | 用在哪里 |
-   |---|---|---|
-   | `data_dir` | `{project_dir}/..` | 数据的根目录，后面三个从它写起 |
-   | `bids_dir` | `{data_dir}/BIDS` | 生成名单、看原图 |
-   | `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | 颅骨剥离、皮层重建、配准 |
-   | `ccs_dir` | `{data_dir}/CCS_DIR` | 配准 |
-   | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL` | MRIcroGL 程序的完整路径，填你电脑上的 |
+   | 常量名           | 值                          | 用在哪里                              |
+   | ---------------- | --------------------------- | ------------------------------------- |
+   | `data_dir`     | `{project_dir}/..`        | 数据的根目录，后面三个从它写起        |
+   | `bids_dir`     | `{data_dir}/BIDS`         | 生成名单、看原图                      |
+   | `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | 颅骨剥离、皮层重建、配准              |
+   | `ccs_dir`      | `{data_dir}/CCS_DIR`      | 配准                                  |
+   | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL`  | MRIcroGL 程序的完整路径，填你电脑上的 |
 
 `{project_dir}` 代表项目所在的文件夹 `/data/ISYB/easyqc_demo`，它的上一级就是数据目录。“实际值”一栏应当显示 `/data/ISYB/BIDS` 等。数据不和项目放在一起时，`data_dir` 直接填完整路径。
 
@@ -98,11 +97,11 @@ print(len(df), "rows")
 
 点“读取并预览”（Ctrl+Enter）。运行输出是 `10 rows`，弹出的预览窗口里是这张表：
 
-| easyqcid | subses | mod | moddir | run | fsrecon_dir | bids_path |
-|---|---|---|---|---|---|---|
-| 001_anat01 | 001 | anat | anat | 01 | 001 | sub-001/anat/sub-001_T1w.nii.gz |
-| 001_rest01 | 001 | func | rest | 01 |  | sub-001/func/sub-001_task-rest_bold.nii.gz |
-| 002_anat01 | 002 | anat | anat | 01 | 002 | sub-002/anat/sub-002_T1w.nii.gz |
+| easyqcid   | subses | mod  | moddir | run | fsrecon_dir | bids_path                                  |
+| ---------- | ------ | ---- | ------ | --- | ----------- | ------------------------------------------ |
+| 001_anat01 | 001    | anat | anat   | 01  | 001         | sub-001/anat/sub-001_T1w.nii.gz            |
+| 001_rest01 | 001    | func | rest   | 01  |             | sub-001/func/sub-001_task-rest_bold.nii.gz |
+| 002_anat01 | 002    | anat | anat   | 01  | 002         | sub-002/anat/sub-002_T1w.nii.gz            |
 
 ![用代码生成名单](images/example-list.png)
 
@@ -114,7 +113,7 @@ print(len(df), "rows")
 
 头动不用人看，流程已经算好了。把它作为一列并进名单，以后可以用来筛选和做决定：
 
-1. 来源选“文件”，选 `/data/ISYB/SFCSFA/sfc_isyb.csv`，点“读取并预览”。表里 5 行 20 列，每个功能像一行。看一眼就可以关掉预览窗口。
+1. 来源选“文件”，选 `/data/ISYB/SFC/sfc_isyb.csv`，点“读取并预览”。表里 5 行 20 列，每个功能像一行。看一眼就可以关掉预览窗口。
 2. “写入方式”保持“合并列”。
 3. 匹配列设成 `easyqcid = rest`：这张表里，编号写在 `rest` 列。
 4. 点“写入的列”，先点“全不选”，再只勾选 `fd_mean`。
@@ -130,13 +129,13 @@ print(len(df), "rows")
 
 “质控模块”页点“新建模块”：
 
-| 设置 | 填什么 |
-|---|---|
-| 名称、显示标签 | `anatomy`、`T1 原图` |
-| 质控员 | 你的代号，这里用 `rater1` |
-| 筛选 | `mod` 等于 `anat` |
-| 评分项 | `Quality`，选项 `Poor,Fair,Good` |
-| 标签 | `Motion`、`Artifact` |
+| 设置           | 填什么                               |
+| -------------- | ------------------------------------ |
+| 名称、显示标签 | `anatomy`、`T1 原图`             |
+| 质控员         | 你的代号，这里用 `rater1`          |
+| 筛选           | `mod` 等于 `anat`                |
+| 评分项         | `Quality`，选项 `Poor,Fair,Good` |
+| 标签           | `Motion`、`Artifact`             |
 
 在命令组一行点“调试”，输入命令：
 
@@ -182,19 +181,19 @@ freeview -layout 4 -viewsize 900 800 -viewport coronal -zoom 1.5 \
 
 ## 10.6 让配准模块只看重建合格的
 
-配准模块检查功能像，但命令要用到结构像的重建目录，筛选要用到结构像的评分，而这两样都在**另一行**上。“结果关联”把它们带过来。
+配准模块检查功能像，但命令要用到结构像的重建目录，筛选要用到结构像的评分，而这两样都在**另一行**上。“结果关联”把它们带过来（原理和全部规则见 [8.5 节](08-results.md#85-结果关联在一行里用到另一行的数据)）。
 
 在“质控总名单”页点“结果关联”，“添加规则”：
 
-| 设置 | 填什么 |
-|---|---|
-| 名称 | `anat` |
-| 来源筛选 | `mod` 等于 `anat` |
-| 目标筛选 | `mod` 等于 `func` |
-| 对接变量 | `subses = subses` |
+| 设置           | 填什么                                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------- |
+| 名称           | `anat`                                                                                              |
+| 来源筛选       | `mod` 等于 `anat`                                                                                 |
+| 目标筛选       | `mod` 等于 `func`                                                                                 |
+| 对接变量       | `subses = subses`                                                                                   |
 | 带到目标行的列 | `reconstruction.rater1.score1`，新列名 `anat_white`；`fsrecon_dir`，新列名 `anat_fsrecon_dir` |
 
-底部显示目标组 5 行都对上来源组，点“应用”。现在 `003_rest01` 这一行的 `anat_white` 是 1，其余功能像是 3 或 4。以后重评结构像，这里会跟着变。
+对接变量下面显示目标组 5 行都对上来源组，点“应用”。现在 `003_rest01` 这一行的 `anat_white` 是 1，其余功能像是 3 或 4。以后重评结构像，这里会跟着变。
 
 新建模块 `coregistration`，评分项 `coregistration`，选项 `0-4`，标签 `Signal dropout`，筛选设两个条件，“满足全部”：
 
@@ -228,7 +227,6 @@ freeview -layout 4 -viewsize 900 800 -viewport axial -zoom 1.5 \
    ```text
    MAX(VALUE([reconstruction.rater1.score1]), VALUE([reconstruction_r2.rater2.score1])) - MIN(VALUE([reconstruction.rater1.score1]), VALUE([reconstruction_r2.rater2.score1]))
    ```
-
 4. 分差大于等于 2 的一起重看，把结论写进工作日志，标准有歧义的地方改清楚。
 
 条目多时，用“新增列 › 评分者分配”把任务随机分给几个人（[7.7 节](07-run-qc.md)）。
@@ -249,13 +247,13 @@ IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([coregistration.rater1.score1], "
 
 按上面的评分，结果是：
 
-| easyqcid | fd_mean | anat_white | coregistration.rater1.score1 | final |
-|---|---|---|---|---|
-| 001_rest01 | 0.063 | 4 | 4 | include |
-| 002_rest01 | 0.097 | 3 | 3 | include |
-| 003_rest01 | 0.108 | 1 |  | exclude |
-| 004_rest01 | 0.085 | 4 | 1 | exclude |
-| 005_rest01 | 0.115 | 3 | 3 | include |
+| easyqcid   | fd_mean | anat_white | coregistration.rater1.score1 | final   |
+| ---------- | ------- | ---------- | ---------------------------- | ------- |
+| 001_rest01 | 0.063   | 4          | 4                            | include |
+| 002_rest01 | 0.097   | 3          | 3                            | include |
+| 003_rest01 | 0.108   | 1          |                              | exclude |
+| 004_rest01 | 0.085   | 4          | 1                            | exclude |
+| 005_rest01 | 0.115   | 3          | 3                            | include |
 
 ![质控结果和最终决定](images/example-results.png)
 
@@ -271,29 +269,29 @@ IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([coregistration.rater1.score1], "
 
 用同一份数据配好的项目随数据一起发布，和数据在同一个文件夹里：
 
-| 系统 | 导入哪个文件夹 | MRIcroGL 的路径 |
-|---|---|---|
+| 系统  | 导入哪个文件夹        | MRIcroGL 的路径                                               |
+| ----- | --------------------- | ------------------------------------------------------------- |
 | Linux | `easyqc_ISYB_linux` | `/opt/MRIcroGL/MRIcroGL`，装在别处时改常量 `mricrogl_dir` |
-| macOS | `easyqc_ISYB_mac` | `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL` |
+| macOS | `easyqc_ISYB_mac`   | `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`        |
 
 在“项目管理”页用“导入项目”打开就能用，数据路径从项目所在的位置算起，不用改。看图的软件要自己装；没装的，对应的模块打不开图。两个项目只有上面这一处不同，本书合称 `easyqc_ISYB`。它比 `demo` 多了几种用法，第 6 章逐个讲解：
 
-| 想看 | 打开哪个模块 |
-|---|---|
-| 皮层按脑区上色，三项一起评 | `reconstruction`（[6.2 节](06-viewers.md)） |
-| 一条同时打开两个软件 | `AnatAll`（[6.4 节](06-viewers.md)） |
+| 想看                             | 打开哪个模块                                     |
+| -------------------------------- | ------------------------------------------------ |
+| 皮层按脑区上色，三项一起评       | `reconstruction`（[6.2 节](06-viewers.md)）     |
+| 一条同时打开两个软件             | `AnatAll`（[6.4 节](06-viewers.md)）            |
 | wb_view 用保存好的布局打开每一条 | `CoregistrationHCP2`（[6.5 节](06-viewers.md)） |
-| 在标准皮层上看功能连接的结果 | `openSFA`（[6.5 节](06-viewers.md)） |
-| 不看图，只检查文件齐不齐 | `openCCS_DIR` 等三个（[6.9 节](06-viewers.md)） |
+| 在标准皮层上看功能连接的结果     | `openSFC`（[6.5 节](06-viewers.md)）            |
+| 不看图，只检查文件齐不齐         | `openCCS_DIR` 等三个（[6.9 节](06-viewers.md)） |
 
 ## 10.10 换成自己的数据
 
-| 要改的 | 怎样改 |
-|---|---|
-| 常量 | 换成自己的目录和程序路径 |
-| 名单代码 | 改 `glob` 的模式和拆文件名的几行。有多个访视或 run 时，把 `ses`、`run` 也写进 `easyqcid`，保证不重复 |
-| 模块的命令 | 路径中不同的部分。先在终端里对一条试通，再换成占位符 |
-| 评分标准 | 正式开始前，先用 20 条左右试评、讨论，定下来以后不再改 |
-| 最终规则 | 公式里的列名和阈值 |
+| 要改的     | 怎样改                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------ |
+| 常量       | 换成自己的目录和程序路径                                                                                     |
+| 名单代码   | 改 `glob` 的模式和拆文件名的几行。有多个访视或 run 时，把 `ses`、`run` 也写进 `easyqcid`，保证不重复 |
+| 模块的命令 | 路径中不同的部分。先在终端里对一条试通，再换成占位符                                                         |
+| 评分标准   | 正式开始前，先用 20 条左右试评、讨论，定下来以后不再改                                                       |
+| 最终规则   | 公式里的列名和阈值                                                                                           |
 
 模块可以从 `demo` 或 `easyqc_ISYB` 导出，再导入自己的项目（[5.10 节](05-modules.md)），不必重新配置。

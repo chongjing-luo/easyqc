@@ -43,7 +43,7 @@
 | 只看功能像 | `mod` 等于 `func` |
 | 头动大的重点看 | `fd_mean` 大于 `0.5`（MRIQC 的指标先导入名单） |
 | 分给自己的 | `rater` 包含 `rater1`（[7.7 节](07-run-qc.md)） |
-| 结构像评过、而且合格的功能像 | 用结果关联带过来的列（[8.5 节](08-results.md)） |
+| 结构像评过、而且合格的功能像 | 结果关联带过来的评分，例如 `anat_skullstriping_score1` 属于 `2`、`3`、`4`（[8.5 节](08-results.md#85-结果关联在一行里用到另一行的数据)） |
 
 - 每次启动质控时按**当时的名单**重新筛选，名单加了新条目就会包含进来。
 - “查看筛选名单”随时看筛出来的是哪些。
@@ -223,17 +223,17 @@ gl.loadimage("${subjects_dir}/${subses}/mri/orig/001.mgz")
 | 2 | 环境文件 | 一个现成脚本的路径，例如实验室统一的 `/opt/lab/env.sh` |
 | 3 | 代码 | 自己写的 `export`、`source`、`module load` |
 
-三项按顺序执行，后面的覆盖前面的。代码的写法：
+三项按顺序执行，后面的覆盖前面的。代码在 Linux、macOS 上和 `~/.bashrc` 里的写法一样：
 
 ```bash
-# Linux、macOS：和 ~/.bashrc 里的写法一样
 export FREESURFER_HOME=/opt/freesurfer
 export PATH="$FREESURFER_HOME/bin:$PATH"
 module load fsl
 ```
 
+在 Windows 上是批处理的写法，运行另一个批处理文件前要写 `call`：
+
 ```bat
-rem Windows：批处理的写法；运行另一个批处理文件前要写 call
 set "PATH=D:\MRIcroGL;%PATH%"
 call D:\miniconda3\condabin\conda.bat activate fsleyes
 ```

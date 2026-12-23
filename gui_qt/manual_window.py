@@ -11,7 +11,7 @@ not part of the manual, open in the system browser.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -21,6 +21,7 @@ from PySide6.QtGui import (
     QFont,
     QImage,
     QKeySequence,
+    QPainter,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
@@ -63,6 +64,13 @@ from gui_qt.i18n import (
     protect_user_text,
 )
 from gui_qt.icons import glyph_icon
+from gui_qt.manual_code import (
+    BUTTON_SPACE,
+    CODE_PADDING,
+    INLINE_CODE,
+    CodeCopier,
+    is_code,
+)
 from gui_qt.theme import PALETTE, code_font, set_button_role, tool_icon
 
 MANUAL_GEOMETRY_KEY = "manual/geometry"
@@ -100,6 +108,12 @@ class ManualBrowser(QTextBrowser):
         # The heading that was asked for, and where the page stood then: near
         # the end of a page a heading cannot be scrolled up to the top.
         self._aim = ("", -1)
+        self._pressed = QPoint()
+        self.copier = CodeCopier(self, PAGE_MARGIN)
+        self.verticalScrollBar().valueChanged.connect(self._place_copy_buttons)
+        self.document().documentLayout().documentSizeChanged.connect(
+            self._place_copy_buttons
+        )
         self.anchorClicked.connect(self.follow)
         self.sourceChanged.connect(self._source_changed)
         self.verticalScrollBar().valueChanged.connect(self._scrolled)
@@ -146,6 +160,7 @@ class ManualBrowser(QTextBrowser):
     def loadResource(self, kind: int, url: QUrl):  # noqa: N802 - Qt override
         if kind == QTextDocument.ResourceType.MarkdownResource:
             self._loaded = True
+            self.copier.clear()
             self.path = self.page_path(url)
             try:
                 return self.manual.text(self.path)
@@ -222,6 +237,7 @@ class ManualBrowser(QTextBrowser):
             self._style_block(block, level, slug)
             block = block.next()
         cursor.endEditBlock()
+        self.copier.rebuild()
 
     def _style_block(self, block, level: int, slug: str) -> None:
         cursor = QTextCursor(block)
@@ -231,7 +247,7 @@ class ManualBrowser(QTextBrowser):
         shape = QTextBlockFormat()
         letters = QTextCharFormat()
         body = max(self.fontInfo().pixelSize(), 13)
-        code = _is_code(block)
+        code = is_code(block)
         if level:
             size = round(body * _HEADING_SCALE.get(level, 1.0))
             shape.setTopMargin(0 if level == 1 else size * 1.3)
@@ -243,14 +259,17 @@ class ManualBrowser(QTextBrowser):
                 letters.setAnchor(True)
                 letters.setAnchorNames([slug])
         elif code:
-            first = not _is_code(block.previous())
-            last = not _is_code(block.next())
-            shape.setBackground(QColor(PALETTE["surface_sunken"]))
+            first = not is_code(block.previous())
+            last = not is_code(block.next())
+            # The background is drawn behind the whole block, see paintEvent.
             shape.setNonBreakableLines(False)
-            shape.setLeftMargin(0)
-            shape.setTopMargin(8 if first else 0)
-            shape.setBottomMargin(12 if last else 0)
-            shape.setTextIndent(10)
+            shape.setLeftMargin(CODE_PADDING)
+            shape.setRightMargin(CODE_PADDING + (BUTTON_SPACE if first else 0))
+            shape.setTopMargin(4 + CODE_PADDING if first else 0)
+            shape.setBottomMargin(14 + CODE_PADDING if last else 0)
+            shape.setLineHeight(
+                130, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value
+            )
             letters.setFontFamilies(code_font().families())
             letters.setFontPointSize(self._points(max(body - 1, 12)))
         elif cursor.currentTable() is not None:
@@ -303,6 +322,7 @@ class ManualBrowser(QTextBrowser):
             if given.fontFixedPitch() or _is_fixed(given):
                 wanted.setFontFamilies(code_font().families())
                 wanted.setBackground(QColor(PALETTE["surface_sunken"]))
+                wanted.setProperty(INLINE_CODE, True)
                 if not block.blockFormat().headingLevel():
                     wanted.setFontPointSize(self._points(max(body - 1, 12)))
             if given.isAnchor() and given.anchorHref():
@@ -354,6 +374,42 @@ class ManualBrowser(QTextBrowser):
             self.setLineWrapColumnOrWidth(width)
             self._refit_images()
         super().resizeEvent(event)
+        self.copier.place()
+
+    # ----------------------------------------------------------- copying code
+    @Slot()
+    def _place_copy_buttons(self) -> None:
+        self.copier.place()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        painter = QPainter(self.viewport())
+        self.copier.paint(painter)
+        painter.end()
+        super().paintEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._pressed = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().mouseMoveEvent(event)
+        if not event.buttons():
+            self.copier.hover(event.position().toPoint())
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().mouseReleaseEvent(event)
+        point = event.position().toPoint()
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and point == self._pressed
+            and not self.textCursor().hasSelection()
+        ):
+            self.copier.click(point)
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802 - Qt override
+        if event.type() == QEvent.Type.ToolTip and self.copier.explain(event):
+            return True
+        return super().viewportEvent(event)
 
     def _refit_images(self) -> None:
         document = self.document()
@@ -404,15 +460,6 @@ class ManualBrowser(QTextBrowser):
         if reached != self.section:
             self.section = reached
             self.sectionReached.emit()
-
-
-def _is_code(block) -> bool:
-    if not block.isValid():
-        return False
-    shape = block.blockFormat()
-    return shape.hasProperty(QTextFormat.Property.BlockCodeFence) or shape.hasProperty(
-        QTextFormat.Property.BlockCodeLanguage
-    )
 
 
 def _is_fixed(given: QTextCharFormat) -> bool:
@@ -824,6 +871,11 @@ class QtManualWindow(QMainWindow):
         self.search_edit.setPlaceholderText(self.language.tr("manual.search"))
         self._show_fold_button()
         self._show_navigation_button()
+        self.browser.copier.set_texts(
+            self.language.tr("manual.copy"),
+            self.language.tr("manual.copied"),
+            self.language.tr("manual.copy.click"),
+        )
         self.feedback_button.setText(self.language.tr("manual.feedback"))
         self.feedback_button.setToolTip(self.language.tr("manual.feedback.tooltip"))
         for button, key in (

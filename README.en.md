@@ -20,6 +20,7 @@ Visual QC is often held together by a script, a spreadsheet and a folder of scre
 - **One command opens every item.** You write placeholders, and each item fills in its own paths. The window, contrast and colors are the same every time.
 - **One module per check.** Raw image quality, skull stripping, surface reconstruction and coregistration each have their own list, rating items and viewer command.
 - **Ratings keep their origin.** Each rating is a file that also holds the command that ran, the software version, the time and every later change. A journal records how the list was made.
+- **Checks build on each other.** The row of a functional image can use the ratings and paths of the structural image from the same scan: skip scans whose reconstruction failed, and let the coregistration command find the matching T1 image. EasyQC calls this a result association.
 - **Several raters.** Their ratings are stored apart and shown side by side.
 - **Your data stays with you.** Lists are CSV files and ratings are JSON files. There is no database, no network access and no upload.
 

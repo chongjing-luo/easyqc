@@ -295,6 +295,16 @@ QWidget#manualPage, QTextBrowser#manualBrowser {
     color: $text;
     border: none;
 }
+QToolButton#manualCopyButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+}
+QToolButton#manualCopyButton:hover {
+    background: $surface;
+    border-color: $border;
+}
 QFrame#manualBar {
     background: $surface;
     border: none;

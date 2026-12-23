@@ -355,3 +355,100 @@ def test_the_main_window_opens_one_documentation_window(qtbot, tmp_path: Path) -
     window.close()
     assert window.manual_window is None and not manual.isVisible()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+# ------------------------------------------------------------- copying code
+def _fenced(text: str) -> list[str]:
+    """The code blocks of a Markdown text, also those inside a list."""
+
+    blocks, lines, indent = [], None, 0
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            if lines is None:
+                lines, indent = [], len(line) - len(line.lstrip())
+            else:
+                blocks.append("\n".join(lines))
+                lines = None
+        elif lines is not None:
+            lines.append(line[indent:])
+    return blocks
+
+
+def test_every_code_block_can_be_copied_as_it_is_written(window) -> None:
+    total = 0
+    for page in window.pages():
+        window.browser.show_page(page.path)
+        copied = []
+        for item in window.browser.copier.blocks:
+            item.button.click()
+            copied.append(QApplication.clipboard().text())
+        assert copied == _fenced(window.manual.text(page.path)), page.path
+        total += len(copied)
+    assert total > 60
+
+
+def test_the_copy_button_stays_at_the_corner_of_its_code(window, qtbot) -> None:
+    browser = window.browser
+    browser.show_page(f"{MANUAL_DIRECTORY}/10-worked-example.md")
+    for width, value in ((1100, 0), (1100, 900), (760, 900), (1100, 2000)):
+        window.resize(width, 700)
+        qtbot.waitUntil(lambda: window.width() == width)
+        browser.verticalScrollBar().setValue(value)
+        for item in browser.copier.blocks:
+            area = item.area.translated(0, -browser.verticalScrollBar().value())
+            assert area.contains(item.button.geometry()), (width, value)
+            # The code of the first line ends before the button.
+            line = browser.document().findBlock(item.first).layout().lineAt(0)
+            assert line.x() + line.width() <= item.button.x()
+
+
+def test_the_button_says_that_the_code_was_copied(window, qtbot) -> None:
+    window.browser.show_page(f"{MANUAL_DIRECTORY}/05-modules.md")
+    button = window.browser.copier.blocks[0].button
+    assert button.toolTip() == "复制这段代码"
+    button.click()
+    assert button.toolTip() == "已复制"
+    qtbot.waitUntil(lambda: button.toolTip() == "复制这段代码", timeout=4000)
+    get_or_create_language_controller().set_language("en")
+    assert window.browser.copier.blocks[0].button.toolTip() == "Copy this code"
+
+
+def _middle_of(browser, text: str) -> QPoint:
+    """Bring ``text`` into view and return the middle of it in the viewport."""
+
+    cursor = browser.document().find(text)
+    assert not cursor.isNull(), text
+    first, last = cursor.selectionStart(), cursor.selectionEnd()
+    place = QTextCursor(browser.document())
+    place.setPosition((first + last) // 2)
+    bar = browser.verticalScrollBar()
+    bar.setValue(bar.value() + browser.cursorRect(place).top() - 200)
+    return browser.cursorRect(place).center() + QPoint(2, 0)
+
+
+def test_a_click_on_short_code_copies_it(window, qtbot) -> None:
+    browser = window.browser
+    browser.show_page(f"{MANUAL_DIRECTORY}/08-results.md")
+    clipboard = QApplication.clipboard()
+    formula = "MIN(VALUE([m.rater1.score1]), VALUE([m.rater2.score1]))"
+
+    point = _middle_of(browser, formula)
+    qtbot.mouseMove(browser.viewport(), point)
+    qtbot.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert clipboard.text() == formula
+    assert browser.copier.short_code(point) == formula
+
+    # Ordinary text and links are left alone, and so is marking with the mouse.
+    clipboard.setText("before")
+    for text in ("这些函数跳过没评的人", "4.6 节"):
+        point = _middle_of(browser, text)
+        assert browser.copier.short_code(point) == ""
+    point = _middle_of(browser, "这些函数跳过没评的人")
+    qtbot.mouseClick(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    point = _middle_of(browser, formula)
+    qtbot.mousePress(browser.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    qtbot.mouseMove(browser.viewport(), point + QPoint(40, 0))
+    qtbot.mouseRelease(
+        browser.viewport(), Qt.MouseButton.LeftButton, pos=point + QPoint(40, 0)
+    )
+    assert clipboard.text() == "before"

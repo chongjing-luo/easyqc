@@ -12,7 +12,7 @@
 | `AnatAll`                                           | 上面几项放在一起看             | MRIcroGL＋Freeview | 两个命令组 | [6.4](#64-一条同时打开两个软件)        |
 | `CoregistrationHCP`                                 | 标准空间里的配准，直接打开文件 | wb_view            | Shell      | [6.5](#65-connectome-workbenchwb_view) |
 | `CoregistrationHCP2`                                | 同上，用保存好的布局           | wb_view＋scene     | Shell      | [6.5](#65-connectome-workbenchwb_view) |
-| `openSFA`                                           | 皮层上的统计图                 | wb_view            | Shell      | [6.5](#65-connectome-workbenchwb_view) |
+| `openSFC`                                           | 皮层上的统计图                 | wb_view            | Shell      | [6.5](#65-connectome-workbenchwb_view) |
 
 ## 6.1 几种启动写法
 
@@ -162,7 +162,7 @@ freeview --layout 4 --viewsize 400 300 \
 
 - **三层图的透明度不同**：T1 像 1，掩膜 0.3，功能像 0.6。功能像盖在上面，仍能透过去看到结构。
 - `grayscale=0,2000` 固定灰度窗宽，不同被试亮度不同时也容易比较。值按自己的数据定。
-- **`${anat_fsrecon_dir}` 不是名单的列**，是“结果关联”从同一次扫描的结构像那一行带过来的：功能像的行里没有重建目录，结构像的行里有（[8.5 节](08-results.md)）。用关联的好处是，一个被试有几次扫描、几个 run 时，每个功能像总能找到自己那次的结构像。
+- **`${anat_fsrecon_dir}` 不是名单的列**，是“结果关联”从同一次扫描的结构像那一行带过来的：功能像的行里没有重建目录，结构像的行里有（[8.5 节](08-results.md#85-结果关联在一行里用到另一行的数据)）。用关联的好处是，一个被试有几次扫描、几个 run 时，每个功能像总能找到自己那次的结构像。
 
 看什么：功能像的脑边界、脑室是否与皮层轮廓吻合。整体平移或旋转说明配准失败；额叶底部和颞极的信号丢失是功能像本身的问题，不算配准错误。
 
@@ -311,10 +311,10 @@ TEMP_SCENE="${hcp_dir}/${subses}/MNINonLinear/Results/${moddir}/hcp_qc.scene"; s
 
 > Windows 没有 `sed`，可以装 Git for Windows 后用它自带的 `bash -c "…"`，或者写一个小的 Python 脚本做替换。
 
-### 案例三：`openSFA`，在标准皮层上看统计图
+### 案例三：`openSFC`，在标准皮层上看统计图
 
 ```bash
-wb_view -no-recent-files-dialog $surfmodalL $surfmodalR $sfa_dir/$easyqcid/wholemaps.dscalar.nii
+wb_view -no-recent-files-dialog $surfmodalL $surfmodalR $sfc_dir/$easyqcid/wholemaps.dscalar.nii
 ```
 
 两个标准皮层面对所有条目都相同，所以放在常量里；统计图每条不同，路径用 `easyqcid` 拼出来，这里正好每个条目一个文件夹。这是“公用的放常量、各自的放名单”的一个例子。
@@ -460,20 +460,27 @@ apptainer exec -B ${bids_dir}:/data:ro /opt/images/freesurfer.sif freeview -v "/
 
 ## 6.12 按软件查：直接复制的命令
 
-`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
+软件里点代码右上角的按钮就能复制，然后粘到模块的命令框，都用“直接执行”。`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
 
-| 软件 | 看什么 | 命令 | 运行方式 |
-|---|---|---|---|
-| Freeview | 一张图 | `freeview -v "${t1}"` | 直接执行 |
-| Freeview | 掩膜叠加 | `freeview -v "${t1}" "${mask}":colormap=jet:opacity=0.3` | 直接执行 |
-| Freeview | 皮层重建 | `freeview -v ${subjects_dir}/${sub}/mri/orig.mgz -f ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=red ${subjects_dir}/${sub}/surf/lh.white:edgecolor=blue` | 直接执行 |
-| FSLeyes | 掩膜叠加 | `fsleyes "${t1}" "${mask}" -ot mask -mc 1 0 0 -a 30` | 直接执行 |
-| ITK-SNAP | 分割 | `itksnap -g "${t1}" -s "${seg}"` | 直接执行 |
-| wb_view | 皮层上的统计图 | `wb_view -no-recent-files-dialog 左.surf.gii 右.surf.gii 结果.dscalar.nii` | 直接执行 |
-| 浏览器 | fMRIPrep、QSIPrep 报告 | `firefox --new-window "${fmriprep_dir}/sub-${sub}.html"` | 直接执行 |
-| 文件管理器 | 文件齐不齐 | Linux `xdg-open "${路径}"`，macOS `open "${路径}"` | 直接执行 |
+**Freeview：一张图**
 
-MRIcroGL 用脚本，把下面几行整段放进命令框：
+```bash
+freeview -v "${t1}"
+```
+
+**Freeview：掩膜叠加**
+
+```bash
+freeview -v "${t1}" "${mask}":colormap=jet:opacity=0.3
+```
+
+**Freeview：皮层重建**
+
+```bash
+freeview -v "${subjects_dir}/${sub}/mri/orig.mgz" -f "${subjects_dir}/${sub}/surf/lh.pial:edgecolor=red" "${subjects_dir}/${sub}/surf/lh.white:edgecolor=blue"
+```
+
+**MRIcroGL：掩膜叠加。整段放进命令框，`mricrogl_dir` 是程序的完整路径，设成常量**
 
 ```text
 SCRIPT ${mricrogl_dir}
@@ -483,6 +490,42 @@ gl.overlayload("${mask}")
 gl.opacity(1, 30)
 ```
 
-`mricrogl_dir` 是程序的完整路径，设成常量。每个软件更多的参数和案例见 6.2–6.8 节；想要整套配好的模块，导入示例项目 ISYB（[10.9 节](10-worked-example.md)）。
+**FSLeyes：掩膜叠加**
+
+```bash
+fsleyes "${t1}" "${mask}" -ot mask -mc 1 0 0 -a 30
+```
+
+**ITK-SNAP：分割**
+
+```bash
+itksnap -g "${t1}" -s "${seg}"
+```
+
+**wb_view：皮层上的统计图**
+
+```bash
+wb_view -no-recent-files-dialog "${surf_left}" "${surf_right}" "${result}"
+```
+
+**浏览器：fMRIPrep、QSIPrep 的报告**
+
+```bash
+firefox --new-window "${fmriprep_dir}/sub-${sub}.html"
+```
+
+**文件管理器：文件齐不齐（Linux）**
+
+```bash
+xdg-open "${folder}"
+```
+
+**文件管理器：文件齐不齐（macOS）**
+
+```bash
+open "${folder}"
+```
+
+每个软件更多的参数和案例见 6.2–6.8 节；想要整套配好的模块，导入示例项目 ISYB（[10.9 节](10-worked-example.md)）。
 
 > **核对情况。** 参数取自各软件的源码和官方说明：Freeview 6.0.0 与当前开发版、MRIcroGL 1.2、wb_view、FSLeyes 1.20。ISYB 的模块在 Ubuntu 上由作者实际使用；完整路径、`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 用 EasyQC 的启动代码在 Ubuntu 上核对过。没有核对过的：Windows 和 macOS 上的写法、`bash -lc 'module load …'`、FreeSurfer 处理工具的 `bash -c` 写法、容器里带界面的软件、Apptainer。

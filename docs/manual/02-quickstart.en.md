@@ -42,6 +42,7 @@ Anything you can open with a command in a terminal can be used this way. EasyQC 
 | Constant | A value shared by all items, such as a data folder | `subjects_dir` |
 | QC module | One check: which items, what to rate, which command opens them | `reconstruction` |
 | Rater | The identifier of the person who rates | `rater1` |
+| Result association | Brings ratings or paths from one row to a matching row, for example from the T1 image to the functional image of the same scan. Set it up with “Result associations” on the pages of the master list and the results | `anat_fsrecon_dir` |
 
 ### Three rules about your data
 

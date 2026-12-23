@@ -76,7 +76,7 @@ ISYB 的常量：
 | `data_dir` | `{project_dir}/..` | 下面这些数据目录 |
 | `bids_dir` | `{data_dir}/BIDS` | 从原始数据生成名单的代码 |
 | `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | Freeview、MRIcroGL 的模块 |
-| `hcp_dir`、`ccs_dir`、`sfa_dir` | `{data_dir}/HCP_DIR` 等，各流程的输出目录 | wb_view 的模块等 |
+| `hcp_dir`、`ccs_dir`、`sfc_dir` | `{data_dir}/HCP_DIR` 等，各流程的输出目录 | wb_view 的模块等 |
 | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL` | 程序的完整路径，不靠环境变量也能启动 |
 | `TEMPLATE_SCENE` | `{hcp_dir}/001/MNINonLinear/Results/rest/template.scene` | wb_view 的场景模板（[6.5 节](06-viewers.md)） |
 | `surfmodalL`、`surfmodalR` | 左右脑的标准皮层面 | 看统计图的模块 |
