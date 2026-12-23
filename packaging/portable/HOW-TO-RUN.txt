@@ -1,0 +1,52 @@
+EasyQC {version}{title} —— 解压即用 / runs from this folder
+
+中文
+~~~~
+这是一份免安装的 EasyQC，不需要管理员权限。把它解压到你有写入权限的地方
+（例如“下载”文件夹或桌面），整个 EasyQC 文件夹一起保留，不要只挪出里面的
+单个文件。
+
+启动
+----
+{start_zh}
+
+首次打开
+--------
+EasyQC 未经开发者签名，系统第一次打开时会拦一下：
+{first_open_zh}
+
+设置保存在哪里
+--------------
+程序不往这个文件夹里写东西。设置保存在你自己的用户目录下：
+{settings_zh}
+删掉这个文件夹就是“卸载”，设置会留在用户目录里。
+
+系统要求
+--------
+{requirements_zh}
+
+English
+~~~~~~~
+This copy of EasyQC needs no installation and no administrator rights. Unpack
+it somewhere you can write to (your Downloads folder or the desktop) and keep
+the whole EasyQC folder together; the files in it need each other.
+
+Start
+-----
+{start_en}
+
+First launch
+------------
+EasyQC is not signed by a developer, so the system stops it the first time:
+{first_open_en}
+
+Where settings are kept
+-----------------------
+The program writes nothing into this folder. Settings live under your own user
+account:
+{settings_en}
+Delete this folder to remove the program; the settings stay where they are.
+
+System requirements
+-------------------
+{requirements_en}
