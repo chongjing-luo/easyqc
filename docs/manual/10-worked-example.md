@@ -105,6 +105,8 @@ print(len(df), "rows")
 
 ![用代码生成名单](images/example-list.png)
 
+只需要文件名里的字段时，可以直接用内置模板 `ReadFromBIDS`（[4.3 节](04-lists.md)），不用写代码。这里多要 `subses`、`moddir`、`fsrecon_dir` 几列，所以自己写。
+
 每一列都有用处：`easyqcid` 是编号；`mod` 用来筛选；`subses`、`moddir`、`bids_path` 用来拼路径；`fsrecon_dir` 只有结构像才有，10.6 节会把它带给功能像。
 
 关掉预览窗口，点“写入质控总名单”，确认。

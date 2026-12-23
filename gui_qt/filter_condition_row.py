@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QWidget,
 )
@@ -193,6 +194,9 @@ class FilterConditionRow(QFrame):
         self.column_combo.setObjectName("filterColumn")
         self.operator_combo = QComboBox(self)
         self.operator_combo.setObjectName("filterOperator")
+        # Never narrower than its longest entry, also after the language changes.
+        self.operator_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.operator_combo.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         self.value_stack = _CurrentEditorStack(self)
         self.literal_edit = QLineEdit(self.value_stack)

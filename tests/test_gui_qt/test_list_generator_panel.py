@@ -15,6 +15,8 @@ from core.table_service import TableService
 from core.template_service import TemplateService
 from gui_qt.i18n import get_or_create_language_controller
 from gui_qt.code_templates import (
+    COLUMN_CODE_KIND,
+    SCOPE_BUILTIN,
     SCOPE_INSTALLATION,
     SCOPE_PROJECT,
     CodeTemplates,
@@ -292,6 +294,49 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     assert panel.load_selected()
     assert editor.code_language == "python"
     assert editor.code() == "df = 2"
+
+
+def test_built_in_templates_are_loaded_and_saved_as_a_copy(qtbot, tmp_path) -> None:
+    page, configuration, templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    editor._fill_templates_menu()
+    actions = editor.templates_menu.actions()
+    texts = [action.text() for action in actions]
+    assert texts.index("本项目") < texts.index("所有项目") < texts.index("内置")
+    assert not actions[texts.index("内置")].isEnabled()
+    actions[texts.index("ReadFromBIDS  ·  Python")].trigger()
+    built_in = editor.store.find(SCOPE_BUILTIN, "ReadFromBIDS")
+    assert editor.code() == built_in.code
+    assert editor.templates_button.text() == "模板：ReadFromBIDS"
+
+    # It can only be saved elsewhere, and is not among the templates to manage.
+    editor.set_code(built_in.code + "\n# changed")
+    dialog = editor.open_save_dialog()
+    assert SCOPE_BUILTIN not in dialog.scope_buttons
+    assert dialog.selected_scope() == SCOPE_PROJECT
+    assert dialog.name_edit.text() == "ReadFromBIDS"
+    assert dialog.save()
+    assert configuration.code_templates()[0].code.endswith("# changed")
+    assert editor.store.find(SCOPE_BUILTIN, "ReadFromBIDS") == built_in
+    assert SCOPE_BUILTIN not in editor.open_templates_dialog().panel.scope_buttons
+    editor.templates_dialog.close()
+    with pytest.raises(ValueError):
+        editor.store.save(SCOPE_BUILTIN, built_in, overwrite=True)
+    assert not editor.store.delete(SCOPE_BUILTIN, "ReadFromBIDS")
+
+    # Column code has none: no empty section in its menu.
+    columns = CodeTemplates(configuration, templates, COLUMN_CODE_KIND)
+    assert SCOPE_BUILTIN not in columns.menu_scopes()
+
+
+def test_a_built_in_template_stays_loaded_in_another_project(qtbot, tmp_path) -> None:
+    page, configuration, _templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    editor.load_template(editor.store.find(SCOPE_BUILTIN, "ReadFromBIDS"), SCOPE_BUILTIN)
+    (tmp_path / "other").mkdir()
+    configuration.create_project("OTHER", tmp_path / "other")
+    page.refresh_current(pd.DataFrame({"easyqcid": ["X"]}))
+    assert editor.templates_button.text() == "模板：ReadFromBIDS"
 
 
 def test_without_installation_templates_only_the_project_scope_is_offered(qtbot, tmp_path) -> None:

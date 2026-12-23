@@ -2431,6 +2431,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "listgen.scope.project": {"zh_CN": "本项目", "en": "This project"},
     "listgen.scope.installation": {"zh_CN": "所有项目", "en": "All projects"},
+    "listgen.scope.builtin": {"zh_CN": "内置", "en": "Built-in"},
     "listgen.scope_unavailable": {
         "zh_CN": "没有可以保存到的位置：请先打开一个项目",
         "en": "There is nowhere to save it: open a project first",
@@ -2625,11 +2626,13 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "show the same text; for example, change a line in the large window and the page changes too.",
     },
     "help.listcode.templates": {
-        "zh_CN": "载入、保存或管理代码模板。「本项目」的模板存在项目设置里；「所有项目」的模板存在这台电脑的 EasyQC 里。"
-        "例如把常用的 BIDS 读取代码存到「所有项目」。",
+        "zh_CN": "载入、保存或管理代码模板。「本项目」的模板存在项目设置里；「所有项目」的模板存在这台电脑的 EasyQC 里；"
+        "「内置」的模板随 EasyQC 提供，例如 ReadFromBIDS 把 BIDS 数据集里的 NIfTI 文件读成名单。"
+        "内置模板改动后另存到「本项目」或「所有项目」。",
         "en": "Loads, saves or manages code templates. “This project” templates are kept in the project "
-        "settings; “All projects” templates are kept in EasyQC on this computer. For example, keep "
-        "your usual BIDS listing code under “All projects”.",
+        "settings; “All projects” templates are kept in EasyQC on this computer; “Built-in” templates "
+        "come with EasyQC, e.g. ReadFromBIDS lists the NIfTI files of a BIDS dataset. Save a changed "
+        "built-in template under “This project” or “All projects”.",
     },
     "help.listcode.constants": {
         "zh_CN": "在光标处插入本项目的常量：Python 中是 const[\"DATA_ROOT\"]，Shell 中是 {{DATA_ROOT}}。"

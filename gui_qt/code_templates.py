@@ -10,7 +10,8 @@ run belongs to the page: ``ListGeneratorEditor`` (QC list import › 代码生�
 two places reached through ``CodeTemplates``: the project settings ("本项目")
 and the installation ("所有项目"). ``CodeTemplatesPanel`` lists and deletes them
 and edits their name and remark; the "管理模板…" window and the cross-project
-settings page use it.
+settings page use it. The templates that come with EasyQC ("内置",
+``core.builtin_templates``) are in the menu only: they can be loaded, not changed.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.builtin_templates import builtin_templates
 from core.configuration_service import ConfigurationError, ConfigurationService
 from core.constant_values import PROJECT_DIR
 from core.list_generator import (
@@ -73,6 +75,8 @@ from utils.record_text import english_text
 SCOPE_PROJECT = "project"
 SCOPE_INSTALLATION = "installation"
 SCOPES = (SCOPE_PROJECT, SCOPE_INSTALLATION)
+# Comes with EasyQC: loaded from the menu, never a place to save to.
+SCOPE_BUILTIN = "builtin"
 LANGUAGE_LABELS = {"python": "Python", "shell": "Shell"}
 
 
@@ -135,6 +139,12 @@ class CodeTemplates:
             scopes.append(SCOPE_INSTALLATION)
         return tuple(scopes)
 
+    def menu_scopes(self) -> tuple[str, ...]:
+        """The places the menu lists: where templates are kept, then the built-in ones."""
+
+        built_in = (SCOPE_BUILTIN,) if builtin_templates(self.kind.key) else ()
+        return (*self.available_scopes(), *built_in)
+
     def _keeper(self, scope: str) -> ConfigurationService | TemplateService:
         """Both keep templates through the same methods."""
 
@@ -143,6 +153,8 @@ class CodeTemplates:
         return self.configuration if scope == SCOPE_PROJECT else self.templates
 
     def scripts(self, scope: str) -> tuple[ListGeneratorScript, ...]:
+        if scope == SCOPE_BUILTIN:
+            return builtin_templates(self.kind.key)
         if scope not in self.available_scopes():
             return ()
         return self._keeper(scope).code_templates(self.kind.key)
@@ -1070,7 +1082,7 @@ class CodeEditor(QWidget):
     def _fill_templates_menu(self) -> None:
         menu = self.templates_menu
         menu.clear()
-        for scope in self.store.available_scopes():
+        for scope in self.store.menu_scopes():
             # A plain disabled entry: the style sheet draws no section titles.
             if menu.actions():
                 menu.addSeparator()
@@ -1226,7 +1238,9 @@ class CodeEditor(QWidget):
         """
 
         self._close(self.save_dialog, self.templates_dialog)
-        if self._loaded is not None and self._loaded[0] != SCOPE_INSTALLATION:
+        if self._loaded is not None and self._loaded[0] not in (
+            SCOPE_INSTALLATION, SCOPE_BUILTIN,
+        ):
             self._loaded = None
             self._sync_loaded_template()
 

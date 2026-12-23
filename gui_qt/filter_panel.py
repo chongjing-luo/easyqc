@@ -68,6 +68,8 @@ class FilterGroupEditor(QGroupBox):
         header = QHBoxLayout()
         header.addWidget(QLabel("组内关系", self))
         self.join_combo = QComboBox(self)
+        # As wide as its longest entry, also after the language changes.
+        self.join_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.join_combo.addItem("满足全部", "all")
         self.join_combo.addItem("满足任一", "any")
         self.join_combo.setAccessibleName(f"筛选组 {self.group_id} 的组内关系")
@@ -228,6 +230,7 @@ class FilterPanel(QWidget):
         top = QHBoxLayout()
         top.addWidget(QLabel("组间关系", self))
         self.top_join_combo = QComboBox(self)
+        self.top_join_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.top_join_combo.setObjectName("filterTopJoin")
         self.top_join_combo.addItem("满足全部组", "all")
         self.top_join_combo.addItem("满足任一组", "any")
