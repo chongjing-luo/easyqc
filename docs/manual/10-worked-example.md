@@ -28,7 +28,7 @@ demodata 有五名被试（`001`–`005`），每人一次扫描：一个 T1 结
     └── sfc_isyb.csv     每个功能像一行的指标，其中 fd_mean 是平均头动
 ```
 
-下面假设数据放在 `/data/ISYB`。放在别处时，只有 10.3 节的常量要改。
+下面假设数据放在 `/data/ISYB`。放在别处时，项目也建在那里，其余不用改。
 
 需要的软件：Freeview（FreeSurfer 自带）和 MRIcroGL。先在终端里确认能打开一张图：
 
@@ -60,12 +60,15 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 
    | 常量名 | 值 | 用在哪里 |
    |---|---|---|
-   | `bids_dir` | `/data/ISYB/BIDS` | 生成名单、看原图 |
-   | `subjects_dir` | `/data/ISYB/SUBJECTS_DIR` | 颅骨剥离、皮层重建、配准 |
-   | `ccs_dir` | `/data/ISYB/CCS_DIR` | 配准 |
+   | `data_dir` | `{project_dir}/..` | 数据的根目录，后面三个从它写起 |
+   | `bids_dir` | `{data_dir}/BIDS` | 生成名单、看原图 |
+   | `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | 颅骨剥离、皮层重建、配准 |
+   | `ccs_dir` | `{data_dir}/CCS_DIR` | 配准 |
    | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL` | MRIcroGL 程序的完整路径，填你电脑上的 |
 
-命令里只写常量名。以后数据搬家、换电脑，只改这四个值。
+`{project_dir}` 代表项目所在的文件夹 `/data/ISYB/easyqc_demo`，它的上一级就是数据目录。“实际值”一栏应当显示 `/data/ISYB/BIDS` 等。数据不和项目放在一起时，`data_dir` 直接填完整路径。
+
+命令里只写常量名。以后数据搬家，只改 `data_dir`（[3.4 节](03-projects-constants.md)）。
 
 ## 10.4 生成名单
 
@@ -266,7 +269,14 @@ IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([coregistration.rater1.score1], "
 
 ## 10.9 对照配好的项目 ISYB
 
-`easyqc_ISYB` 是用同一份数据配好的项目，在“项目管理”页用“导入项目”打开，再把常量改成你的路径。它比 `demo` 多了几种用法，第 6 章逐个讲解：
+用同一份数据配好的项目随数据一起发布，和数据在同一个文件夹里：
+
+| 系统 | 导入哪个文件夹 | MRIcroGL 的路径 |
+|---|---|---|
+| Linux | `easyqc_ISYB_linux` | `/opt/MRIcroGL/MRIcroGL`，装在别处时改常量 `mricrogl_dir` |
+| macOS | `easyqc_ISYB_mac` | `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL` |
+
+在“项目管理”页用“导入项目”打开就能用，数据路径从项目所在的位置算起，不用改。看图的软件要自己装；没装的，对应的模块打不开图。两个项目只有上面这一处不同，本书合称 `easyqc_ISYB`。它比 `demo` 多了几种用法，第 6 章逐个讲解：
 
 | 想看 | 打开哪个模块 |
 |---|---|

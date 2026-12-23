@@ -588,7 +588,7 @@ class QtQcListImportPage(QWidget):
 
         self.code_editor = ListGeneratorEditor(
             self.list_code_templates,
-            self.configuration.constants,
+            self.configuration.constant_values,
             self.source_stack,
         )
         self.code_editor.runRequested.connect(self.read_preview)
@@ -1253,7 +1253,7 @@ class QtQcListImportPage(QWidget):
         except ListGeneratorError as exc:
             self._set_error(str(exc))
             return False
-        constants = self.configuration.constants()
+        constants = self.configuration.constant_values()
         column = column_name.strip() or DEFAULT_SINGLE_COLUMN
         cancel = threading.Event()
 
@@ -2141,7 +2141,7 @@ class QtQcListImportPage(QWidget):
                 source=lambda: (draft_source, PythonTableRules.draft(), draft_revision),
                 apply=lambda result, code, token: (token, result.frame, code, result.changes),
                 on_applied=self._python_draft_applied,
-                constants=self.configuration.constants,
+                constants=self.configuration.constant_values,
                 templates=self.column_code_templates,
             )
             dialog = DerivedColumnDialog(

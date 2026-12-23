@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.constant_values import constants_using, resolve_constants
 from core.configuration_service import (
     ConfigurationService,
     ConfigurationSnapshot,
@@ -82,6 +83,7 @@ from gui_qt.module_score_table import (
     default_score_row,
     move_score_row,
     score_options_text,
+    set_up_score_columns,
     sync_score_table_height,
     update_score_move_actions,
 )
@@ -656,10 +658,10 @@ class QtProjectConfigWorkspace(QWidget):
         self.constants_hint_label.setWordWrap(True)
         layout.addWidget(self.constants_hint_label)
 
-        self.constants_table = QTableWidget(0, 3, self.constants_tab)
+        self.constants_table = QTableWidget(0, 4, self.constants_tab)
         self.constants_table.setObjectName("constantsTable")
         self.constants_table.setAccessibleName("项目常量")
-        self.constants_table.setHorizontalHeaderLabels(["常量名", "值", "操作"])
+        self.constants_table.setHorizontalHeaderLabels(["常量名", "值", "操作", "实际值"])
         configure_data_grid(self.constants_table, row_height=36)
         constants_header = self.constants_table.horizontalHeader()
         constants_header.setStretchLastSection(False)
@@ -667,6 +669,10 @@ class QtProjectConfigWorkspace(QWidget):
         constants_header.setSectionResizeMode(1, QHeaderView.Stretch)
         # As wide as its buttons, see _refresh_constants.
         constants_header.setSectionResizeMode(2, QHeaderView.Fixed)
+        # Shown before the buttons, and only when a value is built on others.
+        constants_header.setSectionResizeMode(3, QHeaderView.Stretch)
+        constants_header.moveSection(3, 2)
+        self.constants_table.setColumnHidden(3, True)
         self.constants_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.constants_table.setEditTriggers(QTableWidget.NoEditTriggers)
         layout.addWidget(self.constants_table, 1)
@@ -886,12 +892,8 @@ class QtProjectConfigWorkspace(QWidget):
 
         self.score_table = QTableWidget(0, 2, editor_widget)
         self.score_table.horizontalHeader().setDefaultSectionSize(150)
-        self.score_table.setHorizontalHeaderLabels(["评分项", "选项（逗号分隔）"])
-        self.score_table.horizontalHeader().setSectionResizeMode(
-            0,
-            QHeaderView.Interactive,
-        )
-        self.score_table.horizontalHeader().setStretchLastSection(True)
+        set_up_score_columns(self.score_table)
+        self.score_table.setHorizontalHeaderLabels(["评分项", "选项（逗号分隔）", "类型"])
         self.score_section_label = QLabel("评分项", editor_widget)
         self.score_section_label.setProperty("role", "sectionTitle")
         editor.addWidget(self.score_section_label)
@@ -1330,7 +1332,14 @@ class QtProjectConfigWorkspace(QWidget):
         items = list(
             (self.configuration.constants() if constants is None else constants).items()
         )
-        self._debug_constants = dict(items)
+        # The page shows the text as written; the debugger uses the values.
+        values = (
+            resolve_constants(dict(items), project.path) if project is not None else {}
+        )
+        self._debug_constants = values
+        self.constants_table.setColumnHidden(
+            3, all(values.get(name) == value for name, value in items)
+        )
         self.constants_table.setRowCount(len(items))
         for row, (name, value) in enumerate(items):
             name_item = QTableWidgetItem(str(name))
@@ -1339,6 +1348,10 @@ class QtProjectConfigWorkspace(QWidget):
             value_item.setToolTip(str(value))
             self.constants_table.setItem(row, 0, name_item)
             self.constants_table.setItem(row, 1, value_item)
+            actual = values.get(name, value)
+            actual_item = QTableWidgetItem("" if actual == value else str(actual))
+            actual_item.setToolTip(str(actual))
+            self.constants_table.setItem(row, 3, actual_item)
             actions = QWidget(self.constants_table)
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(0, 0, 0, 0)
@@ -2374,8 +2387,11 @@ class QtProjectConfigWorkspace(QWidget):
         for row in range(self.constants_table.rowCount()):
             name_item = self.constants_table.item(row, 0)
             value_item = self.constants_table.item(row, 1)
+            actual_item = self.constants_table.item(row, 3)
             haystack = " ".join(
-                item.text() for item in (name_item, value_item) if item is not None
+                item.text()
+                for item in (name_item, value_item, actual_item)
+                if item is not None
             ).casefold()
             self.constants_table.setRowHidden(
                 row,
@@ -2435,10 +2451,19 @@ class QtProjectConfigWorkspace(QWidget):
         self._refresh_constants()
 
     def _delete_constant(self, name: str) -> None:
+        users = constants_using(name, self.configuration.constants())
         answer = QMessageBox.question(
             self,
             translate_ui_text("删除常量"),
-            translate_ui_text(f"删除常量 {name}？该操作不可撤销。"),
+            translate_ui_text(f"删除常量 {name}？该操作不可撤销。")
+            + (
+                "\n\n" + self.language.tr(
+                    "constants.delete.used",
+                    names=self.language.list_separator().join(users),
+                )
+                if users
+                else ""
+            ),
         )
         if answer != QMessageBox.Yes:
             return

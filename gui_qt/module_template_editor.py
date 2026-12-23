@@ -27,6 +27,7 @@ from gui_qt.module_score_table import (
     default_score_row,
     move_score_row,
     score_options_text,
+    set_up_score_columns,
     sync_score_table_height,
     update_score_move_actions,
 )
@@ -94,7 +95,7 @@ class QtModuleTemplateEditor(QWidget):
         scores_layout.setSpacing(CONTROL_SPACING)
         self.score_table = QTableWidget(0, 2, self.scores_group)
         self.score_table.horizontalHeader().setDefaultSectionSize(150)
-        self.score_table.horizontalHeader().setStretchLastSection(True)
+        set_up_score_columns(self.score_table)
         self.score_table.verticalHeader().hide()
         self.score_table.setAlternatingRowColors(True)
         scores_layout.addWidget(self.score_table)
@@ -347,7 +348,7 @@ class QtModuleTemplateEditor(QWidget):
         self.module_rater.setPlaceholderText(tr("cross.module_rater_placeholder"))
         self.scores_group.setTitle(tr("cross.scores"))
         self.score_table.setHorizontalHeaderLabels(
-            [tr("cross.score_label"), tr("cross.score_values")]
+            [tr("cross.score_label"), tr("cross.score_values"), tr("score.type")]
         )
         self.add_score_button.setText(tr("cross.add_score"))
         self.remove_score_button.setText(tr("cross.remove_score"))

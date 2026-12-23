@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
@@ -16,6 +17,13 @@ import pandas as pd
 
 from core.assignment import assign_rater_column, check_rater_names, count_assigned
 from core.code_executor import CodeExecutorError, validate_module_command_template
+from core.constant_values import (
+    PROJECT_DIR,
+    constants_using,
+    find_circle,
+    rename_reference,
+    resolve_constants,
+)
 from core.event_bus import Event, EventType
 from core.formula_parser import FormulaParser
 from core.journal_service import JournalService
@@ -509,7 +517,7 @@ class ConfigurationService:
         project = self.current_project
         result = run_list_generator(
             script,
-            self.constants() if constants is None else constants,
+            self.constant_values() if constants is None else constants,
             cwd=project.path if project is not None else None,
             single_column=column,
             cancel_event=cancel_event,
@@ -635,7 +643,7 @@ class ConfigurationService:
             projects=self.projects(),
             current_project_name=project.name if project is not None else "",
             subjects=subjects,
-            constants=self.constants(),
+            constants=self.constant_values(),
             modules=self.modules(),
         )
 
@@ -1562,6 +1570,15 @@ class ConfigurationService:
             return {}
         return deepcopy(dict(self.project_service.settings.get("constants", {})))
 
+    def constant_values(self) -> dict[str, Any]:
+        """What the constants stand for: references worked out, ``project_dir`` included.
+
+        :meth:`constants` is the text as written, for showing and editing it.
+        """
+
+        project = self.current_project
+        return {} if project is None else resolve_constants(self.constants(), project.path)
+
     def result_associations(self):
         """Read detached rules; ordinary lists and rating files stay authoritative."""
         from core.result_association import parse_association_rules
@@ -1705,6 +1722,21 @@ class ConfigurationService:
             raise ConfigurationError(f"常量名不合法: {normalized!r}")
         return normalized
 
+    @staticmethod
+    def _refuse_reserved_constant(name: str) -> None:
+        if name == PROJECT_DIR:
+            raise ConfigurationError(
+                f"{PROJECT_DIR} 是软件自带的名字，代表项目所在的文件夹，不能再添加"
+            )
+
+    @staticmethod
+    def _refuse_constant_circle(constants: Mapping[str, Any], name: str) -> None:
+        """Refuse a constant that, directly or not, is built on itself."""
+
+        circle = find_circle(constants)
+        if name in circle:
+            raise ConfigurationError(f"常量互相引用成了一圈，算不出值：{' → '.join(circle)}")
+
     def add_constant(self, name: str, value: Any) -> None:
         """Add one absent project constant through the settings transaction.
 
@@ -1715,6 +1747,7 @@ class ConfigurationService:
         """
 
         normalized = self._constant_name(name)
+        self._refuse_reserved_constant(normalized)
         for retried in (False, True):
             expected, candidate = self._settings_candidate_with_state()
             constants = candidate.setdefault("constants", {})
@@ -1727,6 +1760,7 @@ class ConfigurationService:
                     f"常量与名单中的列重名: {normalized}"
                 )
             constants[normalized] = value
+            self._refuse_constant_circle(constants, normalized)
             try:
                 self._commit_settings_candidate(candidate, expected)
             except ProjectDiskStateConflictError as exc:
@@ -1744,7 +1778,10 @@ class ConfigurationService:
         name: str,
         value: Any,
     ) -> None:
-        """Update or rename one existing project constant atomically."""
+        """Update or rename one existing project constant atomically.
+
+        Renaming also renames it in the text of the other constants.
+        """
 
         source_name = old_name.strip()
         normalized = self._constant_name(name)
@@ -1753,7 +1790,9 @@ class ConfigurationService:
         if source_name not in constants:
             raise ConfigurationError(f"常量不存在: {source_name}")
         old_value = deepcopy(constants[source_name])
+        renamed: list[tuple[str, Any, Any]] = []
         if normalized != source_name:
+            self._refuse_reserved_constant(normalized)
             if normalized in constants:
                 raise ConfigurationError(
                     f"常量已存在: {normalized}"
@@ -1762,13 +1801,28 @@ class ConfigurationService:
                 raise ConfigurationError(
                     f"常量与名单中的列重名: {normalized}"
                 )
-            del constants[source_name]
+            for other in constants_using(source_name, constants):
+                before = constants[other]
+                constants[other] = rename_reference(before, source_name, normalized)
+                renamed.append((other, before, constants[other]))
+            # In the same place, so that the page keeps its order.
+            items = [
+                (normalized if key == source_name else key, item)
+                for key, item in constants.items()
+            ]
+            constants.clear()
+            constants.update(items)
         constants[normalized] = value
+        self._refuse_constant_circle(constants, normalized)
         self._commit_settings_candidate(candidate, expected)
         if self.journal is not None:
             self.journal.record_constant_change(
                 self.current_project, source_name, normalized, old_value, value
             )
+            for other, before, after in renamed:
+                self.journal.record_constant_change(
+                    self.current_project, other, other, before, after
+                )
 
     def set_constant(
         self,

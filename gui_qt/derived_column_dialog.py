@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
@@ -37,6 +37,7 @@ from core.assignment import (
     count_assigned,
     parse_rater_names,
 )
+from core.column_types import column_types
 from core.formula_engine import (
     FormulaEngine,
     FormulaEvaluation,
@@ -90,6 +91,7 @@ class DerivedColumnDialog(QDialog):
         allow_overwrite: bool = False,
         python: PythonTabConfig | None = None,
         filtered_rows: FilteredRows | None = None,
+        score_options: Mapping[str, tuple[str, ...]] | None = None,
     ) -> None:
         """Open the window on ``preview_source``, the whole table to preview.
 
@@ -212,11 +214,7 @@ class DerivedColumnDialog(QDialog):
 
         columns = tuple(str(column) for column in self._preview_source.columns)
         # Read off the table's dtypes; the table itself is neither copied nor changed.
-        numeric_columns = frozenset(
-            str(column)
-            for column, dtype in self._preview_source.dtypes.items()
-            if dtype.kind in "iuf"
-        )
+        types = column_types(self._preview_source, score_options)
 
         # Mode tabs: quick template (default) / advanced formula / Python /
         # rater assignment. Quick template and advanced formula are two views
@@ -240,7 +238,7 @@ class DerivedColumnDialog(QDialog):
             columns,
             self.quick_page,
             side_by_side=True,
-            numeric_columns=numeric_columns,
+            column_types=types,
         )
         self.editor.setObjectName("derivedColumnFormulaEditor")
         self.editor.setAccessibleName("新增列公式编辑器")

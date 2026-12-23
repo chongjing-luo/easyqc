@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.constant_values import resolve_constants
 from core.journal_service import JournalService
 from core.module_repository import ModuleRecord, ModuleRepository
 from core.project_service import ProjectService
@@ -526,7 +527,9 @@ class ProjectCloneService:
                             {"name": rule.name, "columns": ", ".join(missing)},
                         )
                     )
-        for constant_name, value in options.constants.items():
+        for constant_name, value in resolve_constants(options.constants, target).items():
+            if constant_name not in options.constants:
+                continue
             if _looks_like_absolute_path(value) and not Path(str(value).strip()).exists():
                 warnings.append(
                     CloneIssue(

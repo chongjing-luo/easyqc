@@ -1047,6 +1047,11 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.column.origin": {"zh_CN": "来源", "en": "From"},
     "debug.origin.column": {"zh_CN": "名单列", "en": "List column"},
     "debug.origin.constant": {"zh_CN": "常量", "en": "Constant"},
+    "debug.origin.builtin": {"zh_CN": "软件自带", "en": "Built in"},
+    "constants.delete.used": {
+        "zh_CN": "这些常量的值里用到了它，删除后会算不出来：{names}",
+        "en": "These constants use it in their values, which will no longer work out: {names}",
+    },
     "debug.value_empty": {"zh_CN": "（空）", "en": "(empty)"},
     "debug.command": {"zh_CN": "命令", "en": "Command"},
     "debug.tab.result": {"zh_CN": "展开结果", "en": "Expanded command"},
@@ -1639,8 +1644,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Shows this module's QC list, as selected by the filter, in a separate window.",
     },
     "help.module.scores": {
-        "zh_CN": '每行一个评分项：左边是名称，右边是可选的分值。分值可以写成范围 1-5、最大值 5（等于 1 到 5），或用英文逗号分隔的选项，例如 Poor,Fair,Good。质控时每个评分项是一排按钮。',
-        "en": 'One rating item per row: its name on the left, its options on the right. Options can be a range such as 1-5, a maximum such as 5 (meaning 1 to 5), or options separated by commas such as Poor,Fair,Good. During QC each rating item is a row of buttons.',
+        "zh_CN": '每行一个评分项：左边是名称，中间是可选的分值。分值可以写成范围 1-5、最大值 5（等于 1 到 5），这两种是数值，可以比大小；也可以写用英文逗号分隔的选项，例如 Poor,Fair,Good，这种是类别。右边显示类型。质控时每个评分项是一排按钮。',
+        "en": 'One rating item per row: its name, then its options. Options can be a range such as 1-5 or a maximum such as 5 (meaning 1 to 5), which are numbers and have an order, or options separated by commas such as Poor,Fair,Good, which are categories. The type is shown on the right. During QC each rating item is a row of buttons.',
     },
     "help.module.add_tag": {
         "zh_CN": '标签是质控时可以勾选的标记，一个条目可以勾多个。例如 motion、ghosting、needs_review',
@@ -1707,8 +1712,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": 'Takes the text before or after the first separator. Example: [filename] is sub-01_ses-02_T1w with separator _: “Before the separator” gives sub-01 (TEXTBEFORE), “After the separator” gives ses-02_T1w (TEXTAFTER). Rows without the separator are errors. For a part in the middle, use SPLITPART in the advanced formula.',
     },
     'help.formula.template.conditional': {
-        "zh_CN": '按一列的文字是否满足条件，填两种结果之一。例子：[site] = A 时填 include，否则填 exclude，生成 IF([site] = "A", "include", "exclude")。注意：比较值和两个结果都按文字处理，所以这个模板只适合文字列；数值列（例如 score >= 3）请到「高级公式」里写 IF([score] >= 3, "pass", "review")。这一列为空的行按不成立处理。',
-        "en": 'Puts one of two results depending on whether a column\'s text meets a condition. Example: include when [site] = A and exclude otherwise gives IF([site] = "A", "include", "exclude"). Note that the compared value and both results are treated as text, so this template suits text columns only; for a number column (e.g. score >= 3) write IF([score] >= 3, "pass", "review") under “Advanced formula”. Rows where the column is blank count as not holding.',
+        "zh_CN": '按一列是否满足条件，填两种结果之一。例子：[site] = A 时填 include，否则填 exclude，生成 IF([site] = "A", "include", "exclude")。数值列按大小比较；选项是数字的评分项也是，例如评分 >= 3 生成 IF(VALUE([模块.质控员.score1]) >= 3, …)。类别只能用 = 或 <>。这一列为空的行按不成立处理，还没评的条目也算在内。',
+        "en": 'Puts one of two results depending on whether a column meets a condition. For example, include when [site] = A and exclude otherwise gives IF([site] = "A", "include", "exclude"). Number columns are compared by size, and so are scores whose options are numbers: score >= 3 gives IF(VALUE([module.rater.score1]) >= 3, …). Categories take = or <> only. Rows where the column is blank count as not holding, items not rated yet included.',
     },
     'help.formula.template.cleanup': {
         "zh_CN": '整理文字：去掉首尾空格、转大写或小写。例子：[site] 是“ Site-A ”，选“去空白并转小写”得到 site-a。常用在匹配或比较之前，避免因为空格或大小写对不上。',
@@ -1747,12 +1752,12 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": 'Keeps everything after the first separator. For example sub-01_ses-02_T1w split at _ gives ses-02_T1w.',
     },
     'help.formula.condition_compare': {
-        "zh_CN": '和这一列比较的值，例如 A、rest 或 3。来源列是数值列时按数值比较，这里必须填数字（例如 3 或 2.5）；否则按文字比较，区分大小写，Rest 和 rest 不相等。',
-        "en": 'The value the column is compared with, e.g. A, rest or 3. A numeric source column is compared by number, so enter a number here (e.g. 3 or 2.5); otherwise the comparison is by text and case-sensitive, so Rest and rest differ.',
+        "zh_CN": '和这一列比较的值，例如 A、rest 或 3。来源列是数值时按大小比较，这里必须填数字（例如 3 或 2.5）；是或否的列填 TRUE 或 FALSE；其他按文字比较，区分大小写，Rest 和 rest 不相等。来源列下面写着它的类型。',
+        "en": 'The value the column is compared with, e.g. A, rest or 3. Numbers are compared by size, so enter a number here (e.g. 3 or 2.5); a yes/no column takes TRUE or FALSE; otherwise the comparison is by text and case-sensitive, so Rest and rest differ. The type is written under the source column.',
     },
     'help.formula.condition_values': {
-        "zh_CN": '条件成立、不成立时分别填的文字，例如 include 和 exclude。留空时填入空文字。',
-        "en": 'The text used when the condition holds and when it does not, e.g. include and exclude. Left empty, an empty text is used.',
+        "zh_CN": '条件成立、不成立时分别填的内容，例如 include 和 exclude。两个都是数字时（例如 1 和 0）写成数值列；只填了一个数字时，另一种情况留空。',
+        "en": 'What to put when the condition holds and when it does not, e.g. include and exclude. Two numbers, such as 1 and 0, make a number column; with one number and one empty field the other case is left blank.',
     },
     'help.formula.operator.=': {
         "zh_CN": '等于。例如 [site] = A：site 是 A 的行成立。区分大小写。',
@@ -2130,6 +2135,26 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "评分项",
         "en": "Score label",
     },
+    "score.type": {"zh_CN": "类型", "en": "Type"},
+    "score.type.number": {"zh_CN": "数值", "en": "Number"},
+    "score.type.category": {"zh_CN": "类别", "en": "Category"},
+    "score.type.number.help": {
+        "zh_CN": "选项都是数字，新增列和统计时可以比大小、做计算。",
+        "en": "All options are numbers: new columns can compare and calculate with them.",
+    },
+    "score.type.category.help": {
+        "zh_CN": "选项是文字，没有大小，只能判断是不是某一项。",
+        "en": "The options are words without an order: only “is it this one” can be asked.",
+    },
+    "column.type.number": {"zh_CN": "类型：数值", "en": "Type: number"},
+    "column.type.number.options": {"zh_CN": "类型：数值（{options}）", "en": "Type: number ({options})"},
+    "column.type.category.options": {"zh_CN": "类型：类别（{options}）", "en": "Type: category ({options})"},
+    "column.type.boolean": {
+        "zh_CN": "类型：是或否，比较值填 TRUE 或 FALSE",
+        "en": "Type: yes or no; compare with TRUE or FALSE",
+    },
+    "column.type.text": {"zh_CN": "类型：文字", "en": "Type: text"},
+    "column.type.other": {"zh_CN": "类型：其他", "en": "Type: other"},
     "cross.score_values": {
         "zh_CN": "选项（逗号分隔）",
         "en": "Options (comma-separated)",
@@ -2233,9 +2258,11 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "{name}: double-click to open this module's settings",
     },
     "page.constants.hint": {
-        "zh_CN": "命令和代码里写 ${{常量名}} 就能用，例如 ${{bids_dir}}；换电脑时只改这里。",
+        "zh_CN": "命令和代码里写 ${{常量名}} 就能用，例如 ${{bids_dir}}；换电脑时只改这里。"
+        "常量的值里也能用别的常量，例如 {{data_dir}}/BIDS；{{project_dir}} 是这个项目所在的文件夹。",
         "en": "Use them in commands and code as ${{NAME}}, for example ${{bids_dir}}; "
-        "on another computer only these need changing.",
+        "on another computer only these need changing. A value can use other constants, "
+        "for example {{data_dir}}/BIDS; {{project_dir}} is the folder of this project.",
     },
     "nav.cross_project": {
         "zh_CN": "跨项目设置",
@@ -3192,6 +3219,9 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "取消项目登记": "Unregister project",
     "常量设置": "Constants",
     "常量名": "Constant name",
+    "实际值": "Actual value",
+    "类别没有大小，请用 = 或 <> 比较": "Categories have no order; compare with = or <>",
+    "这一列只有是和否，比较值请填 TRUE 或 FALSE": "This column holds only yes and no; enter TRUE or FALSE as the value",
     "常量值": "Value",
     "添加常量": "Add constant",
     "搜索常量名或值": "Search name or value",

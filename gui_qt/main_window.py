@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from core.app_services import AppServices
 from core.code_executor import CodeExecutor
+from core.column_types import score_column_options
 from core.configuration_service import ConfigurationSnapshot
 from core.event_bus import Event, EventType
 from core.python_table_session import PythonTableRules
@@ -1050,7 +1052,7 @@ class QtMainWindow(QMainWindow):
             source=source,
             apply=apply,
             on_applied=on_applied,
-            constants=config.constants,
+            constants=config.constant_values,
             templates=self._column_code_templates(),
         )
 
@@ -1079,7 +1081,7 @@ class QtMainWindow(QMainWindow):
             source=source,
             apply=apply,
             on_applied=on_applied,
-            constants=self.services.configuration_service.constants,
+            constants=self.services.configuration_service.constant_values,
             columns=frame.columns,
             templates=self._column_code_templates(),
         )
@@ -1561,6 +1563,11 @@ class QtMainWindow(QMainWindow):
                 if snapshot.has_project
                 else None
             )
+        score_options = partial(
+            score_column_options, modules=snapshot.modules, rules=snapshot.association_rules
+        )
+        self.table_workspace.score_options = score_options
+        self.results_page.table_workspace.score_options = score_options
         python_enabled = snapshot.has_project and not self._injected_preview
         self.table_workspace.python_tab_factory = (
             self._master_python_tab if python_enabled else None
@@ -2383,7 +2390,7 @@ class QtMainWindow(QMainWindow):
             software_library=self.services.template_service,
             source=CommandDebugSource(
                 subjects=snapshot.subjects,
-                constants=dict(snapshot.constants),
+                constants=dict(snapshot.constant_values),
                 module_identities=identities,
                 module_list_reason=reason,
                 module_name=module.name,

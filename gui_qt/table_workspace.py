@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -365,6 +365,8 @@ class QtTableWorkspace(QWidget):
         self.on_write_journal: Callable[[str], None] | None = None
         # Optional Python page in "新增列"; the owner decides table and rules.
         self.python_tab_factory: Callable[[], PythonTabConfig | None] | None = None
+        # The options of the score columns among the given ones, by column.
+        self.score_options: Callable[[Iterable[str]], Mapping[str, tuple[str, ...]]] | None = None
         self.active_row_context_menu: QMenu | None = None
         self.initial_state = (
             self.service.default_state(page_size=page_size)
@@ -1626,6 +1628,11 @@ class QtTableWorkspace(QWidget):
             allow_overwrite=True,
             python=python,
             filtered_rows=filtered_rows,
+            score_options=(
+                self.score_options([str(name) for name in preview_source.columns])
+                if self.score_options is not None
+                else None
+            ),
         )
         self._derive_opened_rows = filtered_rows
         dialog.busyChanged.connect(self._set_derive_busy)

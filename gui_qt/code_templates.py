@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.configuration_service import ConfigurationError, ConfigurationService
+from core.constant_values import PROJECT_DIR
 from core.list_generator import (
     COLUMN_CODE,
     LIST_CODE,
@@ -1119,10 +1120,9 @@ class CodeEditor(QWidget):
             )
             failed.setEnabled(False)
             return
-        if not constants:
+        if not set(constants) - {PROJECT_DIR}:
             empty = menu.addAction(_tr("listgen.constants.none"))
             empty.setEnabled(False)
-            return
         for name, value in constants.items():
             shown = str(value)
             if len(shown) > 50:

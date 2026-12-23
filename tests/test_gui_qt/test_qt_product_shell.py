@@ -4040,3 +4040,43 @@ def test_rating_refresh_updates_associated_values_in_the_open_qc_window(
         workflow.viewer_plan()
     assert caught.value.columns == ("restscore",)
     controller.close_discarding_draft()
+
+
+def test_new_column_from_a_score_compares_it_as_a_number(qtbot, tmp_path) -> None:
+    """Scores are stored as text; the window knows from the module that 0-4 are numbers."""
+
+    window = _window_with_module(
+        qtbot,
+        tmp_path,
+        rater="rater1",
+        scores={"1": {"label": "Quality", "num": "0,1,2,3,4", "num_": "0,1,2,3,4", "value": None}},
+    )
+    controller = _start_module_qc(window, qtbot)
+    first = controller.workflow.current_easyqcid
+    controller.workflow.set_score("1", "3")
+    controller.workflow.save()
+    controller.workspace.window().close()
+    window.reload_action.trigger()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+
+    dialog = window.table_workspace.open_derived_column_dialog()
+    panel = dialog.editor.quick_panel
+    panel.set_template("conditional")
+    column = "AnatQC.rater1.score1"
+    panel.condition_column_combo.setCurrentIndex(panel.condition_column_combo.findData(column))
+    assert panel.condition_type_label.text() == "类型：数值（0、1、2、3、4）"
+    panel.condition_operator_combo.setCurrentIndex(panel.condition_operator_combo.findData(">="))
+    panel.condition_compare_edit.setText("3")
+    panel.condition_true_edit.setText("include")
+    panel.condition_false_edit.setText("exclude")
+    panel.generate_button.click()
+    dialog.name_edit.setText("final")
+    dialog.generate_button.click()
+    services = window.services
+    qtbot.waitUntil(
+        lambda: "final" in services.configuration_service.subjects().columns, timeout=5000
+    )
+
+    frame = services.configuration_service.subjects().set_index("easyqcid")
+    assert frame.loc[first, "final"] == "include"
+    assert set(frame["final"].drop(first)) == {"exclude"}

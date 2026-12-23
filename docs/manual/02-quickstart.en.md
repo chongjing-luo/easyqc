@@ -53,7 +53,7 @@ Anything you can open with a command in a terminal can be used this way. EasyQC 
 
 ### Before you start
 
-1. The example data and project will be published separately; put them anywhere. Below, the data is in `/data/ISYB` and the project in `/data/ISYB/easyqc_ISYB`.
+1. The example data and the finished project will be published separately, together in one folder; unpack it anywhere. Below it is `/data/ISYB`. Use the project `easyqc_ISYB_linux` on Linux and `easyqc_ISYB_mac` on macOS; both are called `easyqc_ISYB` here.
 2. Check that `freeview` runs in a terminal. Without FreeSurfer, go to section 2.3, which opens files with a program of your system.
 
 ### Open the project
@@ -63,9 +63,9 @@ Anything you can open with a command in a terminal can be used this way. EasyQC 
 
 ![The project page](images/project-en.png)
 
-### Change the paths to yours
+### Check the paths
 
-Open “Constants”. All paths in the commands come from here, so this is the only page to change on another computer. Double-click a row, correct the value and save it. Change at least `subjects_dir`, for example to `/data/ISYB/SUBJECTS_DIR`.
+Open “Constants”. All paths in the commands come from here. The data paths start from the folder of the project (`{project_dir}`), so they work wherever you unpacked it; “Actual value” should show where the data is on your computer. If MRIcroGL is installed elsewhere, change `mricrogl_dir`: double-click the row, correct the value and save it.
 
 ### Start a module and rate
 

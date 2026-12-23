@@ -64,6 +64,7 @@ from core.code_executor import (
     viewer_startup_window,
 )
 from core.command_output import ViewerExecutionContext
+from core.constant_values import PROJECT_DIR
 from core.qc_workflow_service import is_empty_cell, render_viewer_commands
 from gui_qt.independent_windows import make_independent, show_window
 from gui_qt.command_output_panel import QtCommandOutputPanel
@@ -1118,7 +1119,14 @@ class QtCommandDebugDialog(QDialog):
         entries: list[tuple[str, Any, str]] = []
         if row_values is not None:
             entries += [(str(name), value, tr("debug.origin.column")) for name, value in row_values.items()]
-        entries += [(str(name), value, tr("debug.origin.constant")) for name, value in constants.items()]
+        entries += [
+            (
+                str(name),
+                value,
+                tr("debug.origin.builtin" if name == PROJECT_DIR else "debug.origin.constant"),
+            )
+            for name, value in constants.items()
+        ]
         entries.sort(key=lambda entry: (entry[0] not in used,))
         self.variables_table.setRowCount(len(entries))
         bold = QFont(self.variables_table.font())

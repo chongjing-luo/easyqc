@@ -3983,3 +3983,85 @@ def test_module_filter_and_command_debugger_read_associated_columns(
     config.create_project("OTHER", tmp_path / "other")
     workspace.refresh(_plain_configuration_snapshot(config, "OTHER", subjects))
     assert "restscore" not in workspace._module_filter_subjects.columns
+
+
+def test_constants_page_shows_what_a_value_built_on_others_stands_for(
+    qtbot, tmp_path, monkeypatch
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    table = workspace.constants_table
+    config.set_constant("data_dir", "/data")
+    workspace._refresh_constants()
+    # Nothing to work out: no extra column.
+    assert table.isColumnHidden(3)
+
+    config.set_constant("subjects_dir", "{data_dir}/SUBJECTS_DIR")
+    workspace._refresh_constants()
+    row = _constant_row(workspace, "subjects_dir")
+    assert not table.isColumnHidden(3)
+    # Between the text and the buttons.
+    assert table.horizontalHeader().visualIndex(3) == 2
+    assert table.item(row, 1).text() == "{data_dir}/SUBJECTS_DIR"
+    assert table.item(row, 3).text() == "/data/SUBJECTS_DIR"
+    assert table.item(_constant_row(workspace, "data_dir"), 3).text() == ""
+
+    # Editing starts from the text, not from the value; searching finds both.
+    workspace._edit_constant_name("subjects_dir")
+    assert workspace.constant_value.text() == "{data_dir}/SUBJECTS_DIR"
+    workspace.constant_search.setText("/data/subj")
+    assert not table.isRowHidden(row)
+    workspace.constant_search.clear()
+
+    # A circle is refused with the reason, and the page keeps the old text.
+    workspace._edit_constant_name("data_dir")
+    workspace.constant_value.setText("{subjects_dir}/x")
+    workspace._save_constant()
+    assert "成了一圈" in workspace.constant_error_label.text()
+    assert config.constants()["data_dir"] == "/data"
+
+    # Deleting says who needs it.
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda _parent, _title, text, *_args: asked.append(text) or QMessageBox.No,
+    )
+    workspace._delete_constant("data_dir")
+    workspace._delete_constant("subjects_dir")
+    assert "subjects_dir" in asked[0] and "算不出来" in asked[0]
+    assert "算不出来" not in asked[1]
+
+
+@pytest.mark.parametrize(
+    ("values", "shown"),
+    [
+        ("4", "数值"),
+        ("0-4", "数值"),
+        ("1,2,3", "数值"),
+        ("good,bad,fair", "类别"),
+        ("Done", "类别"),
+        ("Grade1", "类别"),
+        ("1,2,NA", "类别"),
+        ("5-1", ""),
+        ("a,,b", ""),
+        ("", ""),
+        ("999999999", ""),
+    ],
+)
+def test_score_table_shows_the_type_while_options_are_typed(
+    qtbot, tmp_path, values, shown
+) -> None:
+    workspace, _config = _workspace(qtbot, tmp_path)
+    workspace._prepare_new_module()
+    table = workspace.score_table
+    assert table.item(0, 2).text() == "类别"
+
+    table.item(0, 1).setText(values)
+
+    assert table.item(0, 2).text() == shown
+    assert not table.item(0, 2).flags() & Qt.ItemIsEditable
+    # The type follows its row, and new rows have one too.
+    workspace._append_score_row(("Motion", "0-4"))
+    table.selectRow(1)
+    workspace._move_score_row(-1)
+    assert [table.item(row, 2).text() for row in range(2)] == ["数值", shown]

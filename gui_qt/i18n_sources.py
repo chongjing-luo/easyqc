@@ -1247,6 +1247,12 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('合并的列与名单中的列重名: {items_list}', 'Merged columns are already in the list: {items_list}'),
     ('常量名不合法: {name}', 'Invalid constant name: {name}'),
     ('常量已存在: {name}', 'Constant already exists: {name}'),
+    # core/configuration_service.py
+    ('{name} 是软件自带的名字，代表项目所在的文件夹，不能再添加', '{name} is a built-in name for the folder of the project; it cannot be added'),
+    # core/configuration_service.py
+    ('常量互相引用成了一圈，算不出值：{circle}', 'These constants use each other in a circle, so they have no value: {circle}'),
+    # core/project_context_service.py
+    ('常量互相引用成了一圈，算不出值：{circle}。用到它们的命令会出错，请在“常量设置”里改正', 'These constants use each other in a circle, so they have no value: {circle}. Commands that use them will fail; correct them under Constants'),
     ('常量与名单中的列重名: {name}', 'Constant has the name of a list column: {name}'),
     ('常量不存在: {name}', 'Constant does not exist: {name}'),
     ('常量模板不存在: {name}', 'Constant template does not exist: {name}'),

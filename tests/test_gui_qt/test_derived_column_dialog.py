@@ -1175,7 +1175,8 @@ def test_conditional_template_compares_a_numeric_column_by_number(
         (pd.Series([29, None, 27], dtype="Int64"), "i", "3", "3"),
         (pd.Series([2.5, None, 3.0], dtype="Float64"), "f", "2.5", "2.5"),
         # Only the column's dtype decides: these are not numeric columns.
-        (pd.Series([True, False, True], dtype="bool"), "b", "1", '"1"'),
+        # Yes and no are compared as such; "1" as text was never equal to them.
+        (pd.Series([True, False, True], dtype="bool"), "b", "1", "TRUE"),
         (pd.Series([1, 2, None], dtype=object), "O", "1", '"1"'),
         (pd.Series(["0055", "0056", "0057"], dtype=object), "O", "0055", '"0055"'),
         (pd.Series(pd.to_datetime(["2026-01-01"] * 3)), "M", "2026", '"2026"'),

@@ -781,7 +781,11 @@ def test_module_page_offers_the_module_list_and_constants(qtbot, tmp_path):
     workspace._refresh_modules("Filtered")
     source = workspace._command_debug_source()
     assert source.module_identities == ("SUB0001_01", "SUB0003_01")
-    assert source.constants == {"viewer_dir": "/opt"}
+    # What commands get: the values, and the folder of the project.
+    assert source.constants == {
+        "viewer_dir": "/opt",
+        "project_dir": str(tmp_path / "easyqc_SAMPLE"),
+    }
     assert (source.module_name, source.module_label) == ("Filtered", "Filtered")
 
     dialog = workspace.command_editor.open_debug(workspace.command_editor.cards[0])

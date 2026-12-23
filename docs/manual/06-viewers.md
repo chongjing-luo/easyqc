@@ -1,6 +1,6 @@
 # 6 查看器和案例
 
-这一章讲两件事：每个软件的命令怎样写、有哪些有用的参数；以及 ISYB 的 11 个模块为什么这样配。各模块可以直接拿去改成自己的。
+这一章讲两件事：每个软件的命令怎样写、有哪些有用的参数；以及 ISYB 的 11 个模块为什么这样配。各模块可以直接拿去改成自己的。只想抄一条命令时看 [6.12 节](#612-按软件查直接复制的命令)。
 
 | ISYB 的模块                                           | 检查什么                       | 软件               | 运行方式   | 讲解                                  |
 | ----------------------------------------------------- | ------------------------------ | ------------------ | ---------- | ------------------------------------- |
@@ -32,7 +32,7 @@
 
 写新命令的顺序：先在终端里对一条数据试通，再把路径里会变的部分换成占位符，然后在调试窗口里点“运行”。
 
-下面的命令为了好读没有给路径加引号；路径里可能有空格时，写成 `"${subjects_dir}/${subses}/…"`。
+下面的命令为了好读没有给路径加引号；路径里可能有空格时，写成 `"${subjects_dir}/${subses}/…"`，或者只给常量加：`"${subjects_dir}"/${subses}/…`。发布的 ISYB 项目用后一种写法，所以解压到带空格的文件夹里也能用。
 
 ## 6.2 Freeview
 
@@ -227,7 +227,7 @@ gl.mosaic("A -40 -28 -16 -4; 8 20 32 44; 56 68 80 92")
 - 两组各自运行，谁先打开都可以。需要先后顺序的命令要放在同一个 Shell 组里。
 - 用 `gl.windowposition` 把 MRIcroGL 放在左半边，Freeview 记住的位置放在右半边，就不会互相遮住。
 - 换条目时两个窗口都会关掉再重开（模块勾选了“重新启动前关闭由 EasyQC 管理的查看器”）。
-- 这个模块没有填质控员，所以启动时只能看。评分前填上自己的代号。
+- 评分前把质控员换成自己的代号。
 
 ## 6.5 Connectome Workbench（wb_view）
 
@@ -274,7 +274,7 @@ ${hcp_dir}/${subses}/MNINonLinear/${subses}.R.white.164k_fs_LR.surf.gii
 4. 点 Add 添加一个场景，起个名字，再点 Save 保存文件。
 5. 关掉 wb_view，在终端里检查一次能否恢复：`wb_view -scene-load-hd …/template.scene 1`。
 
-**第二步：把模板路径设成常量**：`TEMPLATE_SCENE = /data/ISYB/HCP_DIR/001/MNINonLinear/Results/rest/template.scene`。
+**第二步：把模板路径设成常量**：`TEMPLATE_SCENE = {hcp_dir}/001/MNINonLinear/Results/rest/template.scene`。
 
 **第三步：模块的命令**（Shell）
 
@@ -457,5 +457,32 @@ apptainer exec -B ${bids_dir}:/data:ro /opt/images/freesurfer.sif freeview -v "/
 | 场景打开了但没有图     | 新场景和模板的文件夹深度不同（6.5 节）                           |
 | 换条目后旧窗口不关     | 勾选“重新启动前关闭……”；不要通过 `open`、`xdg-open` 启动 |
 | 关了窗口，容器还在     | `docker run` 加 `--init`                                     |
+
+## 6.12 按软件查：直接复制的命令
+
+`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
+
+| 软件 | 看什么 | 命令 | 运行方式 |
+|---|---|---|---|
+| Freeview | 一张图 | `freeview -v "${t1}"` | 直接执行 |
+| Freeview | 掩膜叠加 | `freeview -v "${t1}" "${mask}":colormap=jet:opacity=0.3` | 直接执行 |
+| Freeview | 皮层重建 | `freeview -v ${subjects_dir}/${sub}/mri/orig.mgz -f ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=red ${subjects_dir}/${sub}/surf/lh.white:edgecolor=blue` | 直接执行 |
+| FSLeyes | 掩膜叠加 | `fsleyes "${t1}" "${mask}" -ot mask -mc 1 0 0 -a 30` | 直接执行 |
+| ITK-SNAP | 分割 | `itksnap -g "${t1}" -s "${seg}"` | 直接执行 |
+| wb_view | 皮层上的统计图 | `wb_view -no-recent-files-dialog 左.surf.gii 右.surf.gii 结果.dscalar.nii` | 直接执行 |
+| 浏览器 | fMRIPrep、QSIPrep 报告 | `firefox --new-window "${fmriprep_dir}/sub-${sub}.html"` | 直接执行 |
+| 文件管理器 | 文件齐不齐 | Linux `xdg-open "${路径}"`，macOS `open "${路径}"` | 直接执行 |
+
+MRIcroGL 用脚本，把下面几行整段放进命令框：
+
+```text
+SCRIPT ${mricrogl_dir}
+import gl
+gl.loadimage("${t1}")
+gl.overlayload("${mask}")
+gl.opacity(1, 30)
+```
+
+`mricrogl_dir` 是程序的完整路径，设成常量。每个软件更多的参数和案例见 6.2–6.8 节；想要整套配好的模块，导入示例项目 ISYB（[10.9 节](10-worked-example.md)）。
 
 > **核对情况。** 参数取自各软件的源码和官方说明：Freeview 6.0.0 与当前开发版、MRIcroGL 1.2、wb_view、FSLeyes 1.20。ISYB 的模块在 Ubuntu 上由作者实际使用；完整路径、`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 用 EasyQC 的启动代码在 Ubuntu 上核对过。没有核对过的：Windows 和 macOS 上的写法、`bash -lc 'module load …'`、FreeSurfer 处理工具的 `bash -c` 写法、容器里带界面的软件、Apptainer。

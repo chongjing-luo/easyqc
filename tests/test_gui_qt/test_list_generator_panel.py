@@ -154,7 +154,9 @@ def test_insert_constant_uses_the_language_syntax(qtbot, tmp_path) -> None:
     editor = _code_mode(page)
     editor._fill_constants_menu()
     actions = [action for action in editor.constants_menu.actions() if action.isEnabled()]
-    assert [action.text() for action in actions] == ["DATA_ROOT = /data"]
+    # The folder of the project can be inserted as well, after the constants.
+    assert [action.text().split(" = ")[0] for action in actions] == ["DATA_ROOT", "project_dir"]
+    assert actions[0].text() == "DATA_ROOT = /data"
     actions[0].trigger()
     assert editor.code() == "const['DATA_ROOT']"
     editor.language_buttons["shell"].click()
@@ -210,8 +212,10 @@ def test_constants_menu_still_says_so_when_the_project_has_no_constants(
         raising=False,
     )
 
-    # 项目还没有常量：读回 {}，提示照旧，不算错误
-    assert _menu_items(editor) == [(_NO_CONSTANTS, False)]
+    # 项目还没有常量：提示照旧，不算错误；软件自带的 project_dir 仍然可以插入
+    hint, builtin = _menu_items(editor)
+    assert hint == (_NO_CONSTANTS, False)
+    assert builtin[0].startswith("project_dir = ") and builtin[1]
 
     # 读回 None 也一样
     monkeypatch.setattr(editor, "_constants", lambda: None)

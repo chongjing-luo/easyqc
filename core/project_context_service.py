@@ -17,6 +17,7 @@ from pandas.api import types as ptypes
 from core.code_executor import CodeExecutor
 from core.command_output import ViewerExecutionContext
 from core.configuration_service import ConfigurationError, ConfigurationService
+from core.constant_values import PROJECT_DIR, find_circle, resolve_constants
 from core.event_bus import EventBus
 from core.module_progress import ModuleProgress, module_progress
 from core.module_filter import (
@@ -70,6 +71,7 @@ class ProjectContextSnapshot:
     project_path: Path | None
     context_revision: int
     subjects: pd.DataFrame
+    # As written in the settings; commands use ``constant_values``.
     constants: dict[str, Any]
     modules: tuple[QCModule, ...]
     ratings: tuple[Rating, ...]
@@ -86,6 +88,8 @@ class ProjectContextSnapshot:
     module_table: pd.DataFrame | None = None
     # Entries and rated entries of each module, for the project overview.
     module_progress: tuple[ModuleProgress, ...] = ()
+    # The constants with their references worked out, and ``project_dir``.
+    constant_values: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         # Without associated columns the list itself is the module table.
@@ -112,6 +116,7 @@ class PreparedProjectContext:
     project_load: PreparedProjectLoad | None
     project_names: tuple[str, ...]
     subjects: pd.DataFrame
+    # As written in the settings; commands use ``constant_values``.
     constants: dict[str, Any]
     modules: tuple[QCModule, ...]
     ratings: tuple[Rating, ...]
@@ -123,6 +128,8 @@ class PreparedProjectContext:
     association_columns: tuple[str, ...] = ()
     module_table: pd.DataFrame | None = None
     module_progress: tuple[ModuleProgress, ...] = ()
+    # The constants with their references worked out, and ``project_dir``.
+    constant_values: dict[str, Any] = field(default_factory=dict)
     load_warnings: tuple[str, ...] = ()
 
 
@@ -308,6 +315,7 @@ class ProjectContextService:
             view_revision=self._view_revision,
             subjects=subjects,
             constants=deepcopy(prepared.constants),
+            constant_values=deepcopy(prepared.constant_values),
             modules=tuple(deepcopy(prepared.modules)),
             ratings=prepared.ratings,
             rating_positions_by_easyqcid=prepared.rating_positions_by_easyqcid,
@@ -400,11 +408,22 @@ class ProjectContextService:
             # onto the list once here, for every module that reads them.
             association_values = values_by_identity
         module_table = module_variable_table(subjects, association_values)
+        constant_values = resolve_constants(constants, project.path)
+        if PROJECT_DIR not in constants and PROJECT_DIR in module_table.columns:
+            # The list's own column of that name is the one commands mean.
+            del constant_values[PROJECT_DIR]
+        circle = find_circle(constants)
+        if circle:
+            association_warnings.append(
+                f"常量互相引用成了一圈，算不出值：{' → '.join(circle)}。"
+                "用到它们的命令会出错，请在“常量设置”里改正"
+            )
         return PreparedProjectContext(
             project_load=prepared,
             project_names=tuple(self.configuration_service.project_service.list_all()),
             subjects=subjects,
             constants=deepcopy(constants),
+            constant_values=constant_values,
             modules=typed_modules,
             ratings=ratings,
             rating_positions_by_easyqcid=self._index_rating_positions(ratings),
@@ -985,7 +1004,7 @@ class ProjectContextService:
             ordered_subjects,
             association_columns=snapshot.association_columns,
             rating_dir=rating_dir,
-            constants=snapshot.constants,
+            constants=snapshot.constant_values,
             rating_service=self.rating_service,
             code_executor=code_executor if code_executor is not None else self.code_executor,
             initial_easyqcid=identity,
@@ -1087,7 +1106,7 @@ class ProjectContextService:
             ordered_subjects,
             association_columns=snapshot.association_columns,
             rating_dir=rating_dir,
-            constants=snapshot.constants,
+            constants=snapshot.constant_values,
             rating_service=self.rating_service,
             code_executor=code_executor if code_executor is not None else self.code_executor,
             initial_easyqcid=initial,

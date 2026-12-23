@@ -67,25 +67,49 @@ ${subjects_dir}/${subses}/mri/orig/001.mgz
 └── 常量 ─────┘ └ 名单列 ┘
 ```
 
-打开 `001_anat01` 时变成 `/data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz`，打开 `002_anat01` 时只有中间的 `001` 变成 `002`。数据整个搬走后，只改 `subjects_dir` 一个值。
+打开 `001_anat01` 时变成 `/data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz`，打开 `002_anat01` 时只有中间的 `001` 变成 `002`。数据整个搬走后，只改常量，模块不用动。
 
 ISYB 的常量：
 
 | 常量 | 值 | 谁在用 |
 |---|---|---|
-| `bids_dir` | `/data/ISYB/BIDS` | 从原始数据生成名单的代码 |
-| `subjects_dir` | `/data/ISYB/SUBJECTS_DIR` | Freeview、MRIcroGL 的模块 |
-| `hcp_dir`、`ccs_dir`、`sfa_dir` | 各流程的输出目录 | wb_view 的模块等 |
+| `data_dir` | `{project_dir}/..` | 下面这些数据目录 |
+| `bids_dir` | `{data_dir}/BIDS` | 从原始数据生成名单的代码 |
+| `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | Freeview、MRIcroGL 的模块 |
+| `hcp_dir`、`ccs_dir`、`sfa_dir` | `{data_dir}/HCP_DIR` 等，各流程的输出目录 | wb_view 的模块等 |
 | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL` | 程序的完整路径，不靠环境变量也能启动 |
-| `TEMPLATE_SCENE` | `…/HCP_DIR/001/MNINonLinear/Results/rest/template.scene` | wb_view 的场景模板（[6.5 节](06-viewers.md)） |
+| `TEMPLATE_SCENE` | `{hcp_dir}/001/MNINonLinear/Results/rest/template.scene` | wb_view 的场景模板（[6.5 节](06-viewers.md)） |
 | `surfmodalL`、`surfmodalR` | 左右脑的标准皮层面 | 看统计图的模块 |
+
+### 常量里用别的常量
+
+几个路径有共同的开头时，把开头设成一个常量，其余的从它写起。ISYB 就是这样，所有数据路径都来自 `data_dir`：
+
+| 你写的值 | 实际值 |
+|---|---|
+| `data_dir` = `{project_dir}/..` | `/data/ISYB` |
+| `subjects_dir` = `{data_dir}/SUBJECTS_DIR` | `/data/ISYB/SUBJECTS_DIR` |
+
+`{project_dir}` 是软件自带的，代表**这个项目所在的文件夹**，这里是 `/data/ISYB/easyqc_ISYB`；`..` 是它的上一级。数据和项目放在一起时这样写，整个文件夹搬到哪里、交给谁，都不用改路径。
+
+替换分两步，顺序固定：
+
+1. 先算出每个常量的实际值。先后由软件自己安排，几层都可以，不用管谁写在前面；
+2. 再把常量和名单的列换进命令。
+
+所以命令、调试窗口、名单代码、新增列的 Python 用的都是实际值，评分文件里记下的也是实际运行的命令。页面上两样都看得到：“值”是你写的，“实际值”是算出来的。
+
+- 三种写法 `{data_dir}`、`${data_dir}`、`$data_dir` 都可以。不是常量的名字原样留下，例如 `$HOME`。
+- 绕成圈的不能保存，例如 `a` 里用了 `b`、`b` 里又用了 `a`，页面会指出是哪几个。
+- 常量里不能用名单的列，因为每条的值不同；名单里的 `{…}` 也不会被替换，只当作数据。
+- 改了常量的名字，用到它的其他常量跟着改；**模块命令里的名字要自己改**。删除还有常量在用的常量时，会先提醒。
 
 ### 添加和修改
 
 填“常量名”和“值”，点“添加常量”。双击一行（或点“编辑”）修改，名字和值都能改；“删除”前会确认。搜索框按名字或值查找。
 
 - 名字用英文字母、数字和下划线，不能以数字开头；
-- 不能与已有常量或名单的列同名：命令里的 `${名字}` 会同时查两处，同名会分不清。
+- 不能叫 `project_dir`，也不能与已有常量或名单的列同名：命令里的 `${名字}` 会同时查两处，同名会分不清。
 
 常量改了以后，之后打开的图像用新值。已经保存的评分里记的是当时实际运行的命令，不会变。
 
@@ -115,7 +139,7 @@ ISYB 的常量：
 
 1. 复制项目文件夹（图像数据另外复制，它不在项目里）；
 2. 在新电脑上“导入项目”；
-3. 在“常量设置”里改路径；
+3. 在“常量设置”里改路径。数据和项目一起复制、路径从 `{project_dir}` 写起时不用改（[3.4 节](#34-常量)）；
 4. 确认新电脑上有模块用到的软件。可以在模块的调试窗口里选一条，看“展开结果”、点“运行”。
 
 只想分享某个检查方案时，不必给整个项目，导出模块即可（[5.10 节](05-modules.md)）。
