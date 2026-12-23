@@ -6,13 +6,19 @@
 
 | 目标 | 解压即用 | 安装包 | 原生构建工具 | 安装范围 |
 |---|---|---|---|---|
-| Ubuntu 22.04/24.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | `.deb` | PyInstaller + `dpkg-deb` | 系统 `/opt/easyqc` + `/usr/bin/easyqc` |
+| Ubuntu 22.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | `.deb` | PyInstaller + `dpkg-deb` | 系统 `/opt/easyqc` + `/usr/bin/easyqc` |
+| Ubuntu 24.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-24.04.zip` | —（安装包仍是 22.04 的那一个） | PyInstaller | — |
 | Windows 11 x86_64 | `EasyQC-<version>-windows-x86_64.zip` | `Setup.exe` | PyInstaller + Inno Setup 6 | 当前用户 `%LOCALAPPDATA%\Programs\EasyQC` |
 | macOS 13+ arm64 | `EasyQC-<version>-macos-arm64.zip` | `.dmg` | PyInstaller + `hdiutil` | 用户拖动 `EasyQC.app` |
+| macOS 13+ x86_64（Intel） | `EasyQC-<version>-macos-x86_64.zip` | — | PyInstaller | — |
 
 压缩包由 `scripts/build_portable_archive.py` 从冻结出来的程序目录直接打包：可执行位保留，符号链接按链接存，另附一份 `HOW-TO-RUN.txt`（模板在 `packaging/portable/`）。同样的目录每次打出同样的包。它用的是目标电脑上已有的系统库：Linux 要有图形桌面的那一批（`build.py` 对 `libqxcb.so` 跑 `ldd` 的清单），极简系统或服务器上打不开，没有管理员权限也补不了。
 
-macOS Intel、Microsoft Store、Mac App Store、Snap、Flatpak 和自动更新服务不在
+两个 Linux 版本用的是同一个审核过的 22.04 光标库（`build.py` 的校验只认 x86_64 的
+Linux）。Intel 的构建锁和 Apple 芯片的是同一份：macOS 的锁列的是所有平台的校验值，
+PySide6 在 macOS 上是一个通用包。
+
+macOS Intel 的安装包、Microsoft Store、Mac App Store、Snap、Flatpak 和自动更新服务不在
 当前范围。源码/私有 Python 安装路线继续存在。
 
 ## 2. 下载后验证
