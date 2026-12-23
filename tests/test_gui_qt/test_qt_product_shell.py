@@ -4042,6 +4042,25 @@ def test_rating_refresh_updates_associated_values_in_the_open_qc_window(
     controller.close_discarding_draft()
 
 
+def test_deleting_and_renaming_offer_only_the_columns_of_the_list(qtbot, tmp_path) -> None:
+    """The page shows ratings beside the list, but they are not stored in it."""
+
+    window = _window_with_module(qtbot, tmp_path, rater="rater1")
+    controller = _start_module_qc(window, qtbot)
+    controller.workflow.set_score("1", "Good")
+    controller.workflow.save()
+    controller.workspace.window().close()
+    window.reload_action.trigger()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+
+    page = window.table_workspace
+    own = [str(name) for name in window.services.configuration_service.subjects().columns]
+    assert any(name.startswith("AnatQC.rater1.") for name in (p.name for p in page.service.profiles))
+    items = page.open_delete_columns_dialog().list_widget
+    assert [items.item(row).data(Qt.UserRole) for row in range(items.count())] == own
+    assert page._renamable_columns() == tuple(name for name in own if name != "easyqcid")
+
+
 def test_new_column_from_a_score_compares_it_as_a_number(qtbot, tmp_path) -> None:
     """Scores are stored as text; the window knows from the module that 0-4 are numbers."""
 

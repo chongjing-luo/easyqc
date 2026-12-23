@@ -71,7 +71,7 @@ def test_master_rename_cancel_while_worker_runs_has_safe_completion(
     workspace = QtTableWorkspace(
         configuration.subjects(),
         rename_column_callback=rename,
-        rename_source_columns=lambda: tuple(configuration.subjects().columns),
+        list_columns=lambda: tuple(configuration.subjects().columns),
         on_data_mutation_committed=lambda: workspace.replace_service(
             TableViewService(configuration.subjects()), preserve_state=True
         ),

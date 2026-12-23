@@ -88,7 +88,7 @@ def test_master_rename_uses_worker_and_preserves_view_on_refresh(qtbot, tmp_path
     state = TableViewService(source).default_state().with_conditions((FilterCondition("site", "==", "02"),))
     workspace = QtTableWorkspace(source, initial_state=state,
         rename_column_callback=lambda old, new: config.rename_subject_column(old, new, notify=False),
-        rename_source_columns=lambda: tuple(config.subjects().columns),
+        list_columns=lambda: tuple(config.subjects().columns),
         on_data_mutation_committed=lambda: workspace.replace_service(TableViewService(config.subjects()), preserve_state=True))
     qtbot.addWidget(workspace)
     dialog = workspace.open_rename_column_dialog()

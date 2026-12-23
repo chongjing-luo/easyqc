@@ -619,7 +619,7 @@ class QtMainWindow(QMainWindow):
             rater_assignment_callback=(
                 None if self._injected_preview else self._assign_raters
             ),
-            rename_source_columns=lambda: tuple(self.current_context.subjects.columns),
+            list_columns=lambda: tuple(self.current_context.subjects.columns),
             on_data_mutation_committed=(
                 None
                 if self._injected_preview

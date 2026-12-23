@@ -227,7 +227,7 @@ class QtTableWorkspace(QWidget):
         delete_rows_callback: Callable[[tuple[str, ...]], int] | None = None,
         delete_columns_callback: Callable[[tuple[str, ...]], int] | None = None,
         rename_column_callback: Callable[[str, str], int] | None = None,
-        rename_source_columns: Callable[[], tuple[str, ...]] | None = None,
+        list_columns: Callable[[], tuple[str, ...]] | None = None,
         rater_assignment_callback: Callable[..., str] | None = None,
         on_data_mutation_committed: Callable[[], None] | None = None,
         protected_delete_columns: tuple[str, ...] = (),
@@ -252,7 +252,7 @@ class QtTableWorkspace(QWidget):
             raise TypeError("initial_state must be a TableViewState or None")
         if derive_preview_source is not None and not callable(derive_preview_source):
             raise TypeError("derive_preview_source must be callable")
-        if any(value is not None and not callable(value) for value in (rename_column_callback, rename_source_columns, rater_assignment_callback)):
+        if any(value is not None and not callable(value) for value in (rename_column_callback, list_columns, rater_assignment_callback)):
             raise TypeError("Column rename callbacks must be callable")
         deletion_callbacks = (delete_rows_callback, delete_columns_callback)
         if any(callback is not None for callback in deletion_callbacks) and not all(
@@ -342,7 +342,7 @@ class QtTableWorkspace(QWidget):
         self.delete_columns_callback = delete_columns_callback
         self.rename_column_callback = rename_column_callback
         self.rater_assignment_callback = rater_assignment_callback
-        self.rename_source_columns = rename_source_columns
+        self.list_columns = list_columns
         self._renamed_view_state: TableViewState | None = None
         self.on_data_mutation_committed = on_data_mutation_committed
         self.protected_delete_columns = frozenset(protected_delete_columns)
@@ -2056,12 +2056,9 @@ class QtTableWorkspace(QWidget):
             and not self.task_controller.busy
             and not self.mutation_task_controller.busy
         )
-        source_columns = tuple(
-            str(profile.name) for profile in self.service.profiles
-        )
         has_deletable_columns = any(
             column not in self.protected_delete_columns
-            for column in source_columns
+            for column in self._own_columns()
         )
         if self.delete_rows_action is not None:
             self.delete_rows_action.setEnabled(enabled and self.service.source_total > 0)
@@ -2070,12 +2067,15 @@ class QtTableWorkspace(QWidget):
         if self.rename_column_action is not None:
             self.rename_column_action.setEnabled(enabled and bool(self._renamable_columns()))
 
+    def _own_columns(self) -> tuple[str, ...]:
+        """The columns stored in the list, without the ratings shown beside them."""
+
+        if self.list_columns is not None:
+            return tuple(str(name) for name in self.list_columns())
+        return tuple(str(profile.name) for profile in self.service.profiles)
+
     def _renamable_columns(self) -> tuple[str, ...]:
-        columns = (
-            self.rename_source_columns() if self.rename_source_columns is not None
-            else tuple(profile.name for profile in self.service.profiles)
-        )
-        return tuple(name for name in columns if name != "easyqcid")
+        return tuple(name for name in self._own_columns() if name != "easyqcid")
 
     def open_rename_column_dialog(self) -> RenameColumnDialog | None:
         if self.rename_column_action is None or not self.rename_column_action.isEnabled():
@@ -2202,7 +2202,7 @@ class QtTableWorkspace(QWidget):
         if self.mutation_task_controller.busy:
             self._set_error("另一项名单删除任务仍在运行")
             return None
-        columns = tuple(str(profile.name) for profile in self.service.profiles)
+        columns = self._own_columns()
         deletable = tuple(
             column
             for column in columns
@@ -2257,7 +2257,7 @@ class QtTableWorkspace(QWidget):
         dialog: DeleteColumnsDialog,
         columns: object,
     ) -> None:
-        available = tuple(str(profile.name) for profile in self.service.profiles)
+        available = self._own_columns()
         if (
             not isinstance(columns, tuple)
             or not columns
