@@ -23,15 +23,17 @@ EasyQC 是一个可配置的 MRI 人工视觉质量控制工作台。它将"打�
 
 ## 安装
 
-EasyQC 现在有一套原生安装包构建流程，同一源码分别在原生 runner 上生成：
+EasyQC 的发布文件由同一源码分别在对应的系统上生成，每个系统有两种：
 
-| 系统 | 文件 | 安装 |
+| 系统 | 开箱即用（解压即用，不需要管理员权限） | 安装包 |
 |---|---|---|
-| Ubuntu 22.04/24.04 x86_64 | `EasyQC-<version>-linux-x86_64.deb` | `sudo apt install ./EasyQC-...deb` |
-| Windows 11 x86_64 | `EasyQC-<version>-windows-x86_64-setup.exe` | 双击或静默安装 |
-| macOS 13+ arm64 | `EasyQC-<version>-macos-arm64.dmg` | 打开 DMG，将 `EasyQC.app` 拖入 Applications |
+| Ubuntu 22.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | `EasyQC-<version>-linux-x86_64.deb`（`sudo apt install ./EasyQC-...deb`） |
+| Windows 11 x86_64 | `EasyQC-<version>-windows-x86_64.zip` | `EasyQC-<version>-windows-x86_64-setup.exe`（双击或静默安装） |
+| macOS 13+ arm64 | `EasyQC-<version>-macos-arm64.zip` | `EasyQC-<version>-macos-arm64.dmg`（把 `EasyQC.app` 拖入 Applications） |
 
-每个产物目录同时包含 `artifact-manifest.json` 和 `SHA256SUMS`。原生包内置
+开箱即用的版本解压后直接运行，发布在 [Releases](https://github.com/chongjing-luo/easyqc/releases) 页面，用法见[用户手册 1.2 节](docs/manual/01-install.md)。
+
+每个产物目录同时包含 `artifact-manifest.json` 和 `SHA256SUMS`；压缩包在 `portable/` 子目录里，有自己的清单。原生包内置
 EasyQC 的私有 Python/Qt 运行时，用户无需另装 Python。这些包由
 `.github/workflows/native-installers.yml` 在对应操作系统上构建；不能在 Linux
 上交叉生成并声称 Windows/macOS 已验证。
@@ -516,6 +518,10 @@ PyInstaller 打包为自带 Python、PySide6、pandas、NumPy 的
 
 ### 打包流程
 
+正式发布用的是 GitHub Actions（`.github/workflows/native-installers.yml`）：每一行在对应的系统上冻结程序，做出安装包和一个解压即用的压缩包，安装或解压后各启动一次，最后一起挂到 Release。推送 `v*` 标签发布正式版；手动运行发布到“最新构建”这个预发布 Release。详见 `docs/guide/12-native-installers.md`。
+
+下面是在自己电脑上构建的方法，用来试验，不是发布流程：
+
 ```bash
 # 1. 安装依赖
 pip install -r requirements.txt
@@ -534,6 +540,12 @@ python build.py --version 1.0.0
 大小、deb SHA-256、Package/Version/Architecture，再解包到受控 build
 sysroot；PyInstaller 只能接收验证后的 `libxcb-cursor.so.0`。产物还必须包含
 `THIRD_PARTY_LICENSES/xcb-util-cursor.txt` 与确定性的 provenance 记录。
+
+冻结出来的程序目录可以用 `scripts/build_portable_archive.py` 打成解压即用的
+压缩包（参数见 `--help`）。本机构建要注意用的是哪个 Python：`ssl` 模块会被
+原样打进包里，它要的 OpenSSL 版本必须和打进包里的 OpenSSL 库对得上。用
+miniconda 的 Python、却打进系统 Ubuntu 的 OpenSSL 3.0，包里 `import ssl` 会失败
+（2026-12-22 实测）；CI 用的 uv 托管的 Python 把 OpenSSL 编进了解释器，没有这个问题。
 
 > PyInstaller 只能为**当前平台**打包。下面的命令不是正式发布流程；任何未来
 > 冻结包都必须在对应原生平台重新构建、完成许可证清单并通过独立发布门禁。
