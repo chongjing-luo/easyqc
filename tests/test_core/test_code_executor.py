@@ -1679,7 +1679,7 @@ def _stop_a_live_shell_command(
 
 
 def _tree_lines(logged_errors: list[str]) -> list[str]:
-    return [message for message in logged_errors if "无法结束进程树" in message]
+    return [message for message in logged_errors if "process tree was not stopped" in message]
 
 
 def test_windows_stop_ends_the_whole_tree_gently_then_by_force(

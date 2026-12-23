@@ -831,7 +831,7 @@ class ProjectService:
             scores={"1": Score(key="1", label=None, num=None, num_=None, value=None)},
             tags={"1": Tag(key="1", label=None, value=False)},
             # New modules close their earlier viewers before opening the next
-            # item's (Patterns R2-10e); saved modules keep their own value.
+            # item's; saved modules keep their own value.
             control=True,
         )
 

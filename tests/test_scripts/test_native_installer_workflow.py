@@ -19,7 +19,7 @@ def test_native_installer_workflow_has_exact_three_platform_release_matrix() -> 
     assert "windows-x86_64" in text
     assert "macos-arm64" in text
     assert "uv pip sync --require-hashes" in text
-    assert "scripts/build_native_installer.py" in text
+    assert "packaging/build_native_installer.py" in text
     assert "read_product_version" in text
     assert "artifact-manifest.json" in text
     assert "SHA256SUMS" in text
@@ -162,7 +162,7 @@ def test_native_installer_workflow_attaches_the_installers_to_the_release_of_a_t
     assert "contents: write" in publish
     assert "contents: write" not in build
     assert "GH_TOKEN: ${{ github.token }}" in publish
-    assert "scripts/publish_release_assets.py" in publish
+    assert "packaging/publish_release_assets.py" in publish
     downloads = re.findall(r"uses:\s*(actions/download-artifact@\S+)", publish)
     assert downloads, "the publish job must download what the build jobs uploaded"
     for action in downloads:

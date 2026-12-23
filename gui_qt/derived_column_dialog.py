@@ -283,7 +283,7 @@ class DerivedColumnDialog(QDialog):
         self.scope_row = QWidget(content)
         self.scope_row.setObjectName("derivedColumnScopeRow")
         scope_layout = QVBoxLayout(self.scope_row)
-        scope_layout.setContentsMargins(0, 8, 0, 0)
+        scope_layout.setContentsMargins(0, 8, 0, 8)
         scope_layout.setSpacing(2)
         self.scope_check = QCheckBox("只计算筛选出的行", self.scope_row)
         self.scope_check.setObjectName("derivedColumnScope")

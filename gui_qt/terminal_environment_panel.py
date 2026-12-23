@@ -14,7 +14,6 @@ import re
 import shutil
 
 from PySide6.QtCore import QSettings, Qt, QTimer, Slot
-from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -56,6 +55,8 @@ from gui_qt.theme import (
     CONTENT_MARGIN,
     CONTROL_SPACING,
     SECTION_SPACING,
+    code_font,
+    configure_data_grid,
     set_button_role,
     set_label_tone,
     size_window_to_screen,
@@ -302,7 +303,7 @@ class TerminalEnvironmentPage(QWidget):
     @staticmethod
     def _code_box(parent: QWidget, *, lines: int) -> QPlainTextEdit:
         edit = QPlainTextEdit(parent)
-        edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        edit.setFont(code_font())
         edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         edit.setFixedHeight(edit.fontMetrics().lineSpacing() * lines + 24)
         edit.setTabChangesFocus(True)
@@ -441,8 +442,33 @@ class TerminalEnvironmentPage(QWidget):
         self.refresh()
 
 
+_SECRET_WORDS = frozenset(
+    {"KEY", "KEYS", "APIKEY", "TOKEN", "SECRET", "PASS", "PASSWD", "PASSWORD",
+     "PASSPHRASE", "CREDENTIAL", "CREDENTIALS"}
+)
+_URL_PASSWORD = re.compile(r"://[^/@\s:]*:[^/@\s]+@")
+_HIDDEN = "••••••••"
+
+
+def is_secret_variable(name: str, value: str) -> bool:
+    """Whether a value is a password or key, which the window does not show.
+
+    Judged by the words of the name (``OPENAI_API_KEY``) or a password inside
+    an address. The window is looked at while sharing a screen, and pictures
+    of it go into questions to others.
+    """
+
+    return bool(
+        _SECRET_WORDS.intersection(re.split(r"[^A-Z]+", name.upper()))
+        or _URL_PASSWORD.search(value)
+    )
+
+
 class TerminalEnvironmentDialog(QDialog):
-    """Every variable external commands get, read-only, with its origin."""
+    """Every variable external commands get, read-only, with its origin.
+
+    Passwords and keys are listed by name only.
+    """
 
     def __init__(self, language: LanguageController, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -463,6 +489,7 @@ class TerminalEnvironmentDialog(QDialog):
         self.search_edit = QLineEdit(self)
         self.search_edit.setClearButtonEnabled(True)
         self.table = QTableWidget(0, 3, self)
+        configure_data_grid(self.table, row_height=30)
         self.table.setObjectName("terminalEnvironmentVariables")
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -485,9 +512,14 @@ class TerminalEnvironmentDialog(QDialog):
         variables = command_environment_origins()
         self.table.setRowCount(len(variables))
         for row, (name, value, origin) in enumerate(variables):
+            secret = is_secret_variable(name, value)
+            if secret:
+                value = _HIDDEN
             for column, text in enumerate((name, value, tr(f"environment.origin.{origin}"))):
                 item = QTableWidgetItem(text)
-                if column == 1:
+                if column == 1 and secret:
+                    item.setToolTip(tr("environment.secret"))
+                elif column == 1:
                     item.setToolTip(
                         value.replace(os.pathsep, os.pathsep + "\n") if name.endswith("PATH") else value
                     )
@@ -519,6 +551,7 @@ __all__ = [
     "TerminalEnvironmentPage",
     "command_environment_origins",
     "custom_environment_status",
+    "is_secret_variable",
     "programs_found_through_terminal",
     "terminal_environment_status",
 ]

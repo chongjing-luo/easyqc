@@ -12,17 +12,19 @@ from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
+    QColor,
     QDesktopServices,
+    QFont,
+    QFontMetrics,
     QKeySequence,
     QPainter,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QFileDialog,
-    QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -95,7 +97,15 @@ from gui_qt.template_copy_dialogs import (
     ConstantTemplateCopyDialog,
     ModuleTemplateCopyDialog,
 )
-from gui_qt.theme import CONTROL_SPACING, set_button_role
+from gui_qt.project_overview import ProjectOverview
+from gui_qt.theme import (
+    CONTROL_SPACING,
+    PALETTE,
+    MessageLabel,
+    configure_data_grid,
+    set_button_role,
+    set_label_tone,
+)
 from models.qcmodule import (
     QCModule,
     Score,
@@ -123,23 +133,39 @@ class _PreparedModuleListPreview:
         return state.with_filter(self.expression) if filtered else state
 
 
-class _ElidingLabel(QLabel):
-    """Paint one full user-owned label as a single elided line."""
+def _module_identity_text(label: str, name: str, rater: str | None) -> str:
+    """One line for a module: its label, its name if that differs, its rater."""
+
+    parts = [label] if label == name else [label, name]
+    return " · ".join([*parts, rater or translate_ui_text("只读")])
+
+
+class _ModuleIdentityLabel(QLabel):
+    """Paint a module's line on one row, the label stronger than the rest."""
+
+    def __init__(self, text: str, label: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._label = label
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt virtual API
         painter = QPainter(self)
-        painter.setFont(self.font())
-        painter.setPen(self.palette().windowText().color())
-        text = self.fontMetrics().elidedText(
-            self.text(),
-            Qt.ElideRight,
-            max(0, self.contentsRect().width()),
-        )
-        painter.drawText(
-            self.contentsRect(),
-            int(Qt.AlignLeft | Qt.AlignVCenter),
-            text,
-        )
+        area = self.contentsRect()
+        rest = self.text()[len(self._label):]
+        strong = QFont(self.font())
+        strong.setWeight(QFont.Weight.DemiBold)
+        flags = int(Qt.AlignLeft | Qt.AlignVCenter)
+        for text, font, color in (
+            (self._label, strong, self.palette().windowText().color()),
+            (rest, self.font(), QColor(PALETTE["text_secondary"])),
+        ):
+            metrics = QFontMetrics(font)
+            painter.setFont(font)
+            painter.setPen(color)
+            shown = metrics.elidedText(text, Qt.ElideRight, max(0, area.width()))
+            painter.drawText(area, flags, shown)
+            if shown != text:
+                break
+            area.setLeft(area.left() + metrics.horizontalAdvance(text))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt virtual API
         hint = super().minimumSizeHint()
@@ -227,6 +253,10 @@ class QtProjectConfigWorkspace(QWidget):
         # saved modules (for the module's own QC-list filter).
         self._debug_constants: dict = {}
         self._debug_modules: dict = {}
+        # What ``ProjectOverview.show_project`` takes, for the open project.
+        self._overview_values: dict = {
+            "entries": 0, "modules": 0, "constants": 0, "ratings": None, "progress": (),
+        }
         self._module_filter_profiles = ()
         self._module_filter_expression = FilterExpression()
         self._module_filter_ready_name: str | None = None
@@ -285,7 +315,7 @@ class QtProjectConfigWorkspace(QWidget):
         project_list_panel.setObjectName("projectListPanel")
         project_list_panel.setProperty("surface", "true")
         project_list_layout = QVBoxLayout(project_list_panel)
-        project_list_layout.setContentsMargins(14, 14, 14, 14)
+        project_list_layout.setContentsMargins(14, 12, 14, 14)
         project_list_layout.setSpacing(10)
         self.project_list_header = QWidget(project_list_panel)
         project_header_layout = QHBoxLayout(self.project_list_header)
@@ -293,7 +323,7 @@ class QtProjectConfigWorkspace(QWidget):
         project_header_layout.setSpacing(6)
         self.project_list_title = QLabel("项目列表", self.project_list_header)
         self.project_list_title.setObjectName("projectListTitle")
-        self.project_list_title.setProperty("role", "sectionTitle")
+        self.project_list_title.setProperty("role", "cardTitle")
         project_header_layout.addWidget(self.project_list_title)
         project_header_layout.addStretch(1)
         self.project_toolbar = QToolBar("项目列表操作", self.project_list_header)
@@ -303,9 +333,6 @@ class QtProjectConfigWorkspace(QWidget):
         self.project_toolbar.setMovable(False)
         self.project_toolbar.setFloatable(False)
         self.project_toolbar.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.project_toolbar.setStyleSheet(
-            "QToolButton { padding-left: 2px; padding-right: 2px; }"
-        )
         self.new_project_action, self.new_project_button = self._add_toolbar_action(
             self.project_toolbar,
             "新建项目",
@@ -321,6 +348,8 @@ class QtProjectConfigWorkspace(QWidget):
             QKeySequence("Ctrl+I"),
             self._prompt_import_project,
         )
+        # The list is never too narrow for its two buttons.
+        self.project_toolbar.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         project_header_layout.addWidget(self.project_toolbar)
         project_list_layout.addWidget(self.project_list_header)
 
@@ -342,14 +371,9 @@ class QtProjectConfigWorkspace(QWidget):
         project_info_panel.setObjectName("projectInfoPanel")
         project_info_panel.setProperty("surface", "true")
         project_info_layout = QVBoxLayout(project_info_panel)
-        project_info_layout.setContentsMargins(16, 14, 16, 14)
-        project_info_layout.setSpacing(10)
-        project_info_title = QLabel("项目信息", project_info_panel)
-        project_info_title.setObjectName("projectInfoTitle")
-        project_info_title.setProperty("role", "sectionTitle")
-        project_info_layout.addWidget(project_info_title)
-        project_form = QFormLayout()
-        project_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        project_info_layout.setContentsMargins(20, 16, 20, 18)
+        project_info_layout.setSpacing(14)
+        # Name and folder stay fields, so that they can be selected and copied.
         self.project_name_preview = QLineEdit(project_info_panel)
         self.project_name_preview.setObjectName("projectNamePreview")
         self.project_name_preview.setAccessibleName("项目名称")
@@ -359,20 +383,24 @@ class QtProjectConfigWorkspace(QWidget):
         self.project_path_preview.setAccessibleName("项目目录")
         protect_user_text(self.project_path_preview, "toolTip")
         self.project_path_preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.project_state_preview = QLineEdit(project_info_panel)
-        self.project_state_preview.setObjectName("projectStatePreview")
-        self.project_state_preview.setAccessibleName("项目状态")
-        for field in (
-            self.project_name_preview,
-            self.project_path_preview,
-            self.project_state_preview,
-        ):
+        for field in (self.project_name_preview, self.project_path_preview):
             field.setReadOnly(True)
-        project_form.addRow("名称", self.project_name_preview)
-        project_form.addRow("目录", self.project_path_preview)
-        project_form.addRow("状态", self.project_state_preview)
-        project_info_layout.addLayout(project_form)
-        project_info_layout.addStretch(1)
+            field.setProperty("plain", "true")
+            # A line edit draws its text 2px inside its frame; there is none.
+            field.setTextMargins(-2, 0, 0, 0)
+        self.project_state_preview = QLabel("", project_info_panel)
+        self.project_state_preview.setObjectName("projectStatePreview")
+        self.project_state_preview.setProperty("role", "pill")
+        self.project_state_preview.setAccessibleName("项目状态")
+        identity_row = QHBoxLayout()
+        identity_row.setSpacing(CONTROL_SPACING)
+        identity_row.addWidget(self.project_name_preview, 1)
+        identity_row.addWidget(self.project_state_preview, 0, Qt.AlignVCenter)
+        identity_layout = QVBoxLayout()
+        identity_layout.setSpacing(2)
+        identity_layout.addLayout(identity_row)
+        identity_layout.addWidget(self.project_path_preview)
+        project_info_layout.addLayout(identity_layout)
 
         self.project_detail_toolbar = QToolBar("项目信息操作", project_info_panel)
         self.project_detail_toolbar.setObjectName("projectDetailToolbar")
@@ -380,14 +408,12 @@ class QtProjectConfigWorkspace(QWidget):
         self.project_detail_toolbar.setMovable(False)
         self.project_detail_toolbar.setFloatable(False)
         self.project_detail_toolbar.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.project_detail_toolbar.setStyleSheet(
-            "QToolButton { padding-left: 2px; padding-right: 2px; }"
-        )
-        self.reload_projects_action, self.reload_projects_button = self._add_toolbar_action(
+        self.project_detail_toolbar.setProperty("compact", "true")
+        self.load_project_action, self.load_project_button = self._add_toolbar_action(
             self.project_detail_toolbar,
-            "刷新",
-            QKeySequence(),
-            self._reload_projects,
+            "打开项目",
+            QKeySequence("Ctrl+L"),
+            self._load_selected_project,
         )
         (
             self.open_project_directory_action,
@@ -407,6 +433,15 @@ class QtProjectConfigWorkspace(QWidget):
             QKeySequence(),
             self._prompt_clone_project,
         )
+        self.reload_projects_action, self.reload_projects_button = self._add_toolbar_action(
+            self.project_detail_toolbar,
+            "刷新",
+            QKeySequence(),
+            self._reload_projects,
+        )
+        toolbar_spacer = QWidget(self.project_detail_toolbar)
+        toolbar_spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.project_detail_toolbar.addWidget(toolbar_spacer)
         (
             self.remove_project_action,
             self.remove_project_button,
@@ -416,27 +451,23 @@ class QtProjectConfigWorkspace(QWidget):
             QKeySequence("Ctrl+Shift+Delete"),
             self._confirm_remove_project,
         )
-        toolbar_spacer = QWidget(self.project_detail_toolbar)
-        toolbar_spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.project_detail_toolbar.addWidget(toolbar_spacer)
-        self.load_project_action, self.load_project_button = self._add_toolbar_action(
-            self.project_detail_toolbar,
-            "打开项目",
-            QKeySequence("Ctrl+L"),
-            self._load_selected_project,
-        )
         self.load_project_button.setObjectName("primaryAction")
         set_button_role(self.load_project_button, "primary")
         set_button_role(self.remove_project_button, "danger")
         project_info_layout.addWidget(self.project_detail_toolbar)
+        divider = QFrame(project_info_panel)
+        divider.setFrameShape(QFrame.HLine)
+        project_info_layout.addWidget(divider)
+        self.project_overview = ProjectOverview(self.language, project_info_panel)
+        project_info_layout.addWidget(self.project_overview, 1)
 
         self.project_splitter.addWidget(project_list_panel)
         self.project_splitter.addWidget(project_info_panel)
         self.project_splitter.setCollapsible(0, False)
         self.project_splitter.setCollapsible(1, False)
-        self.project_splitter.setStretchFactor(0, 2)
-        self.project_splitter.setStretchFactor(1, 3)
-        self.project_splitter.setSizes([420, 580])
+        self.project_splitter.setStretchFactor(0, 1)
+        self.project_splitter.setStretchFactor(1, 2)
+        self.project_splitter.setSizes([360, 720])
         layout.addWidget(self.project_splitter, 1)
 
         # Compatibility-only selector for the existing product shell. It is
@@ -462,14 +493,14 @@ class QtProjectConfigWorkspace(QWidget):
         self.subject_table = self.subjects_tab.preview_table
         layout.addWidget(self.tabs, 1)
 
-        self.status_label = QLabel("", self)
+        self.status_label = MessageLabel("", self)
         self.status_label.setObjectName("configStatus")
         self.status_label.setProperty("role", "secondary")
         self.status_label.setAccessibleName("配置任务状态")
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
 
-        self.error_label = QLabel("", self)
+        self.error_label = MessageLabel("", self)
         self.error_label.setObjectName("configError")
         self.error_label.setProperty("role", "error")
         self.error_label.setWordWrap(True)
@@ -496,8 +527,7 @@ class QtProjectConfigWorkspace(QWidget):
         """Enable list-footer actions only while a module is selected.
 
         Every selection change goes through the property setter, so the
-        footer can never offer Delete/Export/Move for nothing (Patterns
-        reviewer R2-10d saw Delete Module do nothing).
+        footer can never offer Delete/Export/Move for nothing.
         """
 
         selected = self._selected_module_value is not None
@@ -553,7 +583,7 @@ class QtProjectConfigWorkspace(QWidget):
                     )
 
     def _install_field_help(self) -> None:
-        """Hover help with an example on constants and module fields (R2-1)."""
+        """Hover help with an example on constants and module fields."""
 
         for widget, key in (
             (self.constant_name, "help.constant.name"),
@@ -619,16 +649,24 @@ class QtProjectConfigWorkspace(QWidget):
         search_row.addWidget(self.constant_search, 1)
         search_row.addWidget(self.refresh_constants_button)
         layout.addLayout(search_row)
+        self.constants_hint_label = QLabel(
+            self.language.tr("page.constants.hint"), self.constants_tab
+        )
+        self.constants_hint_label.setProperty("role", "tertiary")
+        self.constants_hint_label.setWordWrap(True)
+        layout.addWidget(self.constants_hint_label)
 
         self.constants_table = QTableWidget(0, 3, self.constants_tab)
         self.constants_table.setObjectName("constantsTable")
         self.constants_table.setAccessibleName("项目常量")
         self.constants_table.setHorizontalHeaderLabels(["常量名", "值", "操作"])
+        configure_data_grid(self.constants_table, row_height=36)
         constants_header = self.constants_table.horizontalHeader()
         constants_header.setStretchLastSection(False)
         constants_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         constants_header.setSectionResizeMode(1, QHeaderView.Stretch)
-        constants_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        # As wide as its buttons, see _refresh_constants.
+        constants_header.setSectionResizeMode(2, QHeaderView.Fixed)
         self.constants_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.constants_table.setEditTriggers(QTableWidget.NoEditTriggers)
         layout.addWidget(self.constants_table, 1)
@@ -658,6 +696,7 @@ class QtProjectConfigWorkspace(QWidget):
 
     def _build_modules_tab(self) -> None:
         layout = QVBoxLayout(self.modules_tab)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.module_splitter = QSplitter(Qt.Horizontal, self.modules_tab)
         self.module_splitter.setObjectName("configModuleSplitter")
         left_panel = QWidget(self.module_splitter)
@@ -672,7 +711,7 @@ class QtProjectConfigWorkspace(QWidget):
         module_header_layout.setSpacing(6)
         self.module_list_title = QLabel("模块列表", self.module_list_header)
         self.module_list_title.setObjectName("moduleListTitle")
-        self.module_list_title.setProperty("role", "sectionTitle")
+        self.module_list_title.setProperty("role", "cardTitle")
         module_header_layout.addWidget(self.module_list_title)
         module_header_layout.addStretch(1)
         self.module_list_toolbar = QToolBar("模块列表操作", self.module_list_header)
@@ -756,18 +795,16 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_editor_scroll.setFrameShape(QFrame.NoFrame)
         editor_widget = QWidget(self.module_editor_scroll)
         editor_widget.setObjectName("configModuleEditor")
-        editor_widget.setProperty("surface", "true")
         editor = QVBoxLayout(editor_widget)
-        editor.setContentsMargins(12, 14, 12, 16)
+        editor.setContentsMargins(18, 14, 18, 16)
         editor.setSpacing(10)
         self.module_editor_title = QLabel("模块编辑", editor_widget)
         self.module_editor_title.setObjectName("moduleEditorTitle")
-        self.module_editor_title.setProperty("role", "sectionTitle")
+        self.module_editor_title.setProperty("role", "cardTitle")
         editor.addWidget(self.module_editor_title)
-        self.module_basic_title = QLabel("基本信息", editor_widget)
-        self.module_basic_title.setProperty("role", "sectionTitle")
-        editor.addWidget(self.module_basic_title)
-        identity_row = QHBoxLayout()
+        identity_grid = QGridLayout()
+        identity_grid.setHorizontalSpacing(10)
+        identity_grid.setVerticalSpacing(4)
         self.module_name = QLineEdit(editor_widget)
         self.module_name.setPlaceholderText("模块名称（内部 ID）")
         self.module_name.setAccessibleName("质控模块名称")
@@ -780,10 +817,22 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_rater.setPlaceholderText("质控员（留空为只读）")
         self.module_rater.setAccessibleName("质控模块质控员")
         protect_user_text(self.module_rater, "toolTip")
-        identity_row.addWidget(self.module_name)
-        identity_row.addWidget(self.module_label)
-        identity_row.addWidget(self.module_rater)
-        editor.addLayout(identity_row)
+        for column, (title, field) in enumerate(
+            (
+                ("名称", self.module_name),
+                ("显示标签", self.module_label),
+                (self.language.tr("cross.rater"), self.module_rater),
+            )
+        ):
+            field_title = QLabel(title, editor_widget)
+            field_title.setProperty("role", "fieldTitle")
+            field_title.setBuddy(field)
+            identity_grid.addWidget(field_title, 0, column)
+            if field is self.module_rater:
+                self.module_rater_title = field_title
+            identity_grid.addWidget(field, 1, column)
+            identity_grid.setColumnStretch(column, 1)
+        editor.addLayout(identity_grid)
 
         self.module_filter_section = QFrame(editor_widget)
         self.module_filter_section.setObjectName("moduleFilterSection")
@@ -836,6 +885,7 @@ class QtProjectConfigWorkspace(QWidget):
         editor.addWidget(self.module_filter_section)
 
         self.score_table = QTableWidget(0, 2, editor_widget)
+        self.score_table.horizontalHeader().setDefaultSectionSize(150)
         self.score_table.setHorizontalHeaderLabels(["评分项", "选项（逗号分隔）"])
         self.score_table.horizontalHeader().setSectionResizeMode(
             0,
@@ -843,6 +893,7 @@ class QtProjectConfigWorkspace(QWidget):
         )
         self.score_table.horizontalHeader().setStretchLastSection(True)
         self.score_section_label = QLabel("评分项", editor_widget)
+        self.score_section_label.setProperty("role", "sectionTitle")
         editor.addWidget(self.score_section_label)
         editor.addWidget(self.score_table)
 
@@ -891,6 +942,7 @@ class QtProjectConfigWorkspace(QWidget):
         self._update_score_move_actions()
 
         self.module_tags_title = QLabel("标签", editor_widget)
+        self.module_tags_title.setProperty("role", "sectionTitle")
         editor.addWidget(self.module_tags_title)
         self.tag_editor = ModuleTagEditor(self.language, editor_widget)
         editor.addWidget(self.tag_editor)
@@ -980,14 +1032,15 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_editor_scroll.setWidget(editor_widget)
         editor_pane = QWidget(self.modules_tab)
         editor_pane.setObjectName("configModuleEditorPane")
+        editor_pane.setProperty("surface", "true")
         editor_pane_layout = QVBoxLayout(editor_pane)
-        editor_pane_layout.setContentsMargins(0, 0, 0, 6)
-        editor_pane_layout.setSpacing(CONTROL_SPACING)
+        editor_pane_layout.setContentsMargins(1, 1, 1, 1)
+        editor_pane_layout.setSpacing(0)
         editor_pane_layout.addWidget(self.module_editor_scroll, 1)
         module_commit_row = QWidget(editor_pane)
         module_commit_row.setObjectName("configModuleCommitRow")
         module_commit_layout = QHBoxLayout(module_commit_row)
-        module_commit_layout.setContentsMargins(12, 0, 12, 0)
+        module_commit_layout.setContentsMargins(12, 10, 12, 10)
         module_commit_layout.addStretch(1)
         module_commit_layout.addWidget(self.module_commit_toolbar)
         editor_pane_layout.addWidget(module_commit_row)
@@ -1091,6 +1144,23 @@ class QtProjectConfigWorkspace(QWidget):
             elif self.project_list.count():
                 self.project_list.setCurrentRow(0)
             self.project_list.blockSignals(False)
+            if (
+                snapshot.rating_count is None
+                and self._rendered_project_name == snapshot.current_project_name
+            ):
+                # Read from the settings alone: the ratings counted last stay
+                # until the context that follows has read them again.
+                ratings = self._overview_values["ratings"]
+                progress = self._overview_values["progress"]
+            else:
+                ratings, progress = snapshot.rating_count, snapshot.module_progress
+            self._overview_values = {
+                "entries": len(snapshot.subjects),
+                "modules": len(snapshot.modules),
+                "constants": len(snapshot.constants),
+                "ratings": ratings,
+                "progress": progress,
+            }
             self._rendered_project_name = snapshot.current_project_name
             self._preview_project_item(self.project_list.currentItem())
             self._refresh_subjects(snapshot.subjects)
@@ -1112,6 +1182,8 @@ class QtProjectConfigWorkspace(QWidget):
             self.project_path_preview.clear()
             self.project_path_preview.setToolTip("")
             self.project_state_preview.clear()
+            self.project_state_preview.hide()
+            self.project_overview.clear()
             self.project_combo.setCurrentIndex(-1)
             self._update_project_action_state()
             return
@@ -1129,7 +1201,14 @@ class QtProjectConfigWorkspace(QWidget):
         )
         state = translate_ui_text(state_source)
         self.project_state_preview.setText(state)
-        self.project_state_preview.setToolTip(state)
+        self.project_state_preview.show()
+        set_label_tone(
+            self.project_state_preview, "pill", "success" if entry.is_current else None
+        )
+        if entry.is_current:
+            self.project_overview.show_project(**self._overview_values)
+        else:
+            self.project_overview.clear()
         if self.configuration.current_project is not None:
             self.project_combo.setCurrentText(entry.name)
         else:
@@ -1164,6 +1243,9 @@ class QtProjectConfigWorkspace(QWidget):
             action.setToolTip(text)
             button.setAccessibleName(text)
             button.setToolTip(text)
+        self.constants_hint_label.setText(self.language.tr("page.constants.hint"))
+        self._fit_constant_actions()
+        self.module_rater_title.setText(self.language.tr("cross.rater"))
         self.tag_editor.retranslate_ui()
         self.command_editor.retranslate_ui()
         self.module_command_hint.setText(
@@ -1186,9 +1268,7 @@ class QtProjectConfigWorkspace(QWidget):
             label = str(row_widget.property("_easyqc_module_label") or "")
             name = str(row_widget.property("_easyqc_module_name") or "")
             rater = str(row_widget.property("_easyqc_module_rater") or "")
-            identity_text = (
-                f"{label} · {name} · {rater or translate_ui_text('只读')}"
-            )
+            identity_text = _module_identity_text(label, name, rater)
             identity = row_widget.findChild(QLabel, "moduleRowIdentity")
             start_button = row_widget.findChild(QPushButton, "moduleRowStart")
             if identity is not None:
@@ -1290,7 +1370,22 @@ class QtProjectConfigWorkspace(QWidget):
             action_layout.addWidget(template_button)
             action_layout.addWidget(delete_button)
             self.constants_table.setCellWidget(row, 2, actions)
+        self._fit_constant_actions()
         self._filter_constants(self.constant_search.text())
+
+    def _fit_constant_actions(self) -> None:
+        """Make the actions column as wide as its buttons in this language."""
+
+        metrics = self.constants_table.fontMetrics()
+        # Per button its padding and border, then the gaps and the cell's edge.
+        self.constants_table.setColumnWidth(
+            2,
+            sum(
+                metrics.horizontalAdvance(translate_ui_text(text)) + 24
+                for text in ("编辑", "存为模板", "删除")
+            )
+            + 20,
+        )
 
     def _refresh_modules(
         self,
@@ -1320,10 +1415,7 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_start_buttons = {}
         for module in modules:
             item_text = module.label
-            identity_text = (
-                f"{module.label} · {module.name} · "
-                f"{module.rater or translate_ui_text('只读')}"
-            )
+            identity_text = _module_identity_text(module.label, module.name, module.rater)
             tooltip = identity_text
             item = QListWidgetItem("", self.module_list)
             item.setData(Qt.UserRole, module.name)
@@ -1338,9 +1430,9 @@ class QtProjectConfigWorkspace(QWidget):
             row_widget.setProperty("_easyqc_module_name", module.name)
             row_widget.setProperty("_easyqc_module_rater", module.rater or "")
             row_layout = QHBoxLayout(row_widget)
-            row_layout.setContentsMargins(6, 5, 6, 5)
+            row_layout.setContentsMargins(10, 5, 8, 5)
             row_layout.setSpacing(8)
-            identity = _ElidingLabel(identity_text, row_widget)
+            identity = _ModuleIdentityLabel(identity_text, module.label, row_widget)
             identity.setObjectName("moduleRowIdentity")
             protect_user_text(identity, "text", "toolTip")
             identity.setToolTip(tooltip)
@@ -1349,7 +1441,7 @@ class QtProjectConfigWorkspace(QWidget):
             start_button = QPushButton("启动质控", row_widget)
             start_button.setObjectName("moduleRowStart")
             protect_user_text(start_button, "accessibleName")
-            set_button_role(start_button, "primary")
+            set_button_role(start_button, "soft")
             start_button.setAccessibleName(
                 f"{translate_ui_text('启动质控')} {module.label}"
             )
@@ -2458,6 +2550,13 @@ class QtProjectConfigWorkspace(QWidget):
         if row < len(modules) and self._confirm_leaving_module_edits():
             self._load_module_form(modules[row])
 
+    def select_module(self, name: str) -> None:
+        """Select one module's row, as a click on it would."""
+
+        row = self._module_row_of(name)
+        if row >= 0:
+            self.module_list.setCurrentRow(row)
+
     def _module_row_of(self, name: str | None) -> int:
         """Return the list row of the module named ``name``; -1 when absent."""
 
@@ -2543,7 +2642,7 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_rater.clear()
         self.module_rater.setToolTip("")
         self.command_editor.set_groups([("", "direct")])
-        # New modules close earlier viewers by default (Patterns R2-10e).
+        # New modules close earlier viewers by default.
         self.module_control.setChecked(True)
         # Starter values become rating data, so they are English whatever the
         # interface language is (the user asked for this on 2026-12-19).

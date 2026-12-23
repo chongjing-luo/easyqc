@@ -26,60 +26,32 @@ Thumbs.db
 *.swp
 *.swo
 
-# 项目特定文件
-projects.json
-*.json.bak
-settings.json
-settings*.json
-code.template
-qcmodule_*.json
-
-# 自动生成的脚本
-start.sh
-!start.sh
-
-# 数据文件（如果包含敏感数据）
-# DataAndTable/
-# RatingFiles/
-# Table/
-
-# 测试和临时文件
-test_*.py
-*_test.py
-debug_*.py
-!tests/**/*.py
-
-# 本机构建和原生安装包产物
-build/
-dist/
-
-# 其他
-.understand-anything/
-.pytest_cache/
-
-# 安装根目录的运行时数据(独立于源码发布)
+# 源码运行时的项目列表、模板和设置
+/userdata/
+# 1.4.0 及以前它们直接放在根目录。这些规则留着，免得旧文件被误提交。
+/projects.json
 /app_settings.json
 /constant_templates.json
+/custom_functions.json
 /list_generators.json
 /column_code.json
 /software_versions.json
 /modules/
-/project_backups/
-projects/*/RatingFiles/*.lock
-# 真实质控项目数据（名单、评分文件、模块）只留在本机，不进公开仓库；
-# 历史中的项目数据已于 2026-12-08 清除，示例项目另行发布。
 /projects/
-# 本机的日志、证据和代理输出，以及来历不明的空文件，不进仓库
+/project_backups/
+settings_*.json
+qcmodule_*.json
+
+# 本机构建产物
+/build/
+/dist/
+
+# 设计过程、论文资料、代理输出和本机验证记录放在仓库外面，不进仓库
 /Tmp/
 /Claude outputs/
-/gl
-# 做功能时留下的合成数据验证记录：pytest 不运行它们，自动测试已覆盖同样的行为；只留在本机
+/docs/superpowers/
+/docs/paper/
+/openspec/
 /tests/notebooks/
-# 旧版手册的 7 章：已被现在的 17 章手册（另加附录）取代，不在手册目录里，没有文档链接到它们；只留在本机
-/docs/manual/01-quickstart.md
-/docs/manual/02-project-and-data.md
-/docs/manual/03-configure-module.md
-/docs/manual/04-run-qc.md
-/docs/manual/05-results-export.md
-/docs/manual/06-faq.md
-/docs/manual/07-appendix-files.md
+/tests/.pytest_cache/
+.pytest_cache/

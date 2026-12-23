@@ -135,14 +135,14 @@ class TableExportService:
         except TableExportError:
             raise
         except Exception as exc:
-            raise TableExportError(f"Table export failed: {exc}") from exc
+            raise TableExportError(f"表格没有导出: {exc}") from exc
         finally:
             if temporary_path is not None and temporary_path.exists():
                 try:
                     temporary_path.unlink()
                 except OSError as exc:
                     raise TableExportError(
-                        f"Table export partial cleanup failed: {exc}"
+                        f"没有导出完的临时文件删不掉: {exc}"
                     ) from exc
 
     @staticmethod
@@ -174,9 +174,9 @@ class TableExportService:
         except TypeError as exc:
             raise TableExportError("destination must be a filesystem path") from exc
         if not output_path.parent.is_dir():
-            raise TableExportError("destination directory does not exist")
+            raise TableExportError("保存位置的文件夹不存在")
         if output_path.exists() and not output_path.is_file():
-            raise TableExportError("destination must not be a directory")
+            raise TableExportError("保存位置是一个文件夹，请填文件名")
         token = cancel_event if cancel_event is not None else Event()
         if not callable(getattr(token, "is_set", None)):
             raise TableExportError("cancel_event must provide is_set()")
@@ -188,7 +188,7 @@ class TableExportService:
     @staticmethod
     def _raise_if_cancelled(cancel_event: Event) -> None:
         if cancel_event.is_set():
-            raise TableExportCancelled("Table export cancelled")
+            raise TableExportCancelled("导出已取消")
 
     @staticmethod
     def _sha256_file(path: Path) -> str:

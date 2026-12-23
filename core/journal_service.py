@@ -65,6 +65,7 @@ from models.table_view_state import FilterExpression, SortRule
 from utils import __version__
 from utils.file_utils import FileUtils
 from utils.logger import log_warning
+from utils.record_text import english_text
 
 JOURNAL_FILE_NAME = "journal.json"
 JOURNAL_VERSION = 1
@@ -562,7 +563,7 @@ class JournalService:
                 new_reason = message != self._reported_auto_error
                 self._reported_auto_error = message
             try:
-                log_warning(f"工作日志自动记录失败: {message}", "JournalService")
+                log_warning(f"Journal entry was not recorded: {english_text(message)}", "JournalService")
             except Exception:  # pragma: no cover - logging must not raise either
                 pass
             if new_reason:
@@ -586,7 +587,7 @@ class JournalService:
             self.on_auto_error(message)
         except Exception as exc:  # noqa: BLE001 - the listener must not fail the change that was made
             try:
-                log_warning(f"工作日志自动记录失败的情况没有报给界面: {exc}", "JournalService")
+                log_warning(f"The interface was not told that a journal entry failed: {english_text(exc)}", "JournalService")
             except Exception:  # pragma: no cover - logging must not raise either
                 pass
 

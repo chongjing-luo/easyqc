@@ -27,7 +27,7 @@ def test_removed_module_name_stays_reserved_by_case_variant_json_suffix(
     rating.parent.mkdir(parents=True)
     rating.write_text("{}", encoding="utf-8")
 
-    with pytest.raises(ModuleRepositoryError, match="reserved"):
+    with pytest.raises(ModuleRepositoryError, match="已被已有的评分文件占用"):
         repository.save(
             ModuleRecord.create(
                 QCModule(name="anatqc", label="Anatomical"),
@@ -71,7 +71,7 @@ def test_catalog_reports_unrecognized_entries_and_refuses_lossy_replace(tmp_path
 
     assert [record.module.name for record in snapshot.records] == ["FirstQC"]
     assert any(error.path == extra for error in snapshot.errors)
-    with pytest.raises(ModuleRepositoryError, match="catalog contains errors"):
+    with pytest.raises(ModuleRepositoryError, match="目录有问题"):
         repository.replace_records([first])
     assert {
         str(path.relative_to(repository.root)): path.read_bytes()

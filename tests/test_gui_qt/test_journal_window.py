@@ -115,9 +115,9 @@ def test_templates_prefill_and_unchanged_templates_are_not_saved(journal_setup):
     window.start_new_entry()
     assert window.text_edit.toPlainText() == ""
     window.type_combo.setCurrentIndex(window.type_combo.findData("meeting"))
-    assert window.text_edit.toPlainText().startswith("参会人：")
+    assert window.text_edit.toPlainText().startswith("Attendees:")
     window.type_combo.setCurrentIndex(window.type_combo.findData("issue"))
-    assert window.text_edit.toPlainText().startswith("现象：")
+    assert window.text_edit.toPlainText().startswith("Observation:")
     window.title_edit.setText("only a title")
     assert window.save_edit()
     assert journal.load(project)[0].text == ""
@@ -509,7 +509,7 @@ def test_write_about_prefills_items_and_module(journal_setup):
     assert window.type_combo.currentData() == "issue"
     assert window.ids_edit.text() == "SUB002"
     assert window.module_edit.text() == "FuncQC"
-    assert window.text_edit.toPlainText().startswith("现象：")
+    assert window.text_edit.toPlainText().startswith("Observation:")
 
 
 def test_project_switch_while_editing_keeps_the_entry_on_its_project(journal_setup, tmp_path):

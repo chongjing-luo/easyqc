@@ -135,7 +135,7 @@ def test_cancellation_after_a_chunk_preserves_existing_destination(tmp_path) -> 
         progress.append((completed, total))
         cancel_event.set()
 
-    with pytest.raises(TableExportCancelled, match="cancel"):
+    with pytest.raises(TableExportCancelled, match="已取消"):
         TableExportService(service).export_applied_csv(
             result,
             columns,
@@ -226,7 +226,7 @@ def test_materialization_failure_and_invalid_requests_fail_before_commit(
         exporter.export_applied_csv(result, columns, destination, Event(), chunk_size=0)
     with pytest.raises(TableExportError, match="visible column"):
         exporter.export_applied_csv(result, (), destination, Event(), chunk_size=2)
-    with pytest.raises(TableExportError, match="directory"):
+    with pytest.raises(TableExportError, match="文件夹不存在"):
         exporter.export_applied_csv(
             result,
             columns,

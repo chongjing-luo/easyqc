@@ -148,7 +148,7 @@ with rating_write_lock(sys.argv[1]):
         while not ready_path.exists() and child.poll() is None and time.monotonic() < deadline:
             time.sleep(0.01)
         assert ready_path.exists(), f"child did not acquire lock; returncode={child.poll()}"
-        with pytest.raises(RatingWriteBusyError, match="already being written"):
+        with pytest.raises(RatingWriteBusyError, match="正在写这个项目的评分"):
             with rating_write_lock(target):
                 pytest.fail("contending process unexpectedly acquired rating lock")
     finally:

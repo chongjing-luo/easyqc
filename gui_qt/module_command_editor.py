@@ -6,7 +6,6 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal, Slot
-from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QGridLayout,
@@ -33,7 +32,7 @@ from gui_qt.command_debug_dialog import (
     QtCommandDebugDialog,
 )
 from gui_qt.i18n import LanguageController, protect_user_text
-from gui_qt.theme import CONTROL_SPACING, CONTROL_HEIGHT, set_button_role
+from gui_qt.theme import CONTROL_HEIGHT, CONTROL_SPACING, code_font, set_button_role
 from gui_qt.software_versions import SoftwareLibrary, software_text
 from models.qcmodule import (
     CommandGroup,
@@ -116,7 +115,7 @@ class _CommandGroupCard(QFrame):
         self.summary_label = QLabel(self)
         self.summary_label.setObjectName("moduleCommandSummary")
         self.summary_label.setFont(
-            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+            code_font()
         )
         self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
         self.summary_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)

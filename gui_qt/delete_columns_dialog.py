@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import LanguageController, translate_ui_text
-from gui_qt.theme import set_button_role
+from gui_qt.theme import DIALOG_MARGINS, set_button_role
 
 
 _COLUMN_ROLE = int(Qt.ItemDataRole.UserRole)
@@ -60,6 +60,8 @@ class DeleteColumnsDialog(QDialog):
 
     def _build_ui(self, columns: tuple[str, ...]) -> None:
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*DIALOG_MARGINS)
+        layout.setSpacing(12)
         hint = QLabel("勾选要删除的列；可以一次删除多列。", self)
         hint.setObjectName("deleteColumnsHint")
         hint.setProperty("role", "secondary")

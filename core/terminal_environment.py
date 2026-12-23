@@ -759,7 +759,7 @@ class TerminalEnvironment:
         try:
             result = self._reader(environ, options, system=self.system)
         except Exception as exc:  # a background thread: every failure is reported
-            log_warning(f"读取终端环境变量时出错: {type(exc).__name__}")
+            log_warning(f"Reading the terminal environment failed: {type(exc).__name__}")
             result = Reading(
                 status=FAILED if options.automatic else OFF,
                 reason=REASON_NO_RESULT,
@@ -778,11 +778,11 @@ class TerminalEnvironment:
             self._finished.set()
         # Names, values and output may be private: only counts are logged.
         if result.status == READY:
-            log_info(f"已读取终端环境变量: {shell or self.system}，{len(result.variables)} 个")
+            log_info(f"Terminal environment read: {shell or self.system}, {len(result.variables)} variables")
         elif result.status == FAILED:
-            log_warning(f"没有读到终端环境变量: {shell}（{result.reason}）")
+            log_warning(f"Terminal environment not read: {shell} ({result.reason})")
         if result.custom_reason:
-            log_warning(f"环境文件或环境代码没有生效（{result.custom_stage} {result.custom_reason}）")
+            log_warning(f"Environment {result.custom_stage} not applied: {result.custom_reason}")
 
     def wait(self, timeout: float) -> bool:
         """Wait for a running read; whether none is running any more."""

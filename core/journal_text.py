@@ -23,7 +23,7 @@ from typing import Any, NamedTuple
 
 from core.custom_functions import custom_function_registry
 from core.formula_parser import FormulaError, FormulaParser
-from models.qcmodule import QCModule, module_software, ordered_command_groups
+from models.qcmodule import QCModule, ordered_command_groups
 from models.result_association import ResultAssociationRule
 from models.table_view_state import (
     FORMULA_FILTER_OPERATOR,

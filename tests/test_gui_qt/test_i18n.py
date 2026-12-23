@@ -108,7 +108,7 @@ def test_invalid_language_fails_at_public_api_but_settings_boundary_is_safe(tmp_
     ],
 )
 def test_first_run_language_follows_the_system_locale(locale_name, expected):
-    """Patterns R2-8: non-Chinese systems start in English."""
+    """Non-Chinese systems start in English."""
 
     assert FALLBACK_LANGUAGE == "en"
     assert language_for_locale(QLocale(locale_name)) == expected

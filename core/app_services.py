@@ -18,6 +18,7 @@ from core.table_service import TableService
 from core.table_transform import TableTransformEngine
 from core.template_service import TemplateService
 from utils.logger import log_warning
+from utils.record_text import english_text
 
 
 @dataclass(frozen=True)
@@ -38,26 +39,22 @@ class AppServices:
     journal_service: JournalService
 
 
-def build_app_services(registry_path: Path | None = None) -> AppServices:
+def build_app_services(registry_path: Path) -> AppServices:
     """Build the one service graph consumed by the CLI and Qt presentation.
 
-    Input: an optional project-registry path.
+    Input: the path of the project registry; templates and settings lie beside it.
     Output: one immutable :class:`AppServices` context.
     Side effects: the existing ``ProjectService`` may read the registry when it
     exists; this function does not create a GUI or write project data.
     Errors: dependency construction errors propagate to the launcher.
     """
 
-    resolved_registry_path = (
-        Path(registry_path)
-        if registry_path is not None
-        else Path(__file__).parent.parent / "projects.json"
-    )
+    resolved_registry_path = Path(registry_path)
     event_bus = EventBus()
     template_service = TemplateService(resolved_registry_path.parent)
     failures = template_service.activate_custom_functions()
     for name, message in failures.items():
-        log_warning(f"自定义函数 {name or '库'} 未加载: {message}")
+        log_warning(f"Custom function not loaded: {name or 'the whole library'}: {english_text(message)}")
     project_service = ProjectService(
         resolved_registry_path,
         event_bus=event_bus,

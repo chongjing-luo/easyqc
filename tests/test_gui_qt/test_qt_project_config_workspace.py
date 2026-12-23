@@ -37,6 +37,7 @@ from gui_qt import project_config_workspace as workspace_module
 from gui_qt.i18n import LanguageController
 from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.template_copy_dialogs import ModuleTemplateCopyDialog
+from gui_qt.theme import apply_easyqc_theme
 from models.qcmodule import CommandGroup, QCModule, Score, Tag
 from tests.test_gui_qt.test_module_score_table import (
     never_expand_a_mistyped_count,
@@ -152,7 +153,6 @@ def test_project_list_header_owns_right_side_create_import_actions_and_read_only
     assert workspace.load_project_button.isVisible()
     assert workspace.project_name_preview.isReadOnly()
     assert workspace.project_path_preview.isReadOnly()
-    assert workspace.project_state_preview.isReadOnly()
     assert workspace.project_path_preview.text() == str(config.current_project.path)
     opened_directories = []
     monkeypatch.setattr(
@@ -285,7 +285,7 @@ def test_qt_constant_form_commits_and_surfaces_column_collision(qtbot, tmp_path)
     workspace.constant_name.setText("site")
     workspace.constant_value.setText("bad")
     qtbot.mouseClick(workspace.save_constant_button, Qt.LeftButton)
-    assert "column" in workspace.error_text.lower()
+    assert workspace.error_text == "常量与名单中的列重名: site"
     assert "site" not in config.constants()
 
 
@@ -339,9 +339,12 @@ def test_qt_constant_search_filters_visible_rows_without_mutating_values(
 
 
 def test_constants_table_stretches_values_and_right_aligns_compact_actions(
+    qapp,
     qtbot,
     tmp_path,
 ) -> None:
+    # The width of the actions follows the buttons as the theme draws them.
+    apply_easyqc_theme(qapp)
     workspace, config = _workspace(qtbot, tmp_path)
     long_path = "/含 空格/中文项目路径/" + "深层目录/" * 20 + "subjects.csv"
     config.set_constant("DATA_ROOT", long_path)
@@ -361,7 +364,10 @@ def test_constants_table_stretches_values_and_right_aligns_compact_actions(
 
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
     assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.Stretch
-    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.ResizeToContents
+    # Its width follows the buttons' texts: none of them is cut off.
+    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.Fixed
+    for button in (edit_button, template_button, delete_button):
+        assert button.width() >= button.minimumSizeHint().width()
     assert not header.stretchLastSection()
     assert action_layout.getContentsMargins() == (0, 0, 0, 0)
     assert action_layout.spacing() == 4
@@ -1384,7 +1390,7 @@ def test_module_actions_follow_selection_after_new_module_form(
     tmp_path,
     monkeypatch,
 ) -> None:
-    """Patterns R2-10(d): Delete Module must never be a silent no-op."""
+    """Delete Module must never be a silent no-op."""
 
     workspace, config = _workspace(qtbot, tmp_path)
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
@@ -1499,7 +1505,7 @@ def test_module_save_as_new_keeps_original_and_appends_copy(
     # 改成了与其它模块相同的名字：明确报错，模块数量不变
     workspace.module_name.setText("example")
     workspace._save_module_form_as_new()
-    assert "Module already exists: example" in workspace.error_label.text()
+    assert "模块已存在: example" in workspace.error_label.text()
     assert len(config.modules()) == 4
 
 
@@ -2424,7 +2430,7 @@ def test_module_filter_with_custom_function_asks_before_saving(
 
 
 def test_new_module_closes_previous_viewers_by_default(qtbot, tmp_path) -> None:
-    """Patterns R2-10(e): viewer windows must not pile up by default."""
+    """Viewer windows must not pile up by default."""
 
     workspace, config = _workspace(qtbot, tmp_path)
     assert config.modules()[0].control is True

@@ -262,7 +262,7 @@ def test_loop_runners_called_directly_install_no_hooks(monkeypatch):
     assert sys.excepthook is original_hook
 
 
-def test_gui_launch_installs_the_hooks_for_the_event_loop(qapp, monkeypatch):
+def test_gui_launch_installs_the_hooks_for_the_event_loop(qapp, monkeypatch, tmp_path):
     """Acceptance 1 and 4: the real launch path installs working hooks; nothing
     is installed before it, and uninstalling hands the old hook back."""
 
@@ -291,7 +291,7 @@ def test_gui_launch_installs_the_hooks_for_the_event_loop(qapp, monkeypatch):
     assert recorder.calls["warning"] == []
 
     try:
-        assert application_module.launch_qt(["easyqc-test"]) == 0
+        assert application_module.launch_qt(["easyqc-test"], registry_path=tmp_path / "projects.json") == 0
     finally:
         error_hooks.uninstall_error_hooks()
 
@@ -546,8 +546,8 @@ def test_gui_launch_logs_an_uncaught_slot_exception_and_shows_the_dialog(
     assert "DIALOG QMessageBox" in completed.stdout
     assert "slot explosion" not in completed.stderr
     log_text = _only_log_file(log_dir)
-    assert "未捕获异常" in log_text
-    assert "RuntimeError: slot explosion on the real launch path" in log_text
+    assert "Uncaught RuntimeError: slot explosion on the real launch path\n" in log_text
+    assert "Traceback" in log_text
 
 
 def test_direct_qc_launch_logs_an_uncaught_slot_exception_and_shows_the_dialog(
@@ -638,5 +638,5 @@ def test_direct_qc_launch_logs_an_uncaught_slot_exception_and_shows_the_dialog(
     assert "LOOP CONTINUED" in completed.stdout
     assert "slot explosion" not in completed.stderr
     log_text = _only_log_file(log_dir)
-    assert "未捕获异常" in log_text
-    assert "RuntimeError: slot explosion in the direct QC mode" in log_text
+    assert "Uncaught RuntimeError: slot explosion in the direct QC mode\n" in log_text
+    assert "Traceback" in log_text

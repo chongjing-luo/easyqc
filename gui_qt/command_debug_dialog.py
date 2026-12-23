@@ -29,7 +29,7 @@ from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QFontDatabase
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -77,9 +77,17 @@ from gui_qt.software_versions import (
     SoftwareVersionSelector,
     software_text,
 )
-from gui_qt.theme import PALETTE, CONTROL_SPACING, set_button_role, set_label_tone
+from gui_qt.theme import (
+    CONTROL_SPACING,
+    PALETTE,
+    code_font,
+    configure_data_grid,
+    set_button_role,
+    set_label_tone,
+)
 from models.qcmodule import CommandGroup, QCModule, SoftwareVersion, unique_software
 from utils.logger import log_error
+from utils.record_text import english_text
 
 # Searching shows at most this many entries; typing narrows the list.
 MAX_LISTED_ENTRIES = 500
@@ -445,6 +453,7 @@ class QtCommandDebugDialog(QDialog):
         self.variables_title.setProperty("role", "sectionTitle")
         variables.addWidget(self.variables_title)
         self.variables_table = QTableWidget(0, 3, self.entry_frame)
+        configure_data_grid(self.variables_table, row_height=30)
         self.variables_table.setObjectName("commandDebugVariables")
         self.variables_table.verticalHeader().hide()
         self.variables_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -503,7 +512,7 @@ class QtCommandDebugDialog(QDialog):
         self.result_edit.setObjectName("commandDebugResult")
         self.result_edit.setReadOnly(True)
         self.result_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.result_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.result_edit.setFont(code_font())
         self.output_stack = QStackedWidget(self.result_tabs)
         self.output_stack.setObjectName("commandDebugOutput")
         self.output_placeholder = QLabel("", self.output_stack)
@@ -556,7 +565,7 @@ class QtCommandDebugDialog(QDialog):
 
     def _new_editor(self, *, read_only: bool = False) -> QPlainTextEdit:
         editor = QPlainTextEdit(self.code_stack)
-        editor.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        editor.setFont(code_font())
         editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         editor.setReadOnly(read_only)
         return editor
@@ -1368,7 +1377,7 @@ class QtCommandDebugDialog(QDialog):
             # error log (the message names the viewer's PID). Any other error
             # is a fault and goes up as it is.
             log_error(
-                f"命令调试窗口已关闭，但查看器进程没有清理干净: {exc}",
+                f"Debug window closed, but a viewer process was not cleaned up: {english_text(exc)}",
                 "CommandDebugDialog",
                 show_popup=False,
             )
@@ -1383,8 +1392,11 @@ class QtCommandDebugDialog(QDialog):
         if self.source is not None:
             module = self.source.module_label or self.source.module_name
         self.setWindowTitle(tr("debug.title_module", module=module) if module else tr("debug.title_plain"))
+        binding = self.runner.kind
+        if binding == "draft" and self._apply_save is not None:
+            binding = "draft_save"
         self.module_label.setText(
-            tr(f"debug.binding.{self.runner.kind}", module=module) if module else ""
+            tr(f"debug.binding.{binding}", module=module) if module else ""
         )
         self.module_label.setVisible(bool(module))
         self.entry_title.setText(tr("debug.entry"))

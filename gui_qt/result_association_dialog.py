@@ -32,9 +32,15 @@ from gui_qt.i18n import (
     protect_user_text,
 )
 from gui_qt.independent_windows import make_independent, show_window
-from gui_qt.theme import configure_combo_box_presentation, set_button_role, tool_icon
+from gui_qt.theme import (
+    DIALOG_MARGINS,
+    configure_combo_box_presentation,
+    configure_data_grid,
+    set_button_role,
+    tool_icon,
+)
 from models.result_association import (
-    PLACEHOLDER_SPELLINGS, VALUE_COLUMN_PREFIX, VALUE_COLUMN_PREFIX_EN, ResultAssociationRule,
+    DEFAULT_OUTPUT_SUFFIX, RANK_PLACEHOLDER, ResultAssociationRule,
 )
 from models.table_view_state import (
     FilterExpression, filter_expression_from_json_object,
@@ -70,10 +76,14 @@ class _KeyRow:
     remove_button: QPushButton | None
 
 
+# Saved with the rule and used in its column names, so not interface text.
+_NEW_RULE_NAME = "link"
+
+
 def default_output_name(rule_name: str, column: str) -> str:
     """A new column name that cannot pass for a ``Module.rater.field`` column."""
 
-    return f"{rule_name.strip() or 'link'}_{column}".replace(".", "_")
+    return f"{rule_name.strip() or _NEW_RULE_NAME}_{column}".replace(".", "_")
 
 
 class ColumnCheckComboBox(QComboBox):
@@ -216,6 +226,8 @@ class ResultAssociationDialog(QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*DIALOG_MARGINS)
+        layout.setSpacing(12)
         self.hint_label = QLabel(self)
         self.hint_label.setWordWrap(True)
         layout.addWidget(self.hint_label)
@@ -224,6 +236,7 @@ class ResultAssociationDialog(QDialog):
         body_layout.setContentsMargins(0, 0, 0, 0)
         list_layout = QVBoxLayout()
         self.rule_list = QListWidget(self.body)
+        self.rule_list.setObjectName("associationRuleList")
         self.rule_list.setMinimumWidth(120)
         self.rule_list.setMaximumWidth(220)
         protect_user_text(self.rule_list, "items")
@@ -371,6 +384,7 @@ class ResultAssociationDialog(QDialog):
         fields_header.addWidget(self.only_checked_box)
         editor_layout.addLayout(fields_header)
         self.fields_table = QTableWidget(0, 2, self.editor)
+        configure_data_grid(self.fields_table, row_height=30)
         self.fields_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.fields_table.verticalHeader().hide()
         self.fields_table.setMinimumHeight(200)
@@ -458,16 +472,13 @@ class ResultAssociationDialog(QDialog):
         self.field_search.setPlaceholderText(text("搜索列名"))
         self.fields_table.setHorizontalHeaderLabels([text("来源列"), text("新列名")])
         self.fields_table.setAccessibleName(text("带到目标行的列"))
-        self.suffix_edit.setPlaceholderText(text("_{值}"))
+        self.suffix_edit.setPlaceholderText(DEFAULT_OUTPUT_SUFFIX)
         self.suffix_hint.setText(text(
-            "{值} 写所有区分列的值（按顺序用 _ 连接），{值:列名} 写其中一列的值，"
-            "{序号} 写排序后的第几个（从 1 起）；后缀留空时用 _{值}"
+            "{value} 写所有区分列的值（按顺序用 _ 连接），{value:column} 写其中一列的值，"
+            "{index} 写排序后的第几个（从 1 起）；后缀留空时用 _{value}"
         ))
         if self._selected >= 0:
-            # The placeholders are typed in the interface language.
             self._capture_current()
-            with QSignalBlocker(self.suffix_edit):
-                self.suffix_edit.setText(self._suffix_shown(self._drafts[self._selected].output_suffix))
             # The list's first choice and the mark of a column missing from
             # the table are interface text: refill it in this language.
             self._load_discriminator(self.discriminator_combo.checked())
@@ -519,7 +530,7 @@ class ResultAssociationDialog(QDialog):
         draft.discriminator = self.discriminator_combo.checked()
         draft.output_suffix = self.suffix_edit.text().strip() or None
         self.rule_list.item(self._selected).setText(
-            draft.name or self.language.translate_source("新关联")
+            draft.name or _NEW_RULE_NAME
         )
 
     def _select_rule(self, row: int) -> None:
@@ -546,7 +557,7 @@ class ResultAssociationDialog(QDialog):
         self._populate_fields(draft.field_rows)
         self._load_discriminator(draft.discriminator)
         with QSignalBlocker(self.suffix_edit):
-            self.suffix_edit.setText(self._suffix_shown(draft.output_suffix))
+            self.suffix_edit.setText(draft.output_suffix or "")
         self._loading = False
         self._filter_field_rows()
         self._update_counts()
@@ -555,14 +566,14 @@ class ResultAssociationDialog(QDialog):
         with QSignalBlocker(self.rule_list):
             self.rule_list.clear()
             for draft in self._drafts:
-                self.rule_list.addItem(draft.name or self.language.translate_source("新关联"))
+                self.rule_list.addItem(draft.name or _NEW_RULE_NAME)
             self.rule_list.setCurrentRow(row)
         self._load_rule(row)
 
     def _add_rule(self) -> None:
         self._capture_current()
         self._drafts.append(_RuleDraft(
-            str(uuid4()), self.language.translate_source("新关联"), [("", "")],
+            str(uuid4()), _NEW_RULE_NAME, [("", "")],
         ))
         self._refresh_rule_list(len(self._drafts) - 1)
         self.name_edit.setFocus()
@@ -603,21 +614,6 @@ class ResultAssociationDialog(QDialog):
         columns = self.discriminator_combo.checked()
         self.suffix_edit.setEnabled(bool(columns))
         self.discriminator_summary.setText(self.language.list_separator().join(columns))
-
-    def _suffix_shown(self, suffix: str | None) -> str:
-        """A suffix as typed in the interface language."""
-
-        if not suffix:
-            return ""
-        for canonical, english in PLACEHOLDER_SPELLINGS:
-            suffix = suffix.replace(english, canonical)
-        suffix = suffix.replace(VALUE_COLUMN_PREFIX_EN, VALUE_COLUMN_PREFIX)
-        if self.language.language == "en":
-            for canonical, english in PLACEHOLDER_SPELLINGS:
-                suffix = suffix.replace(canonical, english)
-            suffix = suffix.replace(VALUE_COLUMN_PREFIX, VALUE_COLUMN_PREFIX_EN)
-        return suffix
-
 
     @Slot()
     def _discriminator_changed(self, *_args) -> None:
@@ -874,14 +870,14 @@ class ResultAssociationDialog(QDialog):
             self.discriminator_advice.hide()
         suffix = self.suffix_edit.text()
         hint = self.language.translate_source(
-            "{值} 写所有区分列的值（按顺序用 _ 连接），{值:列名} 写其中一列的值，"
-            "{序号} 写排序后的第几个（从 1 起）；后缀留空时用 _{值}"
+            "{value} 写所有区分列的值（按顺序用 _ 连接），{value:column} 写其中一列的值，"
+            "{index} 写排序后的第几个（从 1 起）；后缀留空时用 _{value}"
         )
-        if "{序号}" in suffix or "{index}" in suffix:
+        if RANK_PLACEHOLDER in suffix:
             # Ranks follow the values there are now: a new value moves them.
             hint += self.language.translate_source(
-                "。注意：{序号} 按现在的数据排序，以后来源里多出新的区分值时，"
-                "同一列可能换成别的来源；用 {值} 更稳妥"
+                "。注意：{index} 按现在的数据排序，以后来源里多出新的区分值时，"
+                "同一列可能换成别的来源；用 {value} 更稳妥"
             )
         self.suffix_hint.setText(hint)
 

@@ -13,56 +13,79 @@ MAX_SOFTWARE_TEXT = 80
 
 @dataclass(frozen=True, order=True)
 class SoftwareVersion:
-    """An external program and its version, e.g. FSLeyes, 1.13.0.
+    """An external program, its version and the operating system it runs on.
 
-    One line of text each, as the user states it: EasyQC stores what was
-    chosen and does not check it against the program.
+    E.g. FSLeyes, 1.13.0, Ubuntu 22.04.4 LTS. One line of text each, as the
+    user states it: EasyQC stores what was chosen and does not check it
+    against the program. The operating system may be blank.
     """
 
     name: str
     version: str
+    system: str = ""
 
     def __post_init__(self) -> None:
-        for attribute in ("name", "version"):
+        for attribute in ("name", "version", "system"):
             value = getattr(self, attribute)
-            if not isinstance(value, str) or not value.strip():
+            if not isinstance(value, str) or not (value.strip() or attribute == "system"):
                 raise ValueError("软件名和版本都要填写")
             cleaned = " ".join(value.split())
             if len(cleaned) > MAX_SOFTWARE_TEXT:
-                raise ValueError(f"软件名和版本各不能超过 {MAX_SOFTWARE_TEXT} 个字符")
+                raise ValueError(f"软件名、版本和操作系统各不能超过 {MAX_SOFTWARE_TEXT} 个字符")
             object.__setattr__(self, attribute, cleaned)
 
     def __str__(self) -> str:
-        return f"{self.name} {self.version}"
+        program = f"{self.name} {self.version}"
+        return f"{program} on {self.system}" if self.system else program
 
     @property
-    def key(self) -> tuple[str, str]:
+    def key(self) -> tuple[str, str, str]:
         """Two spellings that differ only in letter case are the same."""
 
-        return self.name.casefold(), self.version.casefold()
+        return self.name.casefold(), self.version.casefold(), self.system.casefold()
+
+    def completes(self, other: SoftwareVersion) -> bool:
+        """Whether this is ``other`` with its missing operating system."""
+
+        return bool(self.system) and not other.system and self.key[:2] == other.key[:2]
 
     def to_dict(self) -> dict[str, str]:
-        return {"name": self.name, "version": self.version}
+        stored = {"name": self.name, "version": self.version}
+        return stored | {"system": self.system} if self.system else stored
 
 
 def unique_software(items: Iterable[SoftwareVersion]) -> tuple[SoftwareVersion, ...]:
     """``items`` in order, each once."""
 
-    first: dict[tuple[str, str], SoftwareVersion] = {}
+    first: dict[tuple[str, str, str], SoftwareVersion] = {}
     for item in items:
         first.setdefault(item.key, item)
     return tuple(first.values())
 
 
+def with_software(
+    items: Iterable[SoftwareVersion], new: SoftwareVersion
+) -> tuple[SoftwareVersion, ...]:
+    """``items`` with ``new`` last, in place of the entry it completes."""
+
+    return (
+        *(item for item in items if item.key != new.key and not new.completes(item)), new,
+    )
+
+
 def software_from_list(value: Any) -> tuple[SoftwareVersion, ...]:
-    """Read the stored form, ``[{"name": …, "version": …}, …]``."""
+    """Read the stored form, ``[{"name": …, "version": …, "system": …}, …]``.
+
+    ``system`` is left out when it is blank.
+    """
 
     if value is None:
         return ()
     if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
         raise ValueError("软件版本必须是由 name 和 version 组成的列表")
     return unique_software(
-        SoftwareVersion(item.get("name"), item.get("version")) for item in value
+        SoftwareVersion(item.get("name"), item.get("version"), item.get("system", ""))
+        for item in value
     )
 
 
@@ -480,4 +503,5 @@ __all__ = [
     "software_from_list",
     "software_to_list",
     "unique_software",
+    "with_software",
 ]

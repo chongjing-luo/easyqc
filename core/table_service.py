@@ -242,7 +242,7 @@ class TableService:
                 yield lock_path
         except RatingWriteLockError as exc:
             raise TableServiceError(
-                f"cannot acquire the project table writer lock: {exc}"
+                f"不能写入名单文件: {exc}"
             ) from exc
 
     @staticmethod

@@ -32,6 +32,7 @@ from core.list_generator import (
     upsert_template,
 )
 from core.module_filter import resolve_module_filter_identities
+from core.module_progress import ModuleProgress
 from core.project_service import (
     ProjectDiskStateConflictError,
     ProjectService,
@@ -54,6 +55,7 @@ from core.table_service import (
 from core.table_transform import TableTransformEngine, TableTransformError
 from core.table_type_metadata import (
     decode_table_text,
+    keep_integers_with_gaps,
     leading_zero_text_columns,
     table_text_encoding,
 )
@@ -111,6 +113,10 @@ class ConfigurationSnapshot:
     # context snapshot knows (``ProjectContextSnapshot.association_values``);
     # None when the view was read from settings alone.
     association_values: pd.DataFrame | None = None
+    # Entries and ratings per module and the number of ratings; only a context
+    # snapshot reads the ratings (``ProjectContextSnapshot.module_progress``).
+    module_progress: tuple[ModuleProgress, ...] = ()
+    rating_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -471,7 +477,7 @@ class ConfigurationService:
             )
         for name in leading_zero_text_columns(text.loc[:, numeric]):
             frame[name] = text[name].to_numpy()
-        return frame
+        return keep_integers_with_gaps(frame, text)
 
     def draft_from_text(self, text: str, column_name: str) -> pd.DataFrame:
         """Split direct comma/whitespace text into one detached draft column."""
@@ -511,7 +517,8 @@ class ConfigurationService:
         if not result.ok:
             return result
         try:
-            frame = self._normalize_import_frame(result.frame)
+            # Merging tables in the code turns integers with gaps into decimals.
+            frame = keep_integers_with_gaps(self._normalize_import_frame(result.frame))
         except ConfigurationError as exc:
             return replace(result, error=str(exc), frame=None)
         return replace(result, frame=frame)
@@ -597,7 +604,7 @@ class ConfigurationService:
     def _require_project(self) -> Project:
         project = self.current_project
         if project is None:
-            raise ConfigurationError("No project is loaded")
+            raise ConfigurationError("当前项目未加载")
         return project
 
     def subjects(self) -> pd.DataFrame:
@@ -1540,7 +1547,7 @@ class ConfigurationService:
         elif mode == "columns":
             overlap = sorted((set(current.columns) & set(incoming.columns)) - {"easyqcid"})
             if overlap:
-                raise ConfigurationError(f"Column merge overlap: {overlap}")
+                raise ConfigurationError(f"合并的列与名单中的列重名: {'、'.join(overlap)}")
             candidate = current.merge(incoming, on="easyqcid", how="outer", validate="one_to_one")
         else:
             raise ConfigurationError(f"Unsupported list merge mode: {mode}")
@@ -1607,7 +1614,7 @@ class ConfigurationService:
         rules = parse_association_rules(serialized)
         project = self.current_project
         if project.name != expected.project_name or project.path != expected.project_path:
-            raise ConfigurationError("Project context changed before association save")
+            raise ConfigurationError("项目内容在保存关联之前变了，请刷新后再保存")
         subjects = self.subjects()
         state = RatingService(project).load_state(subjects)
         # Unknown list columns, filters, output collisions and targets that
@@ -1695,7 +1702,7 @@ class ConfigurationService:
     def _constant_name(name: str) -> str:
         normalized = name.strip()
         if not normalized or not normalized.isidentifier():
-            raise ConfigurationError(f"Invalid constant name: {normalized!r}")
+            raise ConfigurationError(f"常量名不合法: {normalized!r}")
         return normalized
 
     def add_constant(self, name: str, value: Any) -> None:
@@ -1713,11 +1720,11 @@ class ConfigurationService:
             constants = candidate.setdefault("constants", {})
             if normalized in constants:
                 raise ConfigurationError(
-                    f"Constant already exists: {normalized}"
+                    f"常量已存在: {normalized}"
                 )
             if normalized in set(map(str, self.subjects().columns)):
                 raise ConfigurationError(
-                    f"Constant conflicts with list column: {normalized}"
+                    f"常量与名单中的列重名: {normalized}"
                 )
             constants[normalized] = value
             try:
@@ -1744,16 +1751,16 @@ class ConfigurationService:
         expected, candidate = self._settings_candidate_with_state()
         constants = candidate.setdefault("constants", {})
         if source_name not in constants:
-            raise ConfigurationError(f"Constant does not exist: {source_name}")
+            raise ConfigurationError(f"常量不存在: {source_name}")
         old_value = deepcopy(constants[source_name])
         if normalized != source_name:
             if normalized in constants:
                 raise ConfigurationError(
-                    f"Constant already exists: {normalized}"
+                    f"常量已存在: {normalized}"
                 )
             if normalized in set(map(str, self.subjects().columns)):
                 raise ConfigurationError(
-                    f"Constant conflicts with list column: {normalized}"
+                    f"常量与名单中的列重名: {normalized}"
                 )
             del constants[source_name]
         constants[normalized] = value
@@ -1878,7 +1885,7 @@ class ConfigurationService:
 
         names = [str(payload.get("name", "")) for payload in payloads]
         if len({name.casefold() for name in names}) != len(names):
-            raise ConfigurationError("Module name already exists")
+            raise ConfigurationError("模块名重复")
         candidate = deepcopy(expected_state.settings)
         candidate["qcmodule"] = {
             str(index): deepcopy(payload)
@@ -1916,7 +1923,7 @@ class ConfigurationService:
                 module.name.casefold() == name.casefold()
                 for module in modules
             ):
-                raise ConfigurationError(f"Module already exists: {name}")
+                raise ConfigurationError(f"模块已存在: {name}")
             payloads = [module.to_legacy_dict() for module in modules]
             position = (
                 len(payloads)
@@ -2009,7 +2016,7 @@ class ConfigurationService:
             None,
         )
         if index is None:
-            raise ConfigurationError(f"Unknown module: {original_name}")
+            raise ConfigurationError(f"质控模块不存在: {original_name}")
         before = payloads[index]
         payloads[index] = payload
         self._commit_module_payloads(payloads, notify=notify, expected_state=expected)
@@ -2038,7 +2045,7 @@ class ConfigurationService:
         """
 
         if not isinstance(module_name, str) or not module_name.strip():
-            raise ConfigurationError("Module name must be a nonblank string")
+            raise ConfigurationError("模块名不能为空")
         name = module_name.strip()
         state = expected_state or self.capture_settings_state()
         if not isinstance(state, ProjectSettingsState):
@@ -2055,7 +2062,7 @@ class ConfigurationService:
             if isinstance(payload, dict) and payload.get("name") == name
         ]
         if not matches:
-            raise ConfigurationError(f"Unknown module: {name}")
+            raise ConfigurationError(f"质控模块不存在: {name}")
         if len(matches) != 1:
             raise ConfigurationError(f"Module name is ambiguous: {name}")
 
@@ -2076,7 +2083,7 @@ class ConfigurationService:
                 )
             if identities != expected_identities:
                 raise ConfigurationError(
-                    "QC module filter matches changed before settings commit"
+                    "名单在保存模块筛选之前变了，请重新筛选"
                 )
 
         selected = matches[0]
@@ -2107,7 +2114,7 @@ class ConfigurationService:
         payloads = [module.to_legacy_dict() for module in modules if module.name != name]
         removed = [module.to_legacy_dict() for module in modules if module.name == name]
         if not removed:
-            raise ConfigurationError(f"Unknown module: {name}")
+            raise ConfigurationError(f"质控模块不存在: {name}")
         self._commit_module_payloads(payloads, expected_state=expected)
         if self.journal is not None:
             self.journal.record_module_delete(self.current_project, removed[0])
@@ -2117,7 +2124,7 @@ class ConfigurationService:
         payloads = [module.to_legacy_dict() for module in self.modules()]
         index = next((i for i, payload in enumerate(payloads) if payload.get("name") == name), None)
         if index is None:
-            raise ConfigurationError(f"Unknown module: {name}")
+            raise ConfigurationError(f"质控模块不存在: {name}")
         target = max(0, min(len(payloads) - 1, index + int(delta)))
         if target == index:
             return False
@@ -2171,7 +2178,7 @@ class ConfigurationService:
 
         payload = FileUtils.safe_json_load(path)
         if not isinstance(payload, dict):
-            raise ConfigurationError("Module file must contain one object")
+            raise ConfigurationError("这个文件不是模块文件")
         return payload
 
     def export_module(self, name: str, path: str | Path) -> None:

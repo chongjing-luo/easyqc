@@ -149,13 +149,13 @@ def test_content_width_measures_header_and_first_rows(qtbot) -> None:
     view = QTableView()
     qtbot.addWidget(view)
     model = DataFrameTableModel(
-        pd.DataFrame({"id": ["SUB0001_01_rest01"] * 3, "a_long_header_name": [1, 2, 3]})
+        pd.DataFrame({"id": ["STUDYAB0001_01_rest01"] * 3, "a_long_header_name": [1, 2, 3]})
     )
     view.setModel(model)
 
     id_width = content_column_width(view, 0)
     header_width = content_column_width(view, 1)
-    assert id_width > view.fontMetrics().horizontalAdvance("SUB0001_01_rest01")
+    assert id_width > view.fontMetrics().horizontalAdvance("STUDYAB0001_01_rest01")
     assert header_width > view.fontMetrics().horizontalAdvance("a_long_header_name")
     assert content_column_width(view, 0, maximum=80) == 80
     # Numbers line up on the right, header included.

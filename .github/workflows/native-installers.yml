@@ -68,7 +68,7 @@ jobs:
           if [ -z "$version" ]; then
             version="${GITHUB_REF_NAME#v}"
           fi
-          VERSION="$version" python -c 'import os,pathlib; from scripts.build_native_installer import normalize_version,read_product_version; requested=normalize_version(os.environ["VERSION"]); source=read_product_version(pathlib.Path(".")); assert requested == source, f"requested version {requested} does not match source {source}"; print(requested)'
+          VERSION="$version" PYTHONPATH=packaging python -c 'import os,pathlib; from build_native_installer import normalize_version,read_product_version; requested=normalize_version(os.environ["VERSION"]); source=read_product_version(pathlib.Path(".")); assert requested == source, f"requested version {requested} does not match source {source}"; print(requested)'
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux packaging and Qt libraries
@@ -76,7 +76,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          # build.py 在冻结前对 libqxcb.so 跑 ldd，缺任何一个系统库就退出。下面第一组
+          # packaging/build.py 在冻结前对 libqxcb.so 跑 ldd，缺任何一个系统库就退出。下面第一组
           # 连同依赖覆盖 Ubuntu 22.04 上 42 个所需包里的 34 个；第二组是其余部分，
           # 以前靠运行器镜像自带，每次都在冻结的第一秒失败。
           sudo apt-get install --yes --no-install-recommends \
@@ -142,7 +142,7 @@ jobs:
         run: |
           # 同上：输出留底，失败时把末尾几十行写进注解。
           set +e
-          python build.py --clean \
+          python packaging/build.py --clean \
             --version "${{ steps.release.outputs.version }}" \
             --linux-cursor-deb "$RUNNER_TEMP/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb" \
             2>&1 | tee "$RUNNER_TEMP/freeze.log"
@@ -160,7 +160,7 @@ jobs:
         run: |
           # 同上：输出留底，失败时把末尾几十行写进注解。
           set +e
-          python build.py --clean \
+          python packaging/build.py --clean \
             --version "${{ steps.release.outputs.version }}" \
             2>&1 | tee "$RUNNER_TEMP/freeze.log"
           status="${PIPESTATUS[0]}"
@@ -179,7 +179,7 @@ jobs:
           app_path="${APP_PATH_TEMPLATE/VERSION/${{ steps.release.outputs.version }}}"
           # 输出留底；失败时把末尾几十行写进注解（工作流日志要登录且有管理权限才能读）。
           set +e
-          python scripts/build_native_installer.py \
+          python packaging/build_native_installer.py \
             --version "${{ steps.release.outputs.version }}" \
             --target "${{ matrix.target }}" \
             --app-path "$app_path" \
@@ -332,7 +332,7 @@ jobs:
           # 脚本先核对每个安装包与随它构建的校验和、清单一致，再发布；任何不符都以非零状态退出。
           # 失败时把输出写进注解（工作流日志要登录且有管理权限才能读）；脚本的报错里不含令牌。
           set +e
-          python3 scripts/publish_release_assets.py --tag "$GITHUB_REF_NAME" --directory release \
+          python3 packaging/publish_release_assets.py --tag "$GITHUB_REF_NAME" --directory release \
             2>&1 | tee "$RUNNER_TEMP/publish.log"
           status="${PIPESTATUS[0]}"
           set -e

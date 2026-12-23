@@ -1,14 +1,19 @@
 # 构建上下文白名单：先排除整个仓库，再只放行运行 EasyQC 必需的文件和 LICENSE。
 #
-# 仓库目录里有真实质控数据与设置（projects/、projects.json、app_settings.json、
+# 仓库目录里有真实质控数据与设置（userdata/、projects/、projects.json、app_settings.json、
 # modules/、Claude outputs/ 等），任何情况下都不得进入构建上下文或镜像。
-# 新增放行项前先确认它是运行时必需的：scripts/build_docker_image.py 会拒绝
+# 新增放行项前先确认它是运行时必需的：packaging/build_docker_image.py 会拒绝
 # 白名单以外的放行，tests/test_scripts/test_build_docker_image.py 守护同一份清单。
 # LICENSE 是法律文件而不是运行时文件：镜像要带着 EasyQC 自己的许可证。
+# README 和 docs/manual 是软件里“说明文档”窗口的内容，docs 的其他部分不放行。
 **
 !easyqc.py
 !requirements.txt
 !LICENSE
+!README.md
+!README.en.md
+!docs/manual
+!docs/manual/**
 !core
 !core/**
 !gui_qt

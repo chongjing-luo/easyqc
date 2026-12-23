@@ -30,6 +30,7 @@ from gui_qt.i18n import LanguageController
 from gui_qt.qc_preferences import environment_options, set_environment_options
 from gui_qt.terminal_environment_panel import (
     TerminalEnvironmentDialog,
+    is_secret_variable,
     TerminalEnvironmentPage,
     programs_found_through_terminal,
 )
@@ -268,5 +269,32 @@ def test_the_launchers_start_it_as_set(monkeypatch, tmp_path, terminal_environme
     monkeypatch.setattr(application, "install_error_hooks", lambda: None)
     monkeypatch.setattr(application, "build_app_services", lambda _path: object())
     monkeypatch.setattr(application, "run_qt_application", lambda _argv, _services: 0)
-    assert application.launch_qt(["easyqc"]) == 0
+    assert application.launch_qt(["easyqc"], registry_path=tmp_path / "projects.json") == 0
     assert terminal_environment_reads == [options]
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "secret"),
+    [
+        ("OPENAI_API_KEY", "sk-1", True), ("DB_PASSWORD", "x", True), ("hf_token", "x", True),
+        ("PROXY", "http://me:pw@host:80", True), ("FREESURFER_HOME", "/opt/fs", False),
+        ("PATH", "/usr/bin:/keys/bin", False), ("KEYBOARD", "us", False),
+        ("HTTP_PROXY", "http://127.0.0.1:7890", False),
+    ],
+)
+def test_passwords_and_keys_are_not_shown(name, value, secret):
+    assert is_secret_variable(name, value) is secret
+
+
+def test_the_window_hides_a_password_and_does_not_find_it(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYQC_TEST_API_KEY", "very-private")
+    dialog = TerminalEnvironmentDialog(_language(tmp_path, "zh_CN"))
+    qtbot.addWidget(dialog)
+    rows = {
+        dialog.table.item(row, 0).text(): dialog.table.item(row, 1)
+        for row in range(dialog.table.rowCount())
+    }
+    cell = rows["EASYQC_TEST_API_KEY"]
+    assert "very-private" not in cell.text() + cell.toolTip()
+    dialog.search_edit.setText("very-private")
+    assert all(dialog.table.isRowHidden(row) for row in range(dialog.table.rowCount()))

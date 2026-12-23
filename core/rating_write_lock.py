@@ -116,7 +116,7 @@ def _resolve_lock_path(
             lock_root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise RatingWriteLockError(
-                f"cannot create rating writer lock directory {lock_root}: {exc}"
+                f"不能写入评分文件夹 {lock_root}: {exc}"
             ) from exc
         return lock_root / _LOCK_FILENAME
 
@@ -128,7 +128,7 @@ def _resolve_lock_path(
         ) from exc
     except OSError as exc:
         raise RatingWriteLockError(
-            f"cannot inspect rating writer lock directory {lock_root}: {exc}"
+            f"不能读取评分文件夹 {lock_root}: {exc}"
         ) from exc
     if not stat.S_ISDIR(metadata.st_mode):
         raise RatingWriteLockError(
@@ -166,7 +166,7 @@ def _open_lock_file(lock_path: Path) -> int:
         descriptor = os.open(lock_path, flags, 0o666)
     except OSError as exc:
         raise RatingWriteLockError(
-            f"cannot open rating writer lock {lock_path}: {exc}"
+            f"不能写入评分文件夹 {lock_path}: {exc}"
         ) from exc
 
     try:
@@ -235,9 +235,9 @@ def _acquire_os_lock(descriptor: int) -> None:
 def _raise_acquire_error(exc: OSError) -> None:
     if exc.errno in _CONTENTION_ERRNOS:
         raise RatingWriteBusyError(
-            "rating project is already being written by another process"
+            "另一个 EasyQC 正在写这个项目的评分，请稍后再试"
         ) from exc
-    raise RatingWriteLockError(f"cannot acquire rating writer lock: {exc}") from exc
+    raise RatingWriteLockError(f"不能写入评分文件夹: {exc}") from exc
 
 
 def _release_os_lock(descriptor: int) -> None:

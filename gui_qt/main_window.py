@@ -10,11 +10,10 @@ from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QAction, QCloseEvent, QFont, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QFont, QFontMetrics, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -43,14 +42,17 @@ from core.project_context_service import (
 from core.qc_workflow_service import QcWorkflowService
 from core.table_export_service import ExportReceipt
 from core.table_view_service import TableViewService
+from core.template_service import TemplateServiceError
 from gui_qt.detachable_pages import NavigationDetachDelegate, PageDetacher
 from gui_qt.independent_windows import show_window
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 from gui_qt.command_output_panel import CommandFailureWatcher
 from gui_qt.code_templates import COLUMN_CODE_KIND, CodeTemplates
 from gui_qt.journal_window import JOURNAL_AUTHOR_KEY, QtJournalWindow
+from gui_qt.manual_window import QtManualWindow
 from gui_qt.python_column_page import PythonTabConfig, python_change_summary as _python_summary
-from gui_qt.icons import brand_pixmap, glyph_icon, glyph_pixmap
+from gui_qt.brand import brand_pixmap
+from gui_qt.icons import glyph_icon, glyph_pixmap
 from gui_qt.i18n import (
     LanguageController,
     get_or_create_language_controller,
@@ -67,6 +69,7 @@ from gui_qt.qc_preferences import (
 from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.qc_results_page import QtQcResultsPage
 from gui_qt.qc_workspace import QtQcControllerWindow, QtQcWorkspace
+from gui_qt.rating_history_dialog import QtRatingHistoryDialog
 from gui_qt.table_workspace import QtTableWorkspace
 from gui_qt.task_runner import RevisionedTaskController
 from gui_qt.theme import (
@@ -74,14 +77,19 @@ from gui_qt.theme import (
     CONTROL_SPACING,
     NAVIGATION_ROW_HEIGHT,
     PALETTE,
+    TABLE_PAGE_MARGINS,
     tool_icon,
 )
 from models.derived_formula import DerivedColumnFormula
+from models.qcmodule import module_software
 from models.qc_row_context import (
     QcModuleMenuEntry,
     QcRecordMenuEntry,
     QcRowContext,
 )
+from models.table_view_state import TableViewState
+from utils.logger import log_warning
+from utils.record_text import english_text
 
 
 @dataclass
@@ -100,12 +108,13 @@ class _QcFilterTransaction:
     module_name: str
     # True/False force the choice; None opens the viewer when the module
     # defines a viewer command and the user's setting allows it (plain
-    # "Start QC", Patterns R2-10a).
+    # "Start QC").
     launch_viewer: bool | None = False
 
 
 
-PROJECT_NAVIGATION_LINE_GAP = 5
+PROJECT_NAVIGATION_LINE_GAP = 3
+BRAND_MARK_SIZE = 32  # as high as the button beside it
 
 class QtMainWindow(QMainWindow):
     """Own one accepted project context and at most one live QC workflow."""
@@ -139,10 +148,11 @@ class QtMainWindow(QMainWindow):
         "clipboard-check",
     )
     NAVIGATION_ICON_SIZE = 18
-    NAVIGATION_ICON_GAP = 6
-    EXPANDED_NAVIGATION_MIN_WIDTH = 220
+    NAVIGATION_ICON_GAP = 8
+    EXPANDED_NAVIGATION_MIN_WIDTH = 208
     EXPANDED_NAVIGATION_MAX_WIDTH = 272
     COLLAPSED_NAVIGATION_WIDTH = 48
+    NAVIGATION_MARGINS = (12, 16, 12, 12)
 
     def __init__(
         self,
@@ -161,6 +171,7 @@ class QtMainWindow(QMainWindow):
         self.language = language or get_or_create_language_controller()
         self.settings = settings if settings is not None else QSettings()
         self.journal_window: QtJournalWindow | None = None
+        self.manual_window: QtManualWindow | None = None
         stored_author = self.settings.value(JOURNAL_AUTHOR_KEY, "")
         services.journal_service.author = (
             stored_author if isinstance(stored_author, str) else ""
@@ -183,6 +194,7 @@ class QtMainWindow(QMainWindow):
         # debugger when such a command fails; debug windows per module.
         self.row_command_watcher: CommandFailureWatcher | None = None
         self.shared_debug_dialogs: dict[str, object] = {}
+        self.rating_history_dialog: QtRatingHistoryDialog | None = None
         self._row_command_request: tuple[str, str, str] | None = None
         self.row_command_controller = RevisionedTaskController(self)
         self.row_command_controller.resultReady.connect(self._row_command_finished)
@@ -298,17 +310,17 @@ class QtMainWindow(QMainWindow):
         self.navigation_panel = QWidget(central)
         self.navigation_panel.setObjectName("primaryNavigationPanel")
         self.navigation_layout = QVBoxLayout(self.navigation_panel)
-        self.navigation_layout.setContentsMargins(16, 16, 16, 16)
-        self.navigation_layout.setSpacing(12)
+        self.navigation_layout.setContentsMargins(*self.NAVIGATION_MARGINS)
+        self.navigation_layout.setSpacing(14)
         self.navigation_header = QWidget(self.navigation_panel)
         self.navigation_header.setObjectName("navigationHeader")
         navigation_header_layout = QHBoxLayout(self.navigation_header)
-        navigation_header_layout.setContentsMargins(0, 0, 0, 0)
-        navigation_header_layout.setSpacing(10)
+        navigation_header_layout.setContentsMargins(4, 0, 0, 0)
+        navigation_header_layout.setSpacing(9)
         self.brand_mark_label = QLabel(self.navigation_header)
         self.brand_mark_label.setObjectName("brandMark")
-        self.brand_mark_label.setFixedSize(28, 28)
-        self.brand_mark_label.setPixmap(brand_pixmap(28))
+        self.brand_mark_label.setFixedSize(BRAND_MARK_SIZE, BRAND_MARK_SIZE)
+        self.brand_mark_label.setPixmap(brand_pixmap(BRAND_MARK_SIZE, tile=False))
         navigation_header_layout.addWidget(self.brand_mark_label)
         self.product_name_label = QLabel("EasyQC", self.navigation_header)
         self.product_name_label.setObjectName("productName")
@@ -329,12 +341,6 @@ class QtMainWindow(QMainWindow):
             0,
             Qt.AlignTop,
         )
-        self.product_tagline_label = QLabel(
-            "质控工作台",
-            self.navigation_panel,
-        )
-        self.product_tagline_label.setObjectName("productTagline")
-        self.navigation_layout.addWidget(self.product_tagline_label)
         self.navigation = QListWidget(self.navigation_panel)
         self.navigation.setObjectName("primaryNavigation")
         self.navigation.setAccessibleName("EasyQC 功能导航")
@@ -373,8 +379,8 @@ class QtMainWindow(QMainWindow):
         project_navigation_row = QHBoxLayout(self.project_navigation_content)
         # The item padding (theme) already leaves room for the row's
         # "own window" button on the right.
-        project_navigation_row.setContentsMargins(6, 2, 8, 2)
-        project_navigation_row.setSpacing(11)
+        project_navigation_row.setContentsMargins(3, 0, 0, 0)
+        project_navigation_row.setSpacing(self.NAVIGATION_ICON_GAP + 5)
         self.project_navigation_icon = QLabel(self.project_navigation_content)
         self.project_navigation_icon.setObjectName("navigationIcon")
         self.project_navigation_icon.setFixedSize(
@@ -412,8 +418,8 @@ class QtMainWindow(QMainWindow):
         self.settings_bar = QWidget(self.navigation_panel)
         self.settings_bar.setObjectName("settingsBar")
         settings_layout = QVBoxLayout(self.settings_bar)
-        settings_layout.setContentsMargins(0, 12, 0, 0)
-        settings_layout.setSpacing(CONTROL_SPACING)
+        settings_layout.setContentsMargins(0, 10, 0, 0)
+        settings_layout.setSpacing(2)
         self.journal_button = QPushButton("", self.settings_bar)
         self.journal_button.setObjectName("journalButton")
         self.journal_button.setIcon(self._navigation_icon("journal"))
@@ -422,6 +428,20 @@ class QtMainWindow(QMainWindow):
         )
         self.journal_button.clicked.connect(lambda _checked=False: self.open_journal())
         settings_layout.addWidget(self.journal_button)
+        self.manual_button = QPushButton("", self.settings_bar)
+        self.manual_button.setObjectName("manualButton")
+        self.manual_button.setIcon(self._navigation_icon("book"))
+        self.manual_button.setIconSize(
+            QSize(self.NAVIGATION_ICON_SIZE, self.NAVIGATION_ICON_SIZE)
+        )
+        self.manual_button.clicked.connect(lambda _checked=False: self.open_manual())
+        settings_layout.addWidget(self.manual_button)
+        self.manual_action = QAction(self)
+        self.manual_action.setShortcut(QKeySequence(Qt.Key.Key_F1))
+        self.manual_action.triggered.connect(
+            lambda _checked=False: self.open_manual()
+        )
+        self.addAction(self.manual_action)
         self.settings_button = QPushButton("设置", self.settings_bar)
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.setCheckable(True)
@@ -450,9 +470,7 @@ class QtMainWindow(QMainWindow):
         self.navigation_panel.setMinimumWidth(
             self.EXPANDED_NAVIGATION_MIN_WIDTH
         )
-        self.navigation_panel.setMaximumWidth(
-            self.EXPANDED_NAVIGATION_MAX_WIDTH
-        )
+        self.navigation_panel.setMaximumWidth(self._expanded_navigation_width())
         layout.addWidget(self.navigation_panel)
 
         self.workspace_stack = QStackedWidget(central)
@@ -478,7 +496,6 @@ class QtMainWindow(QMainWindow):
             QSizePolicy.Ignored,
             QSizePolicy.Preferred,
         )
-        project_layout.addWidget(self.shell_status_label)
         self.shell_error_label = QLabel("", self.project_page)
         self.shell_error_label.setObjectName("shellError")
         self.shell_error_label.setProperty("role", "error")
@@ -503,6 +520,10 @@ class QtMainWindow(QMainWindow):
             self._set_module_config_filter_busy
         )
         project_layout.addWidget(self.config_workspace, 1)
+        self.config_workspace.project_overview.moduleActivated.connect(
+            self._show_module_settings
+        )
+        project_layout.addWidget(self.shell_status_label)
         self.project_combo = self.config_workspace.project_combo
 
         # Reuse the already tested configuration sections as direct pages while
@@ -527,7 +548,7 @@ class QtMainWindow(QMainWindow):
             CONTENT_MARGIN,
             CONTENT_MARGIN,
         )
-        constants_layout.addWidget(self.config_workspace.constants_tab)
+        constants_layout.addWidget(self.config_workspace.constants_tab, 1)
         self.config_workspace.constants_tab.show()
 
         self.qc_list_import_page = QWidget(self.workspace_stack)
@@ -547,14 +568,15 @@ class QtMainWindow(QMainWindow):
         self.qc_list_import_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.qc_list_import_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.qc_list_import_scroll.setWidget(self.config_workspace.subjects_tab)
-        variables_layout.addWidget(self.qc_list_import_scroll)
+        variables_layout.addWidget(self.qc_list_import_scroll, 1)
         self.config_workspace.subjects_tab.show()
         self.variables_page = self.qc_list_import_page
 
         self.pre_qc_list_page = QWidget(self.workspace_stack)
         self.pre_qc_list_page.setObjectName("preQcListPage")
         table_layout = QVBoxLayout(self.pre_qc_list_page)
-        table_layout.setContentsMargins(12, 12, 12, 12)
+        table_layout.setContentsMargins(*TABLE_PAGE_MARGINS)
+        table_layout.setSpacing(CONTROL_SPACING)
         self.shell_empty_label = QLabel(
             "尚未打开项目，请在“项目管理”中创建或导入项目。",
             self.pre_qc_list_page,
@@ -629,7 +651,7 @@ class QtMainWindow(QMainWindow):
             CONTENT_MARGIN,
             CONTENT_MARGIN,
         )
-        modules_layout.addWidget(self.config_workspace.modules_tab)
+        modules_layout.addWidget(self.config_workspace.modules_tab, 1)
         self.config_workspace.modules_tab.show()
         self.module_combo = QComboBox(self.modules_page)
         self.module_combo.setObjectName("internalModuleSelector")
@@ -790,6 +812,13 @@ class QtMainWindow(QMainWindow):
             0,
             Qt.AlignHCenter,
         )
+        self.navigation_rail_manual_button = self._navigation_rail_button("book")
+        self.navigation_rail_manual_button.setCheckable(False)
+        self.navigation_rail_group.removeButton(self.navigation_rail_manual_button)
+        self.navigation_rail_manual_button.clicked.connect(
+            lambda _checked=False: self.open_manual()
+        )
+        rail_layout.addWidget(self.navigation_rail_manual_button, 0, Qt.AlignHCenter)
         self.navigation_rail_settings_button = self._navigation_rail_button("sliders")
         self.navigation_rail_settings_button.clicked.connect(
             self._open_cross_project_settings
@@ -860,6 +889,14 @@ class QtMainWindow(QMainWindow):
         window.present()
         return window
 
+    def open_manual(self) -> QtManualWindow:
+        """Show the documentation in its own window; one window is reused."""
+
+        if self.manual_window is None:
+            self.manual_window = QtManualWindow(language=self.language)
+        self.manual_window.present()
+        return self.manual_window
+
     def write_journal_about(self, identities=(), *, module: str = "") -> QtJournalWindow:
         """Open the journal with a new entry about the given items."""
 
@@ -923,6 +960,13 @@ class QtMainWindow(QMainWindow):
         self.navigation.blockSignals(False)
 
     # ---- pages in their own windows ----------------------------------------
+
+    @Slot(str)
+    def _show_module_settings(self, module_name: str) -> None:
+        """Go from a module of the project overview to its settings."""
+
+        self._show_navigation_row(self.modules_page_index)
+        self.config_workspace.select_module(module_name)
 
     def _show_navigation_row(self, row: int) -> None:
         self.navigation.setCurrentRow(row)
@@ -1040,6 +1084,21 @@ class QtMainWindow(QMainWindow):
             templates=self._column_code_templates(),
         )
 
+    def _expanded_navigation_width(self) -> int:
+        """As wide as the longest entry needs, within the two limits."""
+
+        font = QFont(self.navigation.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        text = max(metrics.horizontalAdvance(label) for label in self._navigation_labels())
+        # Beside the text: panel margins, icon and gap, the item's padding with
+        # its "own window" button.
+        width = text + 116
+        return max(
+            self.EXPANDED_NAVIGATION_MIN_WIDTH,
+            min(self.EXPANDED_NAVIGATION_MAX_WIDTH, width),
+        )
+
     @Slot()
     def _toggle_navigation(self) -> None:
         self.set_navigation_collapsed(not self.navigation_collapsed)
@@ -1052,7 +1111,6 @@ class QtMainWindow(QMainWindow):
         for widget in (
             self.brand_mark_label,
             self.product_name_label,
-            self.product_tagline_label,
             self.navigation,
             self.settings_bar,
         ):
@@ -1068,10 +1126,8 @@ class QtMainWindow(QMainWindow):
                 self.COLLAPSED_NAVIGATION_WIDTH
             )
         else:
-            self.navigation_layout.setContentsMargins(16, 16, 16, 16)
-            self.navigation_panel.setMaximumWidth(
-                self.EXPANDED_NAVIGATION_MAX_WIDTH
-            )
+            self.navigation_layout.setContentsMargins(*self.NAVIGATION_MARGINS)
+            self.navigation_panel.setMaximumWidth(self._expanded_navigation_width())
             self.navigation_panel.setMinimumWidth(
                 self.EXPANDED_NAVIGATION_MIN_WIDTH
             )
@@ -1100,11 +1156,6 @@ class QtMainWindow(QMainWindow):
     def retranslate_ui(self, _language: str | None = None) -> None:
         """Refresh presentation strings without reconstructing active state."""
 
-        self.product_tagline_label.setText(
-            "质控工作台"
-            if self.language.language == "zh_CN"
-            else "QC WORKSPACE"
-        )
         self.setAccessibleName(
             "EasyQC 表格预览"
             if self._injected_preview and self.language.language == "zh_CN"
@@ -1127,6 +1178,8 @@ class QtMainWindow(QMainWindow):
             else ""
         )
         self._set_project_navigation_context(project_name)
+        if not self.navigation_collapsed:
+            self.navigation_panel.setMaximumWidth(self._expanded_navigation_width())
         self.settings_button.setText(self.language.tr("settings.button"))
         settings_description = self.language.tr("settings.open_action")
         self.settings_button.setAccessibleName(settings_description)
@@ -1143,6 +1196,12 @@ class QtMainWindow(QMainWindow):
         self.journal_button.setAccessibleName(journal_description)
         self.navigation_rail_journal_button.setToolTip(journal_description)
         self.navigation_rail_journal_button.setAccessibleName(journal_description)
+        manual_description = self.language.tr("manual.open.tooltip")
+        self.manual_button.setText(self.language.tr("manual.open"))
+        self.manual_button.setToolTip(manual_description)
+        self.manual_button.setAccessibleName(manual_description)
+        self.navigation_rail_manual_button.setToolTip(manual_description)
+        self.navigation_rail_manual_button.setAccessibleName(manual_description)
         self._update_navigation_toggle_presentation()
         self.table_workspace.retranslate_ui()
         self.results_workspace.retranslate_ui()
@@ -1318,6 +1377,24 @@ class QtMainWindow(QMainWindow):
         if name and name != self.current_context.project_name:
             self.load_project(str(name))
 
+    def _remember_software(self, snapshot: ProjectContextSnapshot) -> None:
+        """Offer the versions this project's modules state in every project.
+
+        Only a list to choose from: a file that cannot be written costs
+        nothing but the choice, so it is logged and the project opens.
+        """
+
+        stated = [item for module in snapshot.modules for item in module_software(module)]
+        if not stated:
+            return
+        try:
+            self.services.template_service.add_software_versions(stated, found=True)
+        except (OSError, TemplateServiceError) as exc:
+            log_warning(
+                f"Software versions were not added to the list: {english_text(exc)}",
+                "QtMainWindow",
+            )
+
     @Slot(int, object)
     def _handle_context_result(self, revision: int, result: object) -> None:
         pending = self._pending_context
@@ -1339,6 +1416,7 @@ class QtMainWindow(QMainWindow):
             else:
                 raise TypeError("Project materialization returned an invalid context")
             self._apply_context(snapshot, preserve_qc=preserve_qc)
+            self._remember_software(snapshot)
         except Exception as exc:
             self._pending_context = None
             self._queued_qc_start = None
@@ -1474,6 +1552,7 @@ class QtMainWindow(QMainWindow):
                     on_execute=lambda identity, entry, revision=snapshot.context_revision: self._execute_qc_row_module(identity, entry, revision),
                     on_open_execute=lambda identity, entry, revision=snapshot.context_revision: self._open_execute_qc_row_module(identity, entry, revision),
                     on_debug=lambda identity, entry, revision=snapshot.context_revision: self._debug_qc_row_module(identity, entry, revision),
+                    on_record_history=lambda entry, revision=snapshot.context_revision: self._show_qc_row_history(entry, revision),
                 )
             else:
                 workspace.set_row_context_actions(None, None, None)
@@ -1503,6 +1582,8 @@ class QtMainWindow(QMainWindow):
                 constants=deepcopy(snapshot.constants),
                 modules=tuple(deepcopy(snapshot.modules)),
                 association_values=snapshot.association_values,
+                module_progress=snapshot.module_progress,
+                rating_count=len(snapshot.ratings),
             ),
             keep_unsaved_module_edits=same_project,
         )
@@ -1775,7 +1856,7 @@ class QtMainWindow(QMainWindow):
         candidate_snapshot = snapshot
         if not identities:
             raise ProjectContextError(
-                f"QC module filter matches no subjects: {module_name}"
+                f"模块筛选没有匹配的条目: {module_name}"
             )
         identity_set = set(identities)
         # Candidates in order of preference; the first one still in the
@@ -1789,8 +1870,7 @@ class QtMainWindow(QMainWindow):
             not preferred or preferred[0] not in identity_set
         ):
             raise ProjectContextError(
-                "QC row easyqcid is not in the module queue: "
-                f"{preferred[0] if preferred else ''}"
+                f"这一条不在模块的质控名单里: {preferred[0] if preferred else ''}"
             )
         initial = next(
             (identity for identity in preferred if identity in identity_set),
@@ -1981,7 +2061,7 @@ class QtMainWindow(QMainWindow):
             and not str(module.rater or "").strip()
         ):
             # Without a rater the session cannot save; ask for one before the
-            # QC window opens (Patterns R2-10b).
+            # QC window opens.
             choice, rater = self._ask_missing_rater(
                 module.name,
                 module.label or module.name,
@@ -2337,6 +2417,11 @@ class QtMainWindow(QMainWindow):
         if self.association_dialog is not None:
             self.association_dialog.reject()
             self.association_dialog = None
+        self._close_rating_history()
+
+    def _close_rating_history(self) -> None:
+        if self.rating_history_dialog is not None:
+            self.rating_history_dialog.close()
 
     def _close_shared_debug_dialogs(self) -> None:
         dialogs, self.shared_debug_dialogs = list(self.shared_debug_dialogs.values()), {}
@@ -2449,6 +2534,36 @@ class QtMainWindow(QMainWindow):
             self._set_error(str(exc).strip() or type(exc).__name__)
             return
         self._install_qc_workspace(replacement, entry.module_name)
+        self._set_error("")
+
+    def _show_qc_row_history(
+        self,
+        entry: QcRecordMenuEntry,
+        context_revision: int,
+    ) -> None:
+        """Open the history in one rating file, from a row of the tables."""
+
+        if context_revision != self.current_context.context_revision:
+            self._set_error("该表格操作属于已失效的项目上下文")
+            return
+        try:
+            history = self.context_service.rating_history(
+                self.current_context,
+                easyqcid=entry.easyqcid,
+                module_name=entry.module_name,
+                rater=entry.rater,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._set_error(str(exc).strip() or type(exc).__name__)
+            return
+        if self.rating_history_dialog is None:
+            self.rating_history_dialog = QtRatingHistoryDialog(
+                language=self.language, parent=self
+            )
+        self.rating_history_dialog.show_history(
+            entry.easyqcid, entry.module_name, entry.rater, history
+        )
+        show_window(self.rating_history_dialog)
         self._set_error("")
 
     def _install_qc_workspace(
@@ -2758,6 +2873,9 @@ class QtMainWindow(QMainWindow):
                     return
             self.journal_window.shutdown()
             self.journal_window = None
+        if self.manual_window is not None:
+            self.manual_window.shutdown()
+            self.manual_window = None
         self.page_detacher.dock_all()
         self._unsubscribe_events()
         if self.services.journal_service.on_auto_error == self._journal_auto_failed:
@@ -2770,6 +2888,7 @@ class QtMainWindow(QMainWindow):
         self.config_workspace.close()
         self._clear_qc_workspace(discard_draft=True)
         self._close_shared_debug_dialogs()
+        self._close_rating_history()
         if self.row_command_watcher is not None:
             self.row_command_watcher.timer.stop()
         self.context_service.close_row_commands()

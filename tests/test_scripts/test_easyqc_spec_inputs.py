@@ -1,9 +1,8 @@
-"""``easyqc.spec`` must refuse to build without the project template it bundles.
+"""``easyqc.spec`` must refuse to build without the files it bundles.
 
-``build.py`` registers ``template/hcpall_template.scene`` as a required file of
-the build contract, so the spec must not skip it silently.  The spec's own
+The spec's own
 logic is under test, not its text: ``spec_project`` executes the real spec with
-``SPECPATH`` pointing at a temporary project root, the PyInstaller classes
+``SPECPATH`` pointing into a temporary project, the PyInstaller classes
 replaced by stand-ins that record their arguments, and the Linux cursor input
 ``build.py`` would provide.  Neither a PyInstaller install nor a build is
 needed.
@@ -26,8 +25,13 @@ import pytest
 
 import build as build_script
 
-TEMPLATE_PATH = Path("template") / "hcpall_template.scene"
-TEMPLATE_PATTERN = re.escape(str(TEMPLATE_PATH))
+DOCUMENTS = (
+    "README.md",
+    "README.en.md",
+    "docs/manual/README.md",
+    "docs/manual/11-install.md",
+    "docs/manual/images/project.png",
+)
 PRODUCT_VERSION_ENV = "EASYQC_PRODUCT_VERSION"
 _REAL_FIND_SPEC = importlib.util.find_spec
 
@@ -72,9 +76,13 @@ class _SpecProject:
     ) -> None:
         self.root = tmp_path / "project"
         self.root.mkdir()
+        for document in DOCUMENTS:
+            path = self.root / document
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"document")
         self._tmp_path = tmp_path
         self._monkeypatch = monkeypatch
-        self._spec_path = easyqc_root / "easyqc.spec"
+        self._spec_path = easyqc_root / "packaging" / "easyqc.spec"
         self._spec_text = self._spec_path.read_text(encoding="utf-8")
         # Packages the spec asked PyInstaller to collect, in order; those in
         # ``missing_packages`` are reported by importlib as not installed.
@@ -84,7 +92,7 @@ class _SpecProject:
     def run(self) -> _SpecRun:
         """Executes the spec; returns what it bound and the PyInstaller calls it made."""
         calls: dict[str, _PyInstallerCall] = {}
-        namespace = {"SPECPATH": str(self.root)}
+        namespace = {"SPECPATH": str(self.root / "packaging")}
         for name in ("Analysis", "PYZ", "EXE", "COLLECT", "BUNDLE"):
             namespace[name] = _RecordingClass(name, calls)
         self._replace_module(
@@ -138,36 +146,40 @@ def spec_project(easyqc_root: Path, tmp_path: Path, monkeypatch) -> _SpecProject
     return _SpecProject(easyqc_root, tmp_path, monkeypatch)
 
 
-def test_spec_fails_when_project_template_is_missing(spec_project: _SpecProject) -> None:
-    with pytest.raises(RuntimeError, match=TEMPLATE_PATTERN):
-        spec_project.run()
-
-
-def test_spec_bundles_project_template_when_present(spec_project: _SpecProject) -> None:
-    template = spec_project.root / TEMPLATE_PATH
-    template.parent.mkdir()
-    template.write_bytes(b"x")
+def test_spec_bundles_the_documentation_where_its_links_expect_it(
+    spec_project: _SpecProject,
+) -> None:
+    _write_icons(spec_project.root)
+    # Developer documentation is not shown in the application.
+    guide = spec_project.root / "docs" / "development.md"
+    guide.write_bytes(b"x")
 
     datas = spec_project.run().namespace["datas"]
 
-    assert (str(template), "template") in datas
+    placed = {
+        (Path(target) / Path(source).name).as_posix()
+        for source, target in datas
+        if source.startswith(str(spec_project.root))
+    }
+    assert placed == set(DOCUMENTS)
 
 
-def test_spec_fails_when_project_template_is_a_symlink(spec_project: _SpecProject) -> None:
-    target = spec_project.root / "other.scene"
-    target.write_bytes(b"x")
-    template = spec_project.root / TEMPLATE_PATH
-    template.parent.mkdir()
-    template.symlink_to(target)
+@pytest.mark.parametrize("name", ["README.md", "README.en.md", "docs/manual/README.md"])
+def test_spec_fails_without_the_front_pages_of_the_documentation(
+    spec_project: _SpecProject, name: str
+) -> None:
+    _write_icons(spec_project.root)
+    (spec_project.root / name).unlink()
 
-    with pytest.raises(RuntimeError, match=TEMPLATE_PATTERN):
+    with pytest.raises(RuntimeError, match="Documentation input"):
         spec_project.run()
 
 
-def _write_project_template(root: Path) -> None:
-    template = root / TEMPLATE_PATH
-    template.parent.mkdir()
-    template.write_bytes(b"x")
+def _write_icons(root: Path) -> None:
+    icons = root / "packaging" / "icons"
+    icons.mkdir(parents=True)
+    for name in ("easyqc.ico", "easyqc.icns"):
+        (icons / name).write_bytes(b"icon")
 
 
 @pytest.mark.parametrize("version", ["1.2.0", "3.4.5"])
@@ -176,7 +188,7 @@ def test_macos_bundle_carries_the_product_version_build_py_provides(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setenv(PRODUCT_VERSION_ENV, version)
-    _write_project_template(spec_project.root)
+    _write_icons(spec_project.root)
 
     info_plist = spec_project.run().calls["BUNDLE"].kwargs["info_plist"]
 
@@ -189,8 +201,34 @@ def test_macos_spec_refuses_to_build_without_a_product_version(
 ) -> None:
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.delenv(PRODUCT_VERSION_ENV, raising=False)
+    _write_icons(spec_project.root)
 
     with pytest.raises(RuntimeError, match=PRODUCT_VERSION_ENV):
+        spec_project.run()
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "name"), [("win32", "easyqc.ico"), ("darwin", "easyqc.icns")]
+)
+def test_the_program_carries_the_easyqc_icon(
+    spec_project: _SpecProject,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_name: str,
+    name: str,
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform_name)
+    monkeypatch.setenv(PRODUCT_VERSION_ENV, "1.2.0")
+    _write_icons(spec_project.root)
+    icon = spec_project.root / "packaging" / "icons" / name
+
+    calls = spec_project.run().calls
+
+    assert calls["EXE"].kwargs["icon"] == str(icon)
+    if platform_name == "darwin":
+        assert calls["BUNDLE"].kwargs["icon"] == str(icon)
+
+    icon.unlink()
+    with pytest.raises(RuntimeError, match=re.escape(name)):
         spec_project.run()
 
 
@@ -201,7 +239,7 @@ def test_spec_ignores_the_product_version_outside_macos(
     """build.py sets the variable on every platform; only the macOS bundle reads it."""
     monkeypatch.setattr(sys, "platform", platform_name)
     monkeypatch.setenv(PRODUCT_VERSION_ENV, "not a version")
-    _write_project_template(spec_project.root)
+    _write_icons(spec_project.root)
 
     calls = spec_project.run().calls
 
@@ -214,7 +252,7 @@ def test_spec_collects_the_excel_readers_pandas_loads_by_name(
     """pandas imports xlrd and openpyxl by name only when a workbook is opened, so
     PyInstaller's static analysis never sees them.  Without them a frozen app
     cannot open .xls / .xlsx although pandas itself is bundled."""
-    _write_project_template(spec_project.root)
+    _write_icons(spec_project.root)
 
     hidden = spec_project.run().calls["Analysis"].kwargs["hiddenimports"]
 
@@ -228,7 +266,7 @@ def test_spec_refuses_to_build_when_an_excel_reader_is_not_installed(
 ) -> None:
     """A build environment without the readers (an outdated build lock) must stop
     here and say why, not turn out an installer that cannot open Excel files."""
-    _write_project_template(spec_project.root)
+    _write_icons(spec_project.root)
     spec_project.missing_packages.add(package)
 
     with pytest.raises(RuntimeError, match="Excel readers .*packaging/locks"):

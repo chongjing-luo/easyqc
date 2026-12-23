@@ -74,7 +74,7 @@ from gui_qt.sort_dialog import SortDialog, duplicate_sort_columns
 from gui_qt.sort_panel import SortPanel
 from gui_qt.table_model import QtTableModel, QtTableRowReference, content_column_width
 from gui_qt.task_runner import RevisionedTaskController
-from gui_qt.theme import configure_data_grid, set_button_role, tool_icon
+from gui_qt.theme import MessageLabel, configure_data_grid, set_button_role, tool_icon
 from models.derived_formula import DerivedColumnFormula
 from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowContext
 from models.table_view_state import (
@@ -355,6 +355,7 @@ class QtTableWorkspace(QWidget):
         self.on_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_debug_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
+        self.on_show_rating_history: Callable[[QcRecordMenuEntry], None] | None = None
         # Optional: called when an export starts; what it returns records the
         # finished export (on the worker thread).
         self.export_recorder: (
@@ -740,7 +741,7 @@ class QtTableWorkspace(QWidget):
         footer_layout.addWidget(self.selection_status_label)
         table_panel_layout.addWidget(footer)
 
-        self.error_label = QLabel("", self.table_panel)
+        self.error_label = MessageLabel("", self.table_panel)
         self.error_label.setObjectName("tableError")
         self.error_label.setProperty("role", "error")
         self.error_label.setWordWrap(True)
@@ -857,29 +858,49 @@ class QtTableWorkspace(QWidget):
         self.inspector_apply_button.clicked.connect(self.apply_view_inspector)
 
     def _rebuild_inspector_panels(self) -> None:
-        """Recreate draft panels when the connected table schema changes."""
+        """Drop the draft panels when the connected table changes.
+
+        They are made again when they are next needed: every saved rating
+        replaces the table, and the inspector is closed most of the time.
+        """
 
         while self.inspector_tabs.count():
             panel = self.inspector_tabs.widget(0)
             self.inspector_tabs.removeTab(0)
             panel.deleteLater()
-        self.inspector_filter_panel = FilterPanel(
-            self.service.profiles,
-            self.inspector_tabs,
-        )
-        self.inspector_sort_panel = SortPanel(
-            tuple(self.initial_state.columns.order),
-            self.inspector_tabs,
-        )
-        self.inspector_columns_panel = ColumnsPanel(
-            self._columns_with_current_widths(self.applied_state.columns),
-            self.inspector_tabs,
-            language=self.language,
-        )
-        self.inspector_tabs.addTab(self.inspector_filter_panel, "筛选")
-        self.inspector_tabs.addTab(self.inspector_sort_panel, "排序")
-        self.inspector_tabs.addTab(self.inspector_columns_panel, "列显示")
+        self._inspector_panels: tuple[FilterPanel, SortPanel, ColumnsPanel] | None = None
         self._inspector_origin_revision = None
+
+    _INSPECTOR_TABS = ("筛选", "排序", "列显示")
+
+    def _inspector_panel(self, index: int) -> QWidget:
+        if self._inspector_panels is None:
+            self._inspector_panels = (
+                FilterPanel(self.service.profiles, self.inspector_tabs),
+                SortPanel(tuple(self.initial_state.columns.order), self.inspector_tabs),
+                ColumnsPanel(
+                    self._columns_with_current_widths(self.applied_state.columns),
+                    self.inspector_tabs,
+                    language=self.language,
+                ),
+            )
+            for panel, title in zip(self._inspector_panels, self._INSPECTOR_TABS):
+                self.inspector_tabs.addTab(panel, self._ui_text(title))
+            if self.language is not None:
+                self.language.localize_widget_tree(self.inspector_tabs)
+        return self._inspector_panels[index]
+
+    @property
+    def inspector_filter_panel(self) -> FilterPanel:
+        return self._inspector_panel(0)
+
+    @property
+    def inspector_sort_panel(self) -> SortPanel:
+        return self._inspector_panel(1)
+
+    @property
+    def inspector_columns_panel(self) -> ColumnsPanel:
+        return self._inspector_panel(2)
 
     def _load_inspector_draft(self) -> None:
         self.inspector_filter_panel.set_expression(
@@ -2440,6 +2461,7 @@ class QtTableWorkspace(QWidget):
         on_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
         on_open_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
         on_debug: Callable[[str, QcModuleMenuEntry], None] | None = None,
+        on_record_history: Callable[[QcRecordMenuEntry], None] | None = None,
     ) -> None:
         """Install row facts/open callbacks and optional explicit execution modes."""
 
@@ -2448,7 +2470,7 @@ class QtTableWorkspace(QWidget):
             callable(item) for item in supplied
         ):
             raise TypeError("QC row context actions must be all callable or all None")
-        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute, on_debug)):
+        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute, on_debug, on_record_history)):
             raise TypeError("QC execution callbacks must be callable or None")
         self.row_context_provider = provider
         self.on_open_qc_module = on_module
@@ -2456,6 +2478,7 @@ class QtTableWorkspace(QWidget):
         self.on_execute_qc_module = on_execute
         self.on_open_execute_qc_module = on_open_execute
         self.on_debug_qc_module = on_debug
+        self.on_show_rating_history = on_record_history
         if self.active_row_context_menu is not None:
             self.active_row_context_menu.close()
             self.active_row_context_menu.deleteLater()
@@ -2518,6 +2541,7 @@ class QtTableWorkspace(QWidget):
                 if self.on_debug_qc_module is not None else None,
                 on_journal=(lambda callback=self.on_write_journal: callback(identity))
                 if self.on_write_journal is not None else None,
+                on_record_history=self.on_show_rating_history,
                 parent=view,
                 language=self.language,
             )

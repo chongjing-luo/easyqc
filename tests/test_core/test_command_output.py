@@ -13,6 +13,7 @@ import pytest
 
 from core import command_output as command_output_module
 from core.command_output import CommandOutputJournal, ViewerExecutionContext
+from utils import record_text
 
 
 def _context(
@@ -190,12 +191,12 @@ def test_unavailable_persistent_root_degrades_to_temp_with_one_warning(
     status = journal.status()
     warnings = [
         event for event in journal.events_since(0).events
-        if event.kind == "warning" and "persistence" in event.text.lower()
+        if event.kind == "warning" and "日志文件" in event.text
     ]
     assert status.file_logging_enabled is False
     assert status.session_log_path is None
     assert status.warning_message is not None
-    assert "persistence" in status.warning_message.lower()
+    assert "没有日志文件" in status.warning_message
     assert len(warnings) == 1
     assert first.stdout_path.exists()
     assert not str(first.stdout_path).startswith(str(unavailable_root))
@@ -521,7 +522,7 @@ def test_session_log_append_failure_degrades_once_while_capture_continues(
     batch = journal.events_since(0)
     persistence_warnings = [
         event for event in batch.events
-        if event.kind == "warning" and "persistence" in event.text.lower()
+        if event.kind == "warning" and "日志文件" in event.text
     ]
     assert failing_handle.closed is True
     assert batch.status.file_logging_enabled is False
@@ -531,6 +532,32 @@ def test_session_log_append_failure_degrades_once_while_capture_continues(
         event.kind == "stdout" and event.text == "still visible in memory"
         for event in batch.events
     )
+    journal.close()
+
+
+def test_easyqc_notes_are_english_in_the_file_and_program_output_is_as_printed(
+    tmp_path, monkeypatch,
+) -> None:
+    """The log file is a record; the output panel shows the note in the
+    interface language, so the event keeps its source text."""
+
+    monkeypatch.setattr(
+        record_text, "_translation",
+        {"命令启动失败: x": "Could not start the command: x"}.__getitem__,
+    )
+    journal = CommandOutputJournal(log_root=tmp_path)
+    capture = journal.begin_execution(_context(), "viewer 图像.nii.gz")
+    os.write(capture.stderr_handle.fileno(), "错误：文件不存在\n".encode())
+    capture.close_parent_handles()
+    journal.record_execution_warning(capture.execution_id, "命令启动失败: x")
+    journal.finalize(capture.execution_id, 127)
+
+    warning = next(e for e in journal.events_since(0).events if e.kind == "warning")
+    assert warning.text == "命令启动失败: x"
+    log_text = journal.status().session_log_path.read_text(encoding="utf-8")
+    assert "WARNING Could not start the command: x\n" in log_text
+    assert "COMMAND viewer 图像.nii.gz\n" in log_text
+    assert "STDERR  错误：文件不存在\n" in log_text
     journal.close()
 
 
@@ -1146,8 +1173,8 @@ def test_log_lines_of_one_call_are_flushed_once_before_it_returns(tmp_path) -> N
 
 
 _PERSISTENCE_FAILURE_MESSAGE = (
-    "Command output persistence failed (OSError); "
-    "current output remains in memory."
+    "命令输出的日志文件写不进去（OSError），"
+    "这次运行的输出只留在内存里"
 )
 
 
@@ -1230,7 +1257,7 @@ def test_persistence_failure_inside_a_call_closes_the_log_with_the_same_message(
         assert [
             event.text
             for event in finalized
-            if event.kind == "warning" and "persistence" in event.text.lower()
+            if event.kind == "warning" and "日志文件" in event.text
         ] == [_PERSISTENCE_FAILURE_MESSAGE]
         status = journal.status()
         assert status.file_logging_enabled is False

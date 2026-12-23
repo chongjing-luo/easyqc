@@ -87,6 +87,7 @@ from gui_qt.task_runner import RevisionedTaskController
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.icons import glyph_icon
 from gui_qt.theme import (
+    MessageLabel,
     configure_data_grid,
     repolish,
     segmented_control,
@@ -1104,7 +1105,7 @@ class QtQcListImportPage(QWidget):
         self.settings_layout.addStretch(1)
         layout.addWidget(apply_panel)
 
-        self.status_label = QLabel("", self)
+        self.status_label = MessageLabel("", self)
         self.status_label.setObjectName("qcListImportStatus")
         self.status_label.setProperty("role", "meta")
         self.status_label.setWordWrap(True)
@@ -2752,7 +2753,7 @@ class QtQcListImportPage(QWidget):
             )
 
     def _install_field_help(self) -> None:
-        """Hover help with an example on each import setting (R2-1)."""
+        """Hover help with an example on each import setting."""
 
         for widget, key in (
             (self.folder_mode_button, "help.import.folder"),

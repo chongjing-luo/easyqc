@@ -29,16 +29,22 @@ class QcRowContextMenu(QMenu):
         on_open_execute: Callable[[QcModuleMenuEntry], None] | None = None,
         on_journal: Callable[[], None] | None = None,
         on_debug: Callable[[QcModuleMenuEntry], None] | None = None,
+        on_history: Callable[[], None] | None = None,
+        on_record_history: Callable[[QcRecordMenuEntry], None] | None = None,
         parent: QWidget | None = None,
         language: LanguageController | None = None,
     ) -> None:
+        """``on_history`` opens the row's one rating history (a QC queue);
+        ``on_record_history`` offers those of all its ratings (the tables)."""
+
         super().__init__(parent)
         if not isinstance(context, QcRowContext):
             raise TypeError("QcRowContextMenu requires QcRowContext")
         if not callable(on_module) or not callable(on_record):
             raise TypeError("QcRowContextMenu callbacks must be callable")
         if any(callback is not None and not callable(callback)
-               for callback in (on_copy, on_execute, on_open_execute, on_journal, on_debug)):
+               for callback in (on_copy, on_execute, on_open_execute, on_journal, on_debug,
+                                on_history, on_record_history)):
             raise TypeError("QcRowContextMenu optional callbacks must be callable or None")
         self.context = context
         self.setObjectName("qcRowContextMenu")
@@ -67,6 +73,13 @@ class QcRowContextMenu(QMenu):
         self.open_execute_actions: dict[str, QAction] = {}
         self.linked_open_execute_actions: dict[tuple[str, str, str], QAction] = {}
         self.record_actions: dict[tuple[str, str, str], QAction] = {}
+        self.history_menu: QMenu | None = None
+        self.history_actions: dict[tuple[str, str, str], QAction] = {}
+        if on_record_history is not None:
+            self.history_menu = QMenu("评分日志", self)
+            self.history_menu.setObjectName("qcRowHistoryMenu")
+            self.insertMenu(self.execute_menu.menuAction(), self.history_menu)
+            self.history_menu.setEnabled(bool(context.records or context.linked_records))
 
         for menu, callback, actions, linked_actions in (
             (self.modules_menu, on_module, self.module_actions, self.linked_module_actions),
@@ -116,9 +129,23 @@ class QcRowContextMenu(QMenu):
                 lambda _checked=False, selected=entry: on_record(selected)
             )
             self.record_actions[entry.key] = action
+            if self.history_menu is not None:
+                action = self.history_menu.addAction(label)
+                protect_user_text(action, "text")
+                action.setData(entry.key)
+                action.triggered.connect(
+                    lambda _checked=False, selected=entry: on_record_history(selected)
+                )
+                self.history_actions[entry.key] = action
         self.journal_action: QAction | None = None
-        if on_journal is not None:
+        self.history_action: QAction | None = None
+        if on_journal is not None or on_history is not None:
             self.addSeparator()
+        if on_history is not None:
+            self.history_action = self.addAction("评分日志")
+            self.history_action.setObjectName("qcRowHistoryAction")
+            self.history_action.triggered.connect(lambda _checked=False: on_history())
+        if on_journal is not None:
             self.journal_action = self.addAction("写工作日志…")
             self.journal_action.setObjectName("qcRowJournalAction")
             self.journal_action.triggered.connect(lambda _checked=False: on_journal())

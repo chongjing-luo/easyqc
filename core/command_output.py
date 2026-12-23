@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal, TextIO
 
 from utils.logger import resolve_log_dir
+from utils.record_text import english_text
 
 
 EventKind = Literal["start", "command", "stdout", "stderr", "exit", "warning"]
@@ -433,8 +434,7 @@ class CommandOutputJournal:
                 self._log_handle.close()
             except (OSError, ValueError) as exc:
                 self._disable_file_logging(
-                    "Command output persistence failed while closing "
-                    f"({type(exc).__name__})."
+                    f"关闭命令输出的日志文件时出错（{type(exc).__name__}）"
                 )
         self._closed = True
 
@@ -586,17 +586,19 @@ class CommandOutputJournal:
         execution_id: str | None,
     ) -> None:
         self._disable_file_logging(
-            "Command output persistence failed "
-            f"({type(exc).__name__}); current output remains in memory.",
+            f"命令输出的日志文件写不进去（{type(exc).__name__}），"
+            "这次运行的输出只留在内存里",
             execution_id=execution_id,
         )
 
     @staticmethod
     def _format_event(event: CommandOutputEvent) -> str:
         timestamp = event.timestamp.isoformat(timespec="milliseconds")
+        # EasyQC's own notes are English in the file; program output is as is.
+        text = english_text(event.text) if event.kind == "warning" else event.text
         return (
             f"[{timestamp}] [{event.execution_id}] "
-            f"{event.kind.upper():7s} {event.text}"
+            f"{event.kind.upper():7s} {text}"
         )
 
     @staticmethod
@@ -708,8 +710,7 @@ class CommandOutputJournal:
         self._warn_once(
             "persistence-unavailable",
             (
-                "Command output persistence is unavailable; current-run "
-                f"capture is using temporary storage. Reason: {problem}."
+                f"命令输出没有日志文件，这次运行的输出放在临时位置: {problem}"
             ),
         )
 
@@ -720,8 +721,7 @@ class CommandOutputJournal:
         except OSError as exc:
             self._warn_once(
                 "retention-scan",
-                "Command output retention scan failed "
-                f"({type(exc).__name__}).",
+                f"没有清理过期的命令输出（{type(exc).__name__}）",
             )
             return
         for artifact in artifacts:
@@ -741,8 +741,7 @@ class CommandOutputJournal:
             except OSError as exc:
                 self._warn_once(
                     f"retention-remove:{artifact.name}",
-                    "An expired command-output artifact could not be removed "
-                    f"({type(exc).__name__}).",
+                    f"有过期的命令输出文件删不掉（{type(exc).__name__}）",
                 )
 
     def _warn_once(

@@ -17,7 +17,7 @@ from core.formula_parser import FormulaValidationError
 def frame() -> pd.DataFrame:
     return pd.DataFrame(
         {
-            "easyqcid": ["SUB0001_01_rest01", "SUB_02_anat", None, "007_x"],
+            "easyqcid": ["STUDYAB0001_01_rest01", "SUB_02_anat", None, "007_x"],
             "filename": ["a.nii.gz", "b.nii", "c.txt", "d.NII"],
         },
         index=[5, 6, 7, 8],
@@ -38,7 +38,7 @@ def test_regexmatch_searches_anywhere_and_supports_inline_flags(frame):
 def test_regexextract_returns_first_group_or_requested_group(frame):
     engine = FormulaEngine()
     first = engine.evaluate(frame, r'REGEXEXTRACT([easyqcid], "^([A-Z]+)\d+")')
-    assert _values(first) == ["SUB", None, None, None]
+    assert _values(first) == ["STUDYAB", None, None, None]
     assert first.errors.tolist()[1] == "REGEXEXTRACT 未匹配"
     assert pd.isna(first.errors.tolist()[2])  # blank text stays blank
     whole = engine.evaluate(frame, r'REGEXEXTRACT([easyqcid], "_(\d+)_", 0)')
@@ -46,7 +46,7 @@ def test_regexextract_returns_first_group_or_requested_group(frame):
     leading = engine.evaluate(frame, r'REGEXEXTRACT([easyqcid], "^(\d+)_")')
     assert _values(leading)[3] == "007"  # text, leading zeros kept
     handled = engine.evaluate(frame, r'IFERROR(REGEXEXTRACT([easyqcid], "^([A-Z]+)\d+"), "none")')
-    assert _values(handled) == ["SUB", "none", None, "none"]
+    assert _values(handled) == ["STUDYAB", "none", None, "none"]
     assert not handled.has_errors
 
 
@@ -54,8 +54,8 @@ def test_regexreplace_replaces_all_matches_with_group_references(frame):
     engine = FormulaEngine()
     assert _values(engine.evaluate(frame, r'REGEXREPLACE([filename], "\.nii(\.gz)?$", "")')) == ["a", "b", "c.txt", "d.NII"]
     swapped = engine.evaluate(frame, r'REGEXREPLACE([easyqcid], "^(\w+?)_(\d+)", "\2-\1")')
-    assert _values(swapped)[:2] == ["01-SUB0001_rest01", "02-SUB_anat"]
-    assert _values(engine.evaluate(frame, 'REGEXREPLACE([easyqcid], "[0-9]", "#")'))[0] == "SUB####_##_rest##"
+    assert _values(swapped)[:2] == ["01-STUDYAB0001_rest01", "02-SUB_anat"]
+    assert _values(engine.evaluate(frame, 'REGEXREPLACE([easyqcid], "[0-9]", "#")'))[0] == "STUDYAB####_##_rest##"
 
 
 @pytest.mark.parametrize(
@@ -837,13 +837,13 @@ _NORMAL_REGEX_CORPUS = (
     ('common:qc-identifier', '(?i)sub-[a-z]+\\d+', 'SUB-ABC1'),
     ('common:qc-identifier', '^(?!drop_)\\w+$', 'keep_01'),
     ('common:qc-identifier', '^(?P<sub>[A-Za-z0-9]+)_(?P<run>\\d+)$', 'AB12_3'),
-    ('common:qc-identifier', '^([A-Z]+)\\d+', 'SUB0001_01_rest01'),
+    ('common:qc-identifier', '^([A-Z]+)\\d+', 'STUDYAB0001_01_rest01'),
     ('common:qc-identifier', '^([A-Za-z]+)(\\d+)$', 'sub01'),
     ('common:qc-identifier', '^(sub|ctrl)_([0-9]{2,3})$', 'ctrl_012'),
     ('common:qc-identifier', '^(sub|ses)-\\d+$', 'ses-02'),
     ('common:qc-identifier', '^sub-([A-Za-z0-9]+)_ses-([A-Za-z0-9]+)', 'sub-01_ses-02_T1w'),
     ('common:qc-identifier', '^sub-[0-9]{2,3}$', 'sub-001'),
-    ('common:qc-identifier', '_rest\\d+$', 'SUB0001_01_rest01'),
+    ('common:qc-identifier', '_rest\\d+$', 'STUDYAB0001_01_rest01'),
     ('common:qc-identifier', 'sub-\\d+_ses-\\d+_\\w+_\\d+', 'sub-01_ses-02_T1w_1'),
     # common:word
     ('common:word', '(?<!\\d)\\d{3}(?!\\d)', 'a 123 b'),

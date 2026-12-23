@@ -60,11 +60,12 @@ from gui_qt.i18n import (
     translate_ui_text,
 )
 from gui_qt.qc_row_context_menu import QcRowContextMenu
+from gui_qt.rating_history_dialog import QtRatingHistoryDialog
 from gui_qt.table_clipboard import (
     copy_selected_cells, create_copy_menu, install_table_copy_shortcut,
     prepare_cell_context_selection, selected_cell_count,
 )
-from gui_qt.theme import CONTROL_HEIGHT, PALETTE, set_button_role
+from gui_qt.theme import CONTROL_HEIGHT, PALETTE, configure_data_grid, set_button_role
 from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowContext
 
 
@@ -75,8 +76,8 @@ DEFAULT_VISIBLE_QUEUE_ROWS = 8
 # to 1000 rows on every change, which made opening a large queue and each Next
 # take seconds. easyqcid takes the remaining width; every column can be
 # resized by hand.
-QUEUE_HEADER_PADDING = 26
-QUEUE_CELL_PADDING = 18
+QUEUE_HEADER_PADDING = 28
+QUEUE_CELL_PADDING = 28
 QUEUE_TEXT_COLUMN_MAX_WIDTH = 320
 # The tag column shows one mark per module tag, in tag order.
 QUEUE_TAG_ON = "✓"
@@ -291,6 +292,10 @@ class QtQcQueueModel(QAbstractTableModel):
             and 0 <= section < len(self.HEADERS)
         ):
             return self.language.translate_source(self.HEADERS[section])
+        if orientation == Qt.Horizontal and role == Qt.TextAlignmentRole:
+            # As the cells below: easyqcid at the left, short marks centred.
+            horizontal = Qt.AlignLeft if section == 1 else Qt.AlignCenter
+            return horizontal | Qt.AlignVCenter
         if orientation == Qt.Horizontal and role == Qt.ToolTipRole and section == 3:
             # The marks' order: which tag each position stands for.
             return " / ".join(self.tag_labels()) or None
@@ -394,6 +399,8 @@ class QtQcWorkspace(QWidget):
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_debug_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.active_row_context_menu: QMenu | None = None
+        self.history_dialog: QtRatingHistoryDialog | None = None
+        self._history_identity: str | None = None
         self.setObjectName("qtQcWorkspace")
         self.setAccessibleName("EasyQC 质控控制器")
         # Moving to another item starts its viewer without waiting for the
@@ -406,6 +413,7 @@ class QtQcWorkspace(QWidget):
         self._context_scroll_timer.timeout.connect(self._keep_current_row_in_context)
         self._build_ui()
         self._refresh()
+        workflow.record_visits(not self._effective_read_only())
         self.language.languageChanged.connect(self.retranslate_ui)
         self.language.register_root(self)
         self.retranslate_ui()
@@ -417,7 +425,7 @@ class QtQcWorkspace(QWidget):
 
         # Why this session cannot save (e.g. no rater), shown for as long as
         # it applies instead of only greying out the rating controls
-        # (Patterns R2-10b).
+        #.
         self.read_only_banner = QLabel("", self)
         self.read_only_banner.setObjectName("qcReadOnlyBanner")
         self.read_only_banner.setProperty("role", "secondary")
@@ -446,7 +454,7 @@ class QtQcWorkspace(QWidget):
         self.queue_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self._copy_views = (self.queue_table,)
         self._copy_shortcut = install_table_copy_shortcut(self.queue_table, self._copy_views)
-        self.queue_table.setAlternatingRowColors(True)
+        configure_data_grid(self.queue_table)
         self.queue_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
         self.queue_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.queue_table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -486,12 +494,6 @@ class QtQcWorkspace(QWidget):
         self.read_only_box = QCheckBox("只读", self.action_column)
         self.read_only_box.setAccessibleName("只读模式")
         action_layout.addWidget(self.read_only_box)
-        self.journal_action, self.journal_button = self._add_action_button(
-            "工作日志",
-            QKeySequence("Ctrl+J"),
-            self.request_journal,
-        )
-        self.journal_button.setObjectName("qcJournalButton")
         self.previous_action, self.previous_button = self._add_action_button(
             "上一个",
             QKeySequence("Alt+Left"),
@@ -516,7 +518,6 @@ class QtQcWorkspace(QWidget):
         set_button_role(self.save_next_button, "primary")
         self.action_controls = (
             self.read_only_box,
-            self.journal_button,
             self.previous_button,
             self.next_button,
             self.save_button,
@@ -639,6 +640,7 @@ class QtQcWorkspace(QWidget):
             tags_content = QWidget(self.tags_scroll)
             tags_layout = QHBoxLayout(tags_content)
             tags_layout.setContentsMargins(0, 0, 0, 0)
+            tags_layout.setSpacing(18)
             for key, tag in module.tags.items():
                 checkbox = QCheckBox(tag.label, tags_content)
                 protect_user_text(
@@ -803,7 +805,6 @@ class QtQcWorkspace(QWidget):
                 self.score_key_hint_label.setToolTip(summary)
             self.score_key_hint_label.setVisible(bool(self.score_shortcut_keys))
         for action, button, source in (
-            (self.journal_action, self.journal_button, "为当前条目写工作日志"),
             (self.previous_action, self.previous_button, "上一个"),
             (self.next_action, self.next_button, "下一个"),
             (self.save_action, self.save_button, "保存"),
@@ -1053,6 +1054,8 @@ class QtQcWorkspace(QWidget):
             self.refresh_status_banners()
         finally:
             self._loading = False
+        if self.history_dialog is not None and self.history_dialog.isVisible():
+            self._load_history()
         self.draftStateChanged.emit(self.workflow.dirty)
 
     def _apply_interaction_state(self) -> None:
@@ -1123,6 +1126,7 @@ class QtQcWorkspace(QWidget):
             self._refresh()
             return
         self._manual_read_only = bool(checked)
+        self.workflow.record_visits(not checked)
         self._set_error("")
         self._refresh()
 
@@ -1181,8 +1185,10 @@ class QtQcWorkspace(QWidget):
         else:
             self.queue_model.refresh_identity(easyqcid)
 
-    def _store_rating(self) -> bool:
+    def _store_rating(self, *, leaving: bool = False) -> bool:
         """Save the current item. False: the user chose to keep it unsaved.
+
+        ``leaving``: the caller moves on to another item right after this.
 
         The same module can be rated in several windows. When another one has
         saved this item since it was shown here, an untouched window shows the
@@ -1191,7 +1197,7 @@ class QtQcWorkspace(QWidget):
         """
 
         try:
-            self.workflow.save()
+            self.workflow.save(leaving=leaving)
             return True
         except RatingChangedElsewhereError:
             if not self.workflow.dirty:
@@ -1199,7 +1205,7 @@ class QtQcWorkspace(QWidget):
                 return True
         choice = self._ask_about_saved_rating()
         if choice == "mine":
-            self.workflow.save(overwrite=True)
+            self.workflow.save(overwrite=True, leaving=leaving)
         elif choice == "saved":
             self.workflow.reload_current()
         else:
@@ -1268,7 +1274,7 @@ class QtQcWorkspace(QWidget):
             1,
         )
         try:
-            if not self._store_rating():
+            if not self._store_rating(leaving=next_identity is not None):
                 self._set_error(self.language.tr("qc.saved_elsewhere.unsaved"))
                 return
             if next_identity is not None:
@@ -1279,9 +1285,45 @@ class QtQcWorkspace(QWidget):
             self._set_error(str(exc))
             self._refresh()
             return
-        self._set_error("")
+        self._set_error(self._visit_problem_text())
         self._refresh()
         self._schedule_startup_check()
+
+    def _visit_problem_text(self) -> str:
+        """Said once an item was left whose times could not be written."""
+
+        problem = self.workflow.visit_problem
+        if not problem:
+            return ""
+        return self.language.tr(
+            "qc.history.not_written", reason=self.language.translate_source(problem)
+        )
+
+    def show_rating_history(self, identity: str | None = None) -> None:
+        """Open the history of one item; without one, of the current item.
+
+        The window then follows the current item and shows new saves.
+        """
+
+        self._history_identity = identity or None
+        if self.history_dialog is None:
+            self.history_dialog = QtRatingHistoryDialog(language=self.language, parent=self)
+        if self._load_history():
+            show_window(self.history_dialog)
+
+    def _load_history(self) -> bool:
+        assert self.history_dialog is not None
+        identity = self._history_identity or str(self.workflow.current_easyqcid)
+        module = self.workflow.current_module
+        try:
+            history = self.workflow.rating_history(identity)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._set_error(str(exc))
+            return False
+        self.history_dialog.show_history(
+            identity, str(module.name), str(module.rater or ""), history
+        )
+        return True
 
     def _navigate_visible(self, delta: int) -> None:
         identity = self.queue_model.neighbor_identity(
@@ -1363,6 +1405,7 @@ class QtQcWorkspace(QWidget):
                 if self.on_open_execute_qc_module is not None else None,
                 on_debug=(lambda entry, callback=self.on_debug_qc_module: callback(identity, entry))
                 if self.on_debug_qc_module is not None else None,
+                on_history=lambda: self.show_rating_history(identity),
                 on_journal=lambda: self.request_journal(identity),
                 parent=self.queue_table,
                 language=self.language,
@@ -1388,7 +1431,9 @@ class QtQcWorkspace(QWidget):
             # 切换病例（队列双击/上一例下一例）时先自动保存当前草稿：
             # 保存失败则停在原病例并显示原因，绝不丢草稿。
             if self.workflow.dirty and not self._effective_read_only():
-                if not self._store_rating():
+                if not self._store_rating(
+                    leaving=identity != self.workflow.current_easyqcid
+                ):
                     self._set_error(self.language.tr("qc.saved_elsewhere.unsaved"))
                     self._refresh()
                     return
@@ -1406,7 +1451,7 @@ class QtQcWorkspace(QWidget):
             self._set_error(str(exc))
             self._refresh()
             return
-        self._set_error("")
+        self._set_error(self._visit_problem_text())
         self._refresh()
         self._schedule_startup_check()
 
@@ -1526,14 +1571,22 @@ class QtQcControllerWindow(QMainWindow):
             parent=self,
         )
         self.command_output_panel.set_status_only(True)
-        self.debug_button = QPushButton(self.command_output_panel)
-        self.debug_button.setObjectName("qcCommandDebugButton")
-        set_button_role(self.debug_button, "secondary")
-        self.debug_button.setAutoDefault(False)
-        self.command_output_panel.add_header_widget(self.debug_button)
         # Bound slots, not lambdas: a lambda holding self would keep a closed
         # window alive.
-        self.debug_button.clicked.connect(self._debug_requested)
+        self.journal_button = self._add_bottom_button(
+            "qcJournalButton", self._journal_requested
+        )
+        self.history_button = self._add_bottom_button(
+            "qcHistoryButton", self._history_requested
+        )
+        self.debug_button = self._add_bottom_button(
+            "qcCommandDebugButton", self._debug_requested
+        )
+        self.journal_action = QAction(self)
+        self.journal_action.setShortcut(QKeySequence("Ctrl+J"))
+        self.journal_action.setShortcutContext(Qt.WindowShortcut)
+        self.journal_action.triggered.connect(self._journal_requested)
+        self.addAction(self.journal_action)
         self.command_output_panel.statusActivated.connect(self._debug_requested)
         self.command_output_panel.runningCommandsRequested.connect(
             self.show_running_commands
@@ -1568,8 +1621,26 @@ class QtQcControllerWindow(QMainWindow):
         self._retranslate_debug()
         self.language.register_root(self)
 
+    def _add_bottom_button(self, name: str, slot) -> QPushButton:
+        button = QPushButton(self.command_output_panel)
+        button.setObjectName(name)
+        set_button_role(button, "secondary")
+        button.setAutoDefault(False)
+        button.clicked.connect(slot)
+        self.command_output_panel.add_header_widget(button)
+        return button
+
     @Slot()
     def _retranslate_debug(self, *_args) -> None:
+        tr = self.language.tr
+        self.journal_button.setText(tr("journal.qc.button"))
+        self.journal_action.setText(tr("journal.qc.button"))
+        self.journal_button.setToolTip(
+            f"{self.language.translate_source('为当前条目写工作日志')} · "
+            f"{QtQcWorkspace._shortcut_text(self.journal_action)}"
+        )
+        self.history_button.setText(tr("qc.history.open"))
+        self.history_button.setToolTip(tr("qc.history.open_hint"))
         self.debug_button.setText(self.language.tr("qc.debug_commands"))
         self.debug_button.setToolTip(self.language.tr("qc.debug_commands_hint"))
         self.debug_action.setText(self.language.tr("qc.debug_commands"))
@@ -1612,6 +1683,12 @@ class QtQcControllerWindow(QMainWindow):
         self.command_output_panel.refresh_output()
 
     @Slot()
+    def _journal_requested(self, *_args) -> None:
+        self.workspace.request_journal()
+
+    def _history_requested(self, *_args) -> None:
+        self.workspace.show_rating_history()
+
     def _debug_requested(self, *_args) -> None:
         self.open_command_debug()
 
@@ -1721,6 +1798,8 @@ class QtQcControllerWindow(QMainWindow):
         if self.command_debug_dialog is not None:
             dialog, self.command_debug_dialog = self.command_debug_dialog, None
             dialog.discard()
+        if self.workspace.history_dialog is not None:
+            self.workspace.history_dialog.close()
         self.command_output_panel.timer.stop()
         self.workspace.close_workflow()
         self.language.unregister_root(self)

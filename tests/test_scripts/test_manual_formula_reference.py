@@ -1,4 +1,4 @@
-"""The function reference in the user manual (section 8.4) matches the code."""
+"""The function reference in the user manual (section 13.4) matches the code."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from scripts import generate_manual_formula_reference as generator
 def test_manual_function_reference_is_up_to_date():
     text = generator.MANUAL.read_text(encoding="utf-8")
     assert generator.updated_manual(text) == text, (
-        "docs/manual/08-formula.md section 8.4 is stale; run "
+        "docs/manual/13-formula.md section 13.4 is stale; run "
         "scripts/generate_manual_formula_reference.py"
     )
 

@@ -172,7 +172,7 @@ def test_outputs_cannot_occupy_long_table_reserved_namespace(tmp_path, output):
     rule = _rule()
     rule["fields"] = [["score1", output]]
     before = config.current_project.settings_path.read_bytes()
-    with pytest.raises(ValueError, match="reserved|重名"):
+    with pytest.raises(ValueError, match="保留的名字"):
         config.save_result_associations([rule], notify=False)
     assert config.current_project.settings_path.read_bytes() == before
 
@@ -182,7 +182,7 @@ class _Commands:
         self.commands = []
         self.closed = False
 
-    def render_command_plan(self, template, variables):
+    def render_command_plan(self, template, variables, **options):
         command = template.replace("{image}", variables["image"])
         return command, {0: command}
 
@@ -274,7 +274,7 @@ def _runs_rule(**changes):
 
     return dict(
         rule_id="rest_runs", name="Rest runs", keys=[["subses", "subses"]],
-        fields=[["RestQC.rater1.score1", "rest"]], discriminator="run", output_suffix="_{值}",
+        fields=[["RestQC.rater1.score1", "rest"]], discriminator="run", output_suffix="_{value}",
         source_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "func")),
         target_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "anat")),
         **changes,
@@ -303,7 +303,7 @@ def test_many_to_one_needs_one_rule_when_run_tells_the_sources_apart(tmp_path):
     assert {record.easyqcid for record in context.linked_records} == {"S01_rest01", "S01_rest02"}
     assert {entry.easyqcid for entry in context.linked_modules} == {"S01_rest01", "S01_rest02"}
     saved = services.project_service.settings["result_associations"][0]
-    assert (saved["discriminator"], saved["output_suffix"]) == (["run"], "_{值}")
+    assert (saved["discriminator"], saved["output_suffix"]) == (["run"], "_{value}")
     reloaded = build_app_services(tmp_path / "projects.json").project_context_service.open_initial()
     assert _frame(reloaded.table_view_service).equals(wide)
 

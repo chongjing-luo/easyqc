@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 
 import pytest
+from PySide6.QtCore import Qt
 
+from core.app_services import build_app_services
 from core.template_service import TemplateService
+from gui_qt.application import build_product_window
 from gui_qt.command_debug_dialog import NEW_GROUP, QtCommandDebugDialog
 from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import ModuleCommandGroupsEditor
-from gui_qt.software_versions import SoftwareVersionSelector
+from gui_qt.software_versions import SoftwareVersionSelector, this_system
 from models.qcmodule import QCModule, SoftwareVersion, normalize_module_commands
+from tests.test_gui_qt.test_qt_product_shell import _add_project, _module_payload
 from tests.test_gui_qt.test_qt_project_config_workspace import _workspace
 
 FSLEYES = SoftwareVersion("FSLeyes", "1.13.0")
@@ -36,11 +40,16 @@ def _toggle(selector, text) -> None:
     next(a for a in selector.menu.actions() if a.text() == text).trigger()
 
 
-def _enter(selector, name, version) -> bool:
+def _enter(selector, name, version, system="") -> bool:
     dialog = selector.open_dialog()
     dialog.name_edit.setCurrentText(name)
-    dialog.version_edit.setText(version)
+    dialog.version_edit.setCurrentText(version)
+    dialog.system_edit.setCurrentText(system)
     return dialog.add()
+
+
+def _choices(combo) -> list[str]:
+    return [combo.itemText(row) for row in range(combo.count())]
 
 
 def test_entered_once_then_chosen_from_the_list(qtbot, tmp_path):
@@ -77,6 +86,111 @@ def test_entered_once_then_chosen_from_the_list(qtbot, tmp_path):
     dialog.reject()
     assert library.software_versions() == (FSLEYES,)
     assert _items(other) == {"FreeSurfer 7.4.1": True, "FSLeyes 1.13.0": False}
+
+
+def test_program_version_and_system_are_offered_from_what_was_used(qtbot, tmp_path):
+    library = TemplateService(tmp_path)
+    mac = SoftwareVersion("FSLeyes", "1.12.0", "macOS Sonoma (14.5)")
+    library.add_software_versions((FSLEYES, mac, FREESURFER))
+    selector = SoftwareVersionSelector(_language(tmp_path), library)
+    qtbot.addWidget(selector)
+    selector.set_selected((FSLEYES,))
+    dialog = selector.open_dialog()
+    # Nothing is filled in; the system of this computer comes with its button.
+    fields = (dialog.name_edit, dialog.version_edit, dialog.system_edit)
+    assert [field.currentText() for field in fields] == ["", "", ""]
+    assert _choices(dialog.name_edit) == ["FreeSurfer", "FSLeyes"]
+    assert _choices(dialog.version_edit) == []
+    assert _choices(dialog.system_edit) == ["macOS Sonoma (14.5)"]
+    dialog.system_edit.setCurrentText("typed by hand")
+    qtbot.mouseClick(dialog.system_button, Qt.MouseButton.LeftButton)
+    assert dialog.system_edit.currentText() == this_system() != ""
+    assert dialog.isVisible() and selector.selected() == (FSLEYES,)  # nothing added yet
+    # The versions offered are those of the program; what is typed stays.
+    dialog.version_edit.setCurrentText("1.13.0")
+    dialog.name_edit.setCurrentText("fsleyes")
+    assert _choices(dialog.version_edit) == ["1.12.0", "1.13.0"]
+    assert dialog.version_edit.currentText() == "1.13.0"
+    assert dialog.add()
+
+    # Entered with its system it replaces the bare entry, here and in the list.
+    (chosen,) = selector.selected()
+    assert chosen == SoftwareVersion("fsleyes", "1.13.0", this_system())
+    assert selector.button.toolTip() == f"fsleyes 1.13.0 on {this_system()}"
+    assert library.software_versions() == (FREESURFER, mac, chosen)
+
+
+def _double_click(qtbot, dialog, text) -> None:
+    (row,) = dialog.list.findItems(text, Qt.MatchFlag.MatchExactly)
+    spot = dialog.list.visualItemRect(row).center()
+    qtbot.mouseClick(dialog.list.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    qtbot.mouseDClick(dialog.list.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+
+
+def test_double_click_corrects_the_list_and_no_command(qtbot, tmp_path):
+    library = TemplateService(tmp_path)
+    library.add_software_versions((FSLEYES, FREESURFER))
+    selector = SoftwareVersionSelector(_language(tmp_path), library)
+    qtbot.addWidget(selector)
+    selector.set_selected((FSLEYES,))
+    changes = []
+    selector.changed.connect(lambda: changes.append(1))
+    dialog = selector.open_dialog()
+    fields = (dialog.name_edit, dialog.version_edit, dialog.system_edit)
+
+    _double_click(qtbot, dialog, "FSLeyes 1.13.0")
+    assert [field.currentText() for field in fields] == ["FSLeyes", "1.13.0", ""]
+    assert dialog.add_button.text() == "保存修改" and dialog.cancel_button.isVisible()
+    assert "FSLeyes 1.13.0" in dialog.edit_label.text()
+    assert not dialog.remove_button.isEnabled()
+    qtbot.mouseClick(dialog.cancel_button, Qt.MouseButton.LeftButton)
+    assert [field.currentText() for field in fields] == ["", "", ""]
+    assert dialog.add_button.text() == "添加并选用" and dialog.cancel_button.isHidden()
+    assert library.software_versions() == (FREESURFER, FSLEYES)
+
+    _double_click(qtbot, dialog, "FSLeyes 1.13.0")
+    dialog.version_edit.setCurrentText("")
+    qtbot.mouseClick(dialog.add_button, Qt.MouseButton.LeftButton)
+    assert "都要填写" in dialog.error_label.text() and dialog.cancel_button.isVisible()
+    dialog.version_edit.setCurrentText("1.14.0")
+    qtbot.mouseClick(dialog.add_button, Qt.MouseButton.LeftButton)
+    corrected = SoftwareVersion("FSLeyes", "1.14.0")
+    assert library.software_versions() == (FREESURFER, corrected)
+    assert dialog.isVisible() and dialog.cancel_button.isHidden()
+    assert dialog.list.currentItem().text() == "FSLeyes 1.14.0"
+
+    # The command still states what was chosen for it.
+    assert selector.selected() == (FSLEYES,) and changes == []
+    assert _items(selector) == {
+        "FreeSurfer 7.4.1": False, "FSLeyes 1.13.0": True, "FSLeyes 1.14.0": False,
+    }
+
+
+def test_the_versions_of_an_opened_project_are_remembered(qtbot, tmp_path, monkeypatch):
+    """A module from elsewhere names versions nobody typed on this computer."""
+
+    services = build_app_services(tmp_path / "projects.json")
+    _add_project(services, tmp_path, "ALPHA")
+    services.configuration_service.save_module(
+        _module_payload() | {"software": [FSLEYES.to_dict()]}, original_name="AnatQC"
+    )
+    library = services.template_service
+    assert library.software_versions() == ()
+    window = build_product_window(services)
+    qtbot.addWidget(window)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+    assert library.software_versions() == (FSLEYES,)
+
+    # The list is a convenience: the project opens without it as well.
+    logged = []
+    monkeypatch.setattr("gui_qt.main_window.log_warning", lambda text, *_: logged.append(text))
+    library.software_path.write_text("{", encoding="utf-8")
+    assert window.load_project("ALPHA")
+    qtbot.waitUntil(lambda: bool(logged), timeout=5000)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
+    assert "software_versions.json" in logged[0]
+    assert window.current_context.project_name == "ALPHA" and window.shell_error_label.isHidden()
+    assert library.software_path.read_text(encoding="utf-8") == "{"
 
 
 def test_a_broken_list_file_is_said_in_the_menu(qtbot, tmp_path):

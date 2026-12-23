@@ -5,7 +5,7 @@ Shared by the Qt interface (``gui_qt.i18n``) and the command line
 importing ``gui_qt`` would load the whole interface, which ``easyqc.py
 --help`` and ``--version`` must not do.
 
-The rule (Patterns R2-8): the language the user picked in the main window,
+The rule: the language the user picked in the main window,
 stored in the Qt settings; otherwise the system language, Chinese for a
 Chinese system and English for any other.
 """

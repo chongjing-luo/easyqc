@@ -12,18 +12,13 @@ from PySide6.QtWidgets import QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWi
 from core.table_view_service import TableViewService
 from gui_qt.i18n import LanguageController, translate_ui_text
 from gui_qt.table_workspace import QtTableWorkspace
-from gui_qt.theme import tool_icon
+from gui_qt.theme import CONTROL_SPACING, TABLE_PAGE_MARGINS, tool_icon
 from models.derived_formula import DerivedColumnFormula
 from models.table_view_state import TableViewState
 
 
 class _QtQcResultsTableWorkspace(QtTableWorkspace):
     """Localize only the results presentation over shared Table behavior."""
-
-    def _rebuild_inspector_panels(self) -> None:
-        super()._rebuild_inspector_panels()
-        for index, label in enumerate(("筛选", "排序", "列显示")):
-            self.inspector_tabs.setTabText(index, self._ui_text(label))
 
     def _update_status(self) -> None:
         super()._update_status()
@@ -113,8 +108,8 @@ class QtQcResultsPage(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(8)
+        layout.setContentsMargins(*TABLE_PAGE_MARGINS)
+        layout.setSpacing(CONTROL_SPACING)
 
         self.table_workspace = _QtQcResultsTableWorkspace(
             self.wide_service,

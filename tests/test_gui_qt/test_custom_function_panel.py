@@ -142,7 +142,7 @@ def test_new_function_from_example_saves_name_note_and_code(qtbot, tmp_path):
     card = panel.cards[("new", "")]
     assert card.kind_badge.text() == "未保存"
     assert panel.name_edit.text() == "TONUMBER"
-    assert panel.note_edit.toPlainText().startswith("把带单位的文本转成数字")
+    assert panel.note_edit.toPlainText().startswith("Turn text with units into a number")
     assert panel.delete_button.isHidden()
     assert panel.status_label.text() == "公式中写作 TONUMBER(text) · 逐行"
     panel.trial_edit.setText('"0.35mm"')
@@ -150,13 +150,13 @@ def test_new_function_from_example_saves_name_note_and_code(qtbot, tmp_path):
     assert panel.trial_result.text() == 'TONUMBER("0.35mm") → 0.35'
     panel.trial_edit.setText('"abc"')
     assert not panel.run_trial()
-    assert "ValueError: 没有数字" in panel.trial_result.text()
+    assert "ValueError: no number" in panel.trial_result.text()
 
     with qtbot.waitSignal(panel.functionsChanged):
         qtbot.mouseClick(panel.save_button, Qt.LeftButton)
     (entry,) = templates.custom_function_entries()
     assert (entry.name, entry.mode) == ("TONUMBER", "row")
-    assert entry.note.startswith("把带单位的文本转成数字")
+    assert entry.note.startswith("Turn text with units into a number")
     assert custom_function_registry.get("TONUMBER").summary == entry.note
     assert ("new", "") not in panel.cards
     assert panel.expanded_key == ("custom", "TONUMBER")

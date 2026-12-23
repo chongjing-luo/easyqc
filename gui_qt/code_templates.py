@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal, Slot
-from PySide6.QtGui import QAction, QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -59,6 +59,7 @@ from gui_qt.i18n import (
 )
 from gui_qt.theme import (
     CONTROL_SPACING,
+    code_font,
     segmented_control,
     set_button_role,
     set_label_tone,
@@ -66,6 +67,7 @@ from gui_qt.theme import (
     size_window_to_screen,
 )
 from utils.logger import log_error
+from utils.record_text import english_text
 
 SCOPE_PROJECT = "project"
 SCOPE_INSTALLATION = "installation"
@@ -176,7 +178,7 @@ def _template_errors() -> tuple[type[Exception], ...]:
 
 def _monospace_edit(parent: QWidget, *, read_only: bool) -> QPlainTextEdit:
     edit = QPlainTextEdit(parent)
-    edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+    edit.setFont(code_font())
     edit.setLineWrapMode(QPlainTextEdit.NoWrap)
     edit.setTabStopDistance(edit.fontMetrics().horizontalAdvance(" ") * 4)
     edit.setReadOnly(read_only)
@@ -1108,7 +1110,7 @@ class CodeEditor(QWidget):
             constants = dict(self._constants() or {})
         except Exception as exc:  # noqa: BLE001 - the failure is shown and logged
             log_error(
-                f"读取常量失败: {type(exc).__name__}: {exc}",
+                f"Constants were not read: {type(exc).__name__}: {english_text(exc)}",
                 type(self).__name__,
                 show_popup=False,
             )

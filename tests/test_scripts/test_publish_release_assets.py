@@ -18,7 +18,7 @@ import urllib.parse
 
 import pytest
 
-from scripts import publish_release_assets as publisher
+import publish_release_assets as publisher
 
 VERSION = "1.4.1"
 TAG = f"v{VERSION}"

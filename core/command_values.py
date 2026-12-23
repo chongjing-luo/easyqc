@@ -1,0 +1,450 @@
+"""Put list values into a command so that they stay values.
+
+A command template belongs to the person who wrote it; the QC list is data,
+often from somebody else. Pasted as it is, a cell such as ``a; rm -rf x``
+would be run by the Shell, and a harmless one such as ``T1 (1).nii.gz`` or
+``it's.nii`` would break the command. The functions here follow the quotes of
+the template and escape a list value for the place it lands in:
+
+* :func:`fill_shell`: a command for ``sh`` or ``cmd.exe``;
+* :func:`fill_direct`: a command EasyQC splits into arguments itself;
+* :func:`fill_script`: the Python text of a ``SCRIPT`` command.
+
+Left alone on purpose:
+
+* **Constants** (names outside ``data``) are written by the same people as
+  the commands and may hold several words, options or ``$HOME``. Only inside a
+  Python string of a script are they escaped too: ``"C:\\new"`` would
+  otherwise mean a line break.
+* **Spaces and wildcards** in a list value. A column may hold several options
+  or a pattern such as ``run-*.nii.gz``; quote the placeholder to keep a value
+  with spaces together: ``"{path}"``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Collection, Mapping
+from typing import Any
+
+PLACEHOLDER = re.compile(
+    r"\$\{(?P<dollar_brace>\w+)\}"
+    r"|\{(?P<brace>\w+)\}"
+    r"|\$(?P<bare>\w+)"
+)
+
+PLAIN = "plain"
+SINGLE = "single"
+DOUBLE = "double"
+ANSI = "ansi"  # bash's $'...'
+COMMENT = "comment"
+_BACKTICK = "backtick"
+_PAREN = "paren"
+
+_SHELL_SPECIAL = re.compile(r"[;&|<>()$`\"'\\]")
+_DOUBLE_SPECIAL = re.compile(r"[$`\"\\]")
+_WORD_START = re.compile(r"[\s;&|()]")
+_HEREDOC = re.compile(r"<<(?P<dash>-?)[ \t]*(?P<quote>['\"\\]?)(?P<name>\w+)['\"]?")
+_PLAIN_TOKEN = re.compile(r"[\w.+-]*\Z")
+
+
+def _name(match: re.Match[str]) -> str:
+    return match.group("dollar_brace") or match.group("brace") or match.group("bare")
+
+
+def _fill(
+    template: str,
+    variables: Mapping[str, Any],
+    data: Collection[str],
+    scanner: "_ShellScanner | _SplitScanner | _CmdScanner | _PythonScanner",
+    escape: Callable[[str, bool], str],
+) -> str:
+    """Replace every known name once; ``escape`` sees where the scanner is.
+
+    What ``escape`` returns unchanged is template text as far as the scanner
+    is concerned (a constant with quotes of its own); the rest is one value.
+    """
+
+    result: list[str] = []
+    position = 0
+    for match in PLACEHOLDER.finditer(template):
+        name = _name(match)
+        if name not in variables:
+            continue
+        literal = template[position : match.start()]
+        scanner.read(literal)
+        result.append(literal)
+        value, is_data = str(variables[name]), name in data
+        filled = escape(value, is_data)
+        result.append(filled)
+        if filled == value and not is_data:
+            scanner.read(value)
+        else:
+            scanner.value_read()
+        position = match.end()
+    result.append(template[position:])
+    return "".join(result)
+
+
+# --- sh ---------------------------------------------------------------------
+
+
+class _ShellScanner:
+    """Where in the quoting of a POSIX shell command the text has got to."""
+
+    def __init__(self) -> None:
+        self.stack = [PLAIN]
+        self.escaped = False  # a backslash waits for its character
+        self.previous = "\n"
+        self.heredocs: list[tuple[str, bool, bool]] = []
+        self.heredoc: tuple[str, bool, bool] | None = None
+        self.line = ""
+
+    @property
+    def context(self) -> str:
+        top = self.stack[-1]
+        return PLAIN if top in {_BACKTICK, _PAREN} else top
+
+    def value_read(self) -> None:
+        self.escaped = False
+        self.previous = "x"
+        self.line += "x"
+
+    def read(self, text: str) -> None:
+        index = 0
+        while index < len(text):
+            index = self._one(text, index)
+
+    def _one(self, text: str, index: int) -> int:
+        character = text[index]
+        if self.heredoc is not None:
+            if character != "\n":
+                self.line += character
+                return index + 1
+            name, dash, _quoted = self.heredoc
+            if (self.line.lstrip("\t") if dash else self.line) == name:
+                self.heredoc = self.heredocs.pop(0) if self.heredocs else None
+            self.line = ""
+            self.previous = "\n"
+            return index + 1
+        if self.escaped:
+            self.escaped = False
+            self.previous = "x"
+            return index + 1
+        context = self.context
+        if context == COMMENT:
+            if character == "\n":
+                self.stack.pop()
+                self._line_end()
+            return index + 1
+        if context == SINGLE:
+            if character == "'":
+                self.stack.pop()
+            self.previous = "x"
+            return index + 1
+        if context == ANSI:
+            if character == "\\":
+                self.escaped = True
+            elif character == "'":
+                self.stack.pop()
+            self.previous = "x"
+            return index + 1
+        if character == "\\":
+            self.escaped = True
+            return index + 1
+        if character == "`":
+            if self.stack[-1] == _BACKTICK:
+                self.stack.pop()
+            elif _BACKTICK in self.stack:
+                del self.stack[self.stack.index(_BACKTICK) :]
+            else:
+                self.stack.append(_BACKTICK)
+            self.previous = "`"
+            return index + 1
+        if text.startswith("$(", index):
+            self.stack.append(_PAREN)
+            self.previous = "("
+            return index + 2
+        if context == DOUBLE:
+            if character == '"':
+                self.stack.pop()
+            self.previous = "x"
+            return index + 1
+        # Plain text, also inside $( ) and backticks.
+        if character == '"':
+            self.stack.append(DOUBLE)
+        elif text.startswith("$'", index):
+            self.stack.append(ANSI)
+            return index + 2
+        elif character == "'":
+            self.stack.append(SINGLE)
+        elif character == "(":
+            self.stack.append(_PAREN)
+        elif character == ")" and self.stack[-1] == _PAREN:
+            self.stack.pop()
+        elif character == "#" and _WORD_START.match(self.previous):
+            self.stack.append(COMMENT)
+        elif character == "<" and not text.startswith("<<<", index):
+            found = _HEREDOC.match(text, index)
+            if found:
+                self.heredocs.append(
+                    (found["name"], bool(found["dash"]), bool(found["quote"]))
+                )
+                self.previous = "x"
+                return found.end()
+        elif text.startswith("<<<", index):
+            self.previous = "<"
+            return index + 3
+        elif character == "\n":
+            self._line_end()
+        self.previous = character
+        return index + 1
+
+    def _line_end(self) -> None:
+        self.previous = "\n"
+        if self.heredocs:
+            self.heredoc = self.heredocs.pop(0)
+            self.line = ""
+
+
+def _escape_sh(scanner: _ShellScanner, value: str) -> str:
+    def backslash(match: re.Match[str]) -> str:
+        return "\\" + match.group()
+
+    if scanner.heredoc is not None:
+        # Between <<END and END: only $, ` and \ mean anything, and with
+        # <<'END' nothing does. A line of the value may look like the END.
+        text = value.replace("\n", " ")
+        return text if scanner.heredoc[2] else re.sub(r"[$`\\]", backslash, text)
+    context = scanner.context
+    if context == COMMENT:
+        return value.replace("\n", " ")
+    if context == SINGLE:
+        return value.replace("'", "'\\''")
+    if context == ANSI:
+        return value.replace("\\", "\\\\").replace("'", "\\'")
+    if context == DOUBLE:
+        text = _DOUBLE_SPECIAL.sub(backslash, value)
+    else:
+        text = _SHELL_SPECIAL.sub(backslash, value).replace("\n", "'\n'")
+        if text.startswith("#") and _WORD_START.match(scanner.previous):
+            text = "\\" + text
+    if scanner.escaped and text.startswith("\\"):
+        text = text[1:]  # the template's own backslash escapes this one
+    return text
+
+
+# --- EasyQC's own splitting (shlex) ------------------------------------------
+
+
+class _SplitScanner:
+    """Where in the quoting of :func:`shlex.split` the text has got to."""
+
+    def __init__(self) -> None:
+        self.context = PLAIN
+        self.escaped = False
+
+    def value_read(self) -> None:
+        self.escaped = False
+
+    def read(self, text: str) -> None:
+        for character in text:
+            if self.escaped:
+                self.escaped = False
+            elif character == "\\" and self.context != SINGLE:
+                self.escaped = True
+            elif self.context == PLAIN:
+                self.context = {"'": SINGLE, '"': DOUBLE}.get(character, PLAIN)
+            elif character == ("'" if self.context == SINGLE else '"'):
+                self.context = PLAIN
+
+
+def _escape_split(scanner: _SplitScanner, value: str) -> str:
+    if scanner.context == SINGLE:
+        return value.replace("'", "'\\''")
+    special = r"[\"\\]" if scanner.context == DOUBLE else r"[\"'\\]"
+    text = re.sub(special, lambda match: "\\" + match.group(), value)
+    return text[1:] if scanner.escaped and text.startswith("\\") else text
+
+
+# --- cmd.exe ----------------------------------------------------------------
+
+
+class _CmdScanner:
+    """Whether a cmd.exe command is inside double quotes."""
+
+    def __init__(self) -> None:
+        self.quoted = False
+        self.escaped = False
+
+    def value_read(self) -> None:
+        self.escaped = False
+
+    def read(self, text: str) -> None:
+        for character in text:
+            if self.escaped:
+                self.escaped = False
+            elif character == '"':
+                self.quoted = not self.quoted
+            elif character == "^" and not self.quoted:
+                self.escaped = True
+
+
+def _escape_cmd(scanner: _CmdScanner, value: str) -> str:
+    text = re.sub(r"[\r\n]+", " ", value)
+    if scanner.quoted:
+        return text.replace('"', '""')
+    text = re.sub(r"[&|<>()^\"]", lambda match: "^" + match.group(), text)
+    return text[1:] if scanner.escaped and text.startswith("^") else text
+
+
+# --- Python -----------------------------------------------------------------
+
+
+class _PythonScanner:
+    """Whether Python text is inside a string literal or a comment, and which."""
+
+    def __init__(self) -> None:
+        self.quote = ""
+        self.prefix = ""
+        self.comment = False
+        self.escaped = False
+        self.word = ""
+
+    def value_read(self) -> None:
+        self.escaped = False
+        self.word = ""
+
+    def read(self, text: str) -> None:
+        index = 0
+        while index < len(text):
+            character = text[index]
+            if self.comment:
+                self.comment = character != "\n"
+                index += 1
+            elif self.quote:
+                if self.escaped:
+                    self.escaped = False
+                    index += 1
+                elif character == "\\":
+                    self.escaped = True
+                    index += 1
+                elif text.startswith(self.quote, index):
+                    index += len(self.quote)
+                    self.quote = ""
+                    self.word = ""
+                elif character == "\n" and len(self.quote) == 1:
+                    self.quote = ""  # an unclosed string: the line is an error
+                    index += 1
+                else:
+                    index += 1
+            elif character == "#":
+                self.comment = True
+                index += 1
+            elif character in "\"'":
+                triple = character * 3
+                self.quote = triple if text.startswith(triple, index) else character
+                self.prefix = self.word.lower() if len(self.word) <= 2 else ""
+                index += len(self.quote)
+            else:
+                self.word = self.word + character if character.isalnum() or character == "_" else ""
+                index += 1
+
+
+class ScriptValueError(ValueError):
+    """A value that the place it is put in cannot hold."""
+
+
+def _escape_python(scanner: _PythonScanner, value: str, is_data: bool) -> str:
+    if scanner.comment:
+        return re.sub(r"[\r\n]+", " ", value)
+    if not scanner.quote:
+        # Bare in the code: a number or a name stays as it is, other list
+        # values become a string of their own.
+        return value if not is_data or _PLAIN_TOKEN.match(value) else repr(value)
+    quote = scanner.quote[0]
+    if "r" in scanner.prefix:
+        if quote in value or "\n" in value:
+            raise ScriptValueError(
+                f'值 {value} 里有引号或换行，不能放进 r"…" 字符串；请去掉引号前的 r'
+            )
+        text = value
+    else:
+        text = (
+            value.replace("\\", "\\\\").replace(quote, "\\" + quote)
+            .replace("\n", "\\n").replace("\r", "\\r")
+        )
+        if scanner.escaped and text.startswith("\\"):
+            text = text[1:]
+    return text.replace("{", "{{").replace("}", "}}") if "f" in scanner.prefix else text
+
+
+# --- Public -----------------------------------------------------------------
+
+
+def fill_shell(
+    template: str,
+    variables: Mapping[str, Any],
+    data: Collection[str],
+    *,
+    windows: bool = False,
+) -> str:
+    """A Shell command with its placeholders filled; ``data`` are list columns."""
+
+    if windows:
+        cmd = _CmdScanner()
+        return _fill(
+            template, variables, data, cmd,
+            lambda value, is_data: _escape_cmd(cmd, value) if is_data else value,
+        )
+    shell = _ShellScanner()
+    return _fill(
+        template, variables, data, shell,
+        lambda value, is_data: _escape_sh(shell, value) if is_data else value,
+    )
+
+
+def fill_direct(
+    template: str,
+    variables: Mapping[str, Any],
+    data: Collection[str],
+    *,
+    windows: bool = False,
+) -> str:
+    """A command EasyQC splits itself: only quotes and backslashes matter.
+
+    On Windows a backslash is an ordinary character of a path and a file name
+    cannot hold a double quote, so there is nothing to escape.
+    """
+
+    scanner = _SplitScanner()
+    return _fill(
+        template, variables, data, scanner,
+        lambda value, is_data: (
+            _escape_split(scanner, value) if is_data and not windows else value
+        ),
+    )
+
+
+def fill_script(
+    template: str, variables: Mapping[str, Any], data: Collection[str],
+) -> str:
+    """The Python text of a script with its placeholders filled.
+
+    Inside a string literal every value is escaped, constants as well.
+    """
+
+    scanner = _PythonScanner()
+    return _fill(
+        template, variables, data, scanner,
+        lambda value, is_data: _escape_python(scanner, value, is_data),
+    )
+
+
+__all__ = [
+    "PLACEHOLDER",
+    "ScriptValueError",
+    "fill_direct",
+    "fill_script",
+    "fill_shell",
+]

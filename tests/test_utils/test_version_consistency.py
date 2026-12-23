@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import utils
-from scripts.build_native_installer import read_product_version
+from build_native_installer import read_product_version
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]

@@ -1,4 +1,4 @@
-"""The rater can be entered right where QC start asks for it (R2-10b)."""
+"""The rater can be entered right where QC start asks for it."""
 
 from __future__ import annotations
 

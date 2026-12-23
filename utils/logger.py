@@ -234,7 +234,7 @@ class EasyQCLogger:
         )
 
         self._initialized = True
-        self.info("EasyQC日志系统初始化完成")
+        self.info("EasyQC logging started")
         if warning_message is not None:
             self.warning(warning_message, "Logger")
     
@@ -254,28 +254,28 @@ class EasyQCLogger:
         """记录错误信息"""
         self._log(logging.ERROR, message, module)
         if show_popup:
-            self.show_error_popup("错误", message)
+            self.show_error_popup("Error", message)
     
     def critical(self, message: str, module: str = None, show_popup: bool = True):
         """记录严重错误信息"""
         self._log(logging.CRITICAL, message, module)
         if show_popup:
-            self.show_error_popup("严重错误", message)
+            self.show_error_popup("Critical error", message)
     
     def exception(self, message: str, module: str = None, show_popup: bool = True):
         """记录异常信息（包含堆栈跟踪）"""
         exc_info = sys.exc_info()
         if exc_info[0] is not None:
             tb_str = ''.join(traceback.format_exception(*exc_info))
-            full_message = f"{message}\n异常详情:\n{tb_str}"
+            full_message = f"{message}\n{tb_str}"
             self._log(logging.ERROR, full_message, module)
             
             if show_popup:
                 # 弹窗只显示简化的错误信息
                 error_type = exc_info[0].__name__
-                error_msg = str(exc_info[1]) if exc_info[1] else "未知错误"
-                popup_message = f"{message}\n\n错误类型: {error_type}\n错误信息: {error_msg}"
-                self.show_error_popup("异常错误", popup_message)
+                error_msg = str(exc_info[1]) if exc_info[1] else "unknown"
+                popup_message = f"{message}\n\n{error_type}: {error_msg}"
+                self.show_error_popup("Exception", popup_message)
         else:
             self.error(message, module, show_popup)
     
@@ -315,17 +315,17 @@ class EasyQCLogger:
         kwargs = kwargs or {}
         args_text = [repr(arg) for arg in args]
         args_text.extend([f"{key}={value!r}" for key, value in kwargs.items()])
-        message = f"调用函数: {func_name}({', '.join(args_text)})"
+        message = f"Call: {func_name}({', '.join(args_text)})"
         self.debug(message, module)
     
     def log_function_result(self, func_name: str, result: Any, module: str = None):
         """记录函数返回结果"""
-        message = f"函数 {func_name} 返回: {result}"
+        message = f"Return: {func_name}: {result}"
         self.debug(message, module)
     
     def log_file_operation(self, operation: str, file_path: str, module: str = None):
         """记录文件操作"""
-        message = f"文件操作: {operation} - {file_path}"
+        message = f"File: {operation} - {file_path}"
         self.info(message, module)
     
     def get_log_file_path(self) -> str | None:
@@ -342,9 +342,9 @@ class EasyQCLogger:
                 file_time = datetime.fromtimestamp(log_file.stat().st_mtime)
                 if (current_time - file_time).days > days:
                     log_file.unlink()
-                    self.info(f"删除旧日志文件: {log_file.name}")
+                    self.info(f"Old log file removed: {log_file.name}")
         except OSError as e:
-            self.warning(f"清理旧日志文件时发生错误: {e}")
+            self.warning(f"Old log files were not removed: {e}")
 
 # 全局日志器实例
 logger = EasyQCLogger()
@@ -367,7 +367,7 @@ def log_warning(message: str, module: str = None, show_popup: bool = False):
     """记录警告信息"""
     logger.warning(message, module)
     if show_popup:
-        logger.show_warning_popup("警告", message)
+        logger.show_warning_popup("Warning", message)
 
 def log_error(message: str, module: str = None, show_popup: bool = True):
     """记录错误信息"""
@@ -381,17 +381,17 @@ def log_exception(message: str, module: str = None, show_popup: bool = True):
     """记录异常信息"""
     logger.exception(message, module, show_popup)
 
-def show_success_message(message: str, title: str = "成功"):
+def show_success_message(message: str, title: str = "Done"):
     """显示成功消息"""
-    logger.info(f"成功: {message}")
+    logger.info(f"Done: {message}")
     logger.show_info_popup(title, message)
 
-def show_error_message(message: str, title: str = "错误"):
+def show_error_message(message: str, title: str = "Error"):
     """显示错误消息"""
     logger.error(message, show_popup=False)
     logger.show_error_popup(title, message)
 
-def show_warning_message(message: str, title: str = "警告"):
+def show_warning_message(message: str, title: str = "Warning"):
     """显示警告消息"""
     logger.warning(message)
     logger.show_warning_popup(title, message)
@@ -410,10 +410,10 @@ def log_function(module: str = None):
             try:
                 logger.log_function_call(func_name, module, args=args, kwargs=kwargs)
                 result = func(*args, **kwargs)
-                logger.log_function_result(func_name, "成功", module)
+                logger.log_function_result(func_name, "ok", module)
                 return result
             except Exception as e:
-                logger.exception(f"函数 {func_name} 执行失败: {str(e)}", module)
+                logger.exception(f"Failed: {func_name}: {str(e)}", module)
                 raise
         return wrapper
     return decorator
@@ -429,13 +429,13 @@ class LogContext:
     
     def __enter__(self):
         self.start_time = datetime.now()
-        logger.info(f"开始执行: {self.operation}", self.module)
+        logger.info(f"Started: {self.operation}", self.module)
         return self
     
     def __exit__(self, exc_type, exc_val, exc_tb):
         duration = datetime.now() - self.start_time
         if exc_type is None:
-            logger.info(f"完成执行: {self.operation} (耗时: {duration.total_seconds():.2f}秒)", self.module)
+            logger.info(f"Finished: {self.operation} ({duration.total_seconds():.2f} s)", self.module)
         else:
-            logger.exception(f"执行失败: {self.operation} (耗时: {duration.total_seconds():.2f}秒)", self.module)
+            logger.exception(f"Failed: {self.operation} ({duration.total_seconds():.2f} s)", self.module)
         return False  # 不抑制异常

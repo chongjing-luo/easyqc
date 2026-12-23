@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 from core.command_output import (
     CommandOutputBatch,
@@ -20,8 +20,16 @@ from core.command_output import (
     CommandOutputJournal,
     ViewerExecutionContext,
 )
+from core.command_values import (
+    PLACEHOLDER,
+    ScriptValueError,
+    fill_direct,
+    fill_script,
+    fill_shell,
+)
 from core.terminal_environment import COMMAND_WAIT, terminal_environment
 from utils.logger import log_error
+from utils.record_text import english_text
 
 
 class CodeExecutorError(Exception):
@@ -540,13 +548,7 @@ class CodeExecutor:
     # Expand known EasyQC variables in one pass. Unknown names in all three
     # supported forms remain literal, allowing the selected command interpreter
     # to handle Shell-local/environment variables without a separate escape.
-    _BRACE_PLACEHOLDER = re.compile(r"\$\{(\w+)\}|\{(\w+)\}")
-    _BARE_DOLLAR = re.compile(r"\$(\w+)")
-    _PLACEHOLDER = re.compile(
-        r"\$\{(?P<dollar_brace>\w+)\}"
-        r"|\{(?P<brace>\w+)\}"
-        r"|\$(?P<bare>\w+)"
-    )
+    _PLACEHOLDER = PLACEHOLDER
 
     def parse_template(self, template: str, variables: Mapping[str, Any]) -> str:
         """Replace known names once, preserving unknown tokens exactly.
@@ -573,8 +575,16 @@ class CodeExecutor:
         self,
         template: str,
         variables: Mapping[str, Any],
+        *,
+        data: Collection[str] = (),
+        shell: bool = False,
     ) -> tuple[str, dict[int, str]]:
         """Expand one viewer template into an ordered, explicit command plan.
+
+        ``data`` names the variables that are list columns, not constants:
+        their values are escaped for the place they land in, so that a cell
+        can neither run a command of its own (``shell``) nor break the quotes
+        (:mod:`core.command_values`).
 
         Structure comes from the raw template only: the SCRIPT, MULTICMD
         keywords and ";|" separators are located before variable
@@ -584,21 +594,25 @@ class CodeExecutor:
         keeps its keyword because execution recognises it by token.
         """
 
+        windows = self.system == "Windows"
         if _is_script_template(template):
             header, _, body = template.strip().partition("\n")
             viewer_text = header[len(_SCRIPT_KEYWORD):].strip()
-            carrier = (
-                f"{_SCRIPT_KEYWORD} {self.parse_template(viewer_text, variables)}"
-                f"\n{self.parse_template(body, variables)}"
-            )
+            viewer = fill_direct(viewer_text, variables, data, windows=windows)
+            try:
+                script = fill_script(body, variables, data)
+            except ScriptValueError as exc:
+                raise CodeExecutorError(str(exc)) from exc
+            carrier = f"{_SCRIPT_KEYWORD} {viewer}\n{script}"
             return carrier, {0: carrier}
+        fill = fill_shell if shell else fill_direct
         parts = split_multicmd_template(template)
         if parts is None:
-            rendered = self.parse_template(template, variables)
+            rendered = fill(template, variables, data, windows=windows)
             return rendered, {0: rendered}
         prefix_text, command_text = parts
         segments = split_multicmd_segments(command_text)
-        rendered_prefix = self.parse_template(prefix_text, variables).strip()
+        rendered_prefix = fill(prefix_text, variables, data, windows=windows).strip()
         prefix = ""
         if rendered_prefix:
             prefix = (
@@ -607,7 +621,7 @@ class CodeExecutor:
                 else f"{rendered_prefix};"
             )
         commands = [
-            f"{prefix}{self.parse_template(segment, variables)}"
+            f"{prefix}{fill(segment, variables, data, windows=windows)}"
             for segment in segments
         ]
         return _MULTICMD_SEPARATOR.join(commands), {
@@ -624,10 +638,9 @@ class CodeExecutor:
             if found:
                 # 保存时已弹框确认过的配置可以执行；这里只留日志线索，
                 # 分隔符按字面参数传给程序（与确认前的旧行为一致）。
+                shown = ", ".join("newline" if item == "换行" else item for item in found)
                 log_error(
-                    "警告：直接执行按字面参数传递 Shell 分隔符 "
-                    + "、".join(found)
-                    + f"：{command}",
+                    f"Direct execution passes Shell separators literally ({shown}): {command}",
                     "CodeExecutor",
                     show_popup=False,
                 )
@@ -866,7 +879,7 @@ class CodeExecutor:
                 temp_file.unlink(missing_ok=True)
             except Exception as exc:
                 log_error(
-                    f"viewer 临时文件清理失败: {temp_file}: {exc}",
+                    f"Temporary viewer file was not removed: {temp_file}: {exc}",
                     "CodeExecutor",
                     show_popup=False,
                 )
@@ -1007,7 +1020,7 @@ class CodeExecutor:
             )
         except OSError as exc:
             log_error(
-                f"命令运行失败: {command_label}: {exc}",
+                f"Command did not run: {command_label}: {exc}",
                 "CodeExecutor",
                 show_popup=False,
             )
@@ -1119,7 +1132,7 @@ class CodeExecutor:
                 f"命令启动失败: {command_label}: {exc}",
             )
             log_error(
-                f"viewer 启动失败: {command_label}: {exc}",
+                f"Viewer did not start: {command_label}: {exc}",
                 "CodeExecutor",
                 show_popup=False,
             )
@@ -1183,7 +1196,7 @@ class CodeExecutor:
                 command_label,
                 returncode,
             )
-            log_error(message, "CodeExecutor", show_popup=False)
+            log_error(english_text(message), "CodeExecutor", show_popup=False)
             self._forget_process(process)
             failures.append(message)
         if failures:
@@ -1523,10 +1536,12 @@ class CodeExecutor:
                         "<viewer>",
                     )
                     log_error(
-                        self._startup_failure_message(
-                            process,
-                            command_label,
-                            returncode,
+                        english_text(
+                            self._startup_failure_message(
+                                process,
+                                command_label,
+                                returncode,
+                            )
                         ),
                         "CodeExecutor",
                         show_popup=False,
@@ -1563,8 +1578,8 @@ class CodeExecutor:
                 # Said out loud, once per stop: what the command started may
                 # still run after only its own process was ended.
                 log_error(
-                    "无法结束进程树，只结束了直接子进程 "
-                    f"(PID {process.pid}): {tree_stop_error}",
+                    "The process tree was not stopped, only the process itself "
+                    f"(PID {process.pid}): {english_text(tree_stop_error)}",
                     "CodeExecutor",
                     show_popup=False,
                 )
@@ -1584,17 +1599,18 @@ class CodeExecutor:
                 return True
             except Exception as recovery_exc:
                 log_error(
-                    "viewer 进程清理失败 "
+                    "Viewer process was not cleaned up "
                     f"(PID {getattr(process, 'pid', '?')}): "
-                    f"{recovery_exc}",
+                    f"{english_text(recovery_exc)}",
                     "CodeExecutor",
                     show_popup=False,
                 )
                 return False
         except Exception as exc:
             log_error(
-                f"viewer 进程清理失败 (PID {getattr(process, 'pid', '?')}): "
-                f"{exc}",
+                "Viewer process was not cleaned up "
+                f"(PID {getattr(process, 'pid', '?')}): "
+                f"{english_text(exc)}",
                 "CodeExecutor",
                 show_popup=False,
             )
@@ -1612,8 +1628,7 @@ class CodeExecutor:
                 for process in self.current_processes
             ]
             raise CodeExecutorError(
-                "viewer process cleanup is incomplete for PID(s): "
-                f"{process_ids!r}"
+                f"还有查看器进程没有结束，PID: {process_ids!r}"
             )
         if self._command_output_journal is not None:
             self._command_output_journal.close()
@@ -1643,13 +1658,4 @@ def validate_template_columns(code: str, available_columns: set[str]) -> list[st
     a name in ${var}/{var}/$var may intentionally belong to the Shell rather
     than EasyQC. Shell command substitutions such as $(mktemp) are not names.
     """
-    referenced: set[str] = set()
-    for match in CodeExecutor._BRACE_PLACEHOLDER.finditer(code):
-        name = match.group(1) or match.group(2)
-        if name:
-            referenced.add(name)
-    for match in CodeExecutor._BARE_DOLLAR.finditer(code):
-        referenced.add(match.group(1))
-
-    missing = referenced - set(available_columns)
-    return sorted(missing)
+    return sorted(template_variable_names(code) - set(available_columns))

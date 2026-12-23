@@ -47,10 +47,10 @@ def _entries(service, journal):
 
 def test_constant_changes_are_recorded(setup):
     service, journal, _projects = setup
-    service.add_constant("DATA_DIR", "/data/demo")
-    service.update_constant("DATA_DIR", "DATA_DIR", "/data/demo")  # no change → no entry
-    service.update_constant("DATA_DIR", "DATA_DIR", "/mnt/demo")
-    service.update_constant("DATA_DIR", "ROOT", "/mnt/demo")
+    service.add_constant("DATA_DIR", "/data/study")
+    service.update_constant("DATA_DIR", "DATA_DIR", "/data/study")  # no change → no entry
+    service.update_constant("DATA_DIR", "DATA_DIR", "/mnt/study")
+    service.update_constant("DATA_DIR", "ROOT", "/mnt/study")
     service.add_constant("THRESHOLDS", {"fd": 0.5})
     assert service.delete_constant("THRESHOLDS")
     assert not service.delete_constant("MISSING")
@@ -64,8 +64,8 @@ def test_constant_changes_are_recorded(setup):
         ("constant.delete", "THRESHOLDS"),
     ]
     assert all(entry.auto and entry.author == "lcj" for entry in entries)
-    assert entries[0].text == "Value: /data/demo"
-    assert entries[1].text == "Value: /data/demo → /mnt/demo"
+    assert entries[0].text == "Value: /data/study"
+    assert entries[1].text == "Value: /data/study → /mnt/study"
     assert entries[2].text == "Renamed: DATA_DIR → ROOT"
     assert entries[3].text == 'Value: {"fd": 0.5}'
     assert entries[4].text == 'Previous value: {"fd": 0.5}'

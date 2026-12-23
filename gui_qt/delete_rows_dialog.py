@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.independent_windows import make_independent
 from gui_qt.filter_panel import FilterPanel
-from gui_qt.theme import set_button_role
+from gui_qt.theme import DIALOG_MARGINS, set_button_role
 from models.table_view_state import ColumnProfile, FilterExpression
 
 
@@ -39,6 +39,8 @@ class DeleteRowsDialog(QDialog):
         self._delete_pending = False
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*DIALOG_MARGINS)
+        layout.setSpacing(12)
         warning = QLabel(
             "设置要删除行必须满足的条件。空条件不能执行删除。",
             self,

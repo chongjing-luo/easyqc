@@ -1,0 +1,53 @@
+# 开发
+
+提交、分支和发布的规则在 [CONTRIBUTING.md](../.github/CONTRIBUTING.md)，打包在 [packaging/README.md](../packaging/README.md)。
+
+## 源码布局
+
+```text
+easyqc/
+├── easyqc.py           入口：图形界面和命令行
+├── setup.sh、start.sh   从源码安装和启动
+├── core/               业务逻辑，不依赖 Qt
+├── models/             数据模型（dataclass）
+├── gui_qt/             图形界面（PySide6/Qt Widgets），唯一的一套界面
+├── utils/              文件、校验、日志等工具
+├── docs/manual/        用户手册，也是软件里“说明文档”窗口的内容
+├── packaging/          打包
+├── scripts/            维护用的小工具
+├── tests/              pytest
+└── userdata/           运行后才有：项目列表、模板和设置，git 忽略
+```
+
+依赖方向是 `gui_qt → core → models`、`core → utils`，不能反过来，`tests/test_architecture` 会检查。
+
+根目录没有 `__init__.py`：`easyqc.py` 启动时把根目录放进 `sys.path`，再用 `from core.X` 这样的方式导入。所以总是运行根目录的 `python easyqc.py`，不支持 `pip install`。
+
+**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.7 节](manual/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.0 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
+
+## 测试
+
+```bash
+pip install -r tests/requirements.txt
+python scripts/run_test_matrix.py          # 完整测试：不依赖界面的和 Qt 的分成两个进程
+python -m pytest tests/test_core/          # 只跑一部分
+```
+
+## 几个约定
+
+- **数据**：只用 JSON 和 CSV，先写临时文件再替换。评分文件是事实，结果表每次重建。文件格式见用户手册 [9.5、9.6 节](manual/09-mechanisms.md)。
+- **出错要说出来**：不静默退回，不吞异常。
+- **命令**：外部软件只通过 `core/code_executor.py` 启动。
+- **公式**：封闭语法，解析器无法表示任意代码，不用 `eval`。只保存算出来的值，公式原文记进工作日志。
+- **表格**：对完整数据筛选和排序，结果只保存行的位置；界面一次只取一页。
+- **语言**：界面和说明中英文可切换，每句中文界面文字都要有英文（`gui_qt/i18n.py`、`i18n_sources.py`）；写进文件的内容一律英文。
+
+## 说明文档
+
+窗口和 GitHub 看到的是同一份 Markdown，没有副本。
+
+- `docs/manual/README.md`、`README.en.md` 是目录，也是窗口左侧的导航：每个二级标题一组，以链接开头的列表项是一页。
+- 部分用“一、二、三”编号，章从 1 起连续，节是“章.节”，文件名以两位章号开头。根目录的 README 不编号，窗口给它补上第 1 章的编号。测试会检查断号和失效的链接。
+- 加一章：写好文件，在目录里加一行。英文版的文件名是 `X.en.md`。
+- 指向手册以外文件的链接，在窗口里点开时转到 GitHub。
+- 第 13 章的函数表由 `scripts/generate_manual_formula_reference.py` 生成。

@@ -18,19 +18,23 @@ from core.code_executor import CodeExecutor
 from core.command_output import ViewerExecutionContext
 from core.configuration_service import ConfigurationError, ConfigurationService
 from core.event_bus import EventBus
+from core.module_progress import ModuleProgress, module_progress
 from core.module_filter import (
     normalize_module_filter,
     resolve_module_filter_identities,
 )
 from core.qc_workflow_service import QUEUE_TAG_SEPARATOR, QcWorkflowService
+from core.rating_history import read_history
 from core.rating_identity import (
+    RatingIdentity,
     RatingIdentityError,
+    canonical_rating_path,
     validate_easyqcid,
     validate_module_name,
     validate_rater,
     validate_rating_identity,
 )
-from core.rating_service import LoadedRatingsState, RatingService
+from core.rating_service import LoadedRatingsState, RatingRecordCache, RatingService
 from core.project_service import PreparedProjectLoad, Project, ProjectService
 from core.table_service import TABLE_ALL
 from utils.file_utils import FileUtils
@@ -80,6 +84,8 @@ class ProjectContextSnapshot:
     # code and module filters read: the list's columns plus them.
     association_columns: tuple[str, ...] = ()
     module_table: pd.DataFrame | None = None
+    # Entries and rated entries of each module, for the project overview.
+    module_progress: tuple[ModuleProgress, ...] = ()
 
     def __post_init__(self) -> None:
         # Without associated columns the list itself is the module table.
@@ -116,6 +122,7 @@ class PreparedProjectContext:
     association_sources: Mapping[str, tuple[AssociationSource, ...]] = field(default_factory=dict)
     association_columns: tuple[str, ...] = ()
     module_table: pd.DataFrame | None = None
+    module_progress: tuple[ModuleProgress, ...] = ()
     load_warnings: tuple[str, ...] = ()
 
 
@@ -172,6 +179,7 @@ class ProjectContextService:
         self._identity: tuple[str, Path] | None = None
         self._rating_state_lock = threading.Lock()
         self._rating_state_cache: tuple[tuple, LoadedRatingsState] | None = None
+        self._rating_record_cache = RatingRecordCache()
         self._context_revision = 0
         self._view_revision = 0
 
@@ -301,7 +309,7 @@ class ProjectContextService:
             subjects=subjects,
             constants=deepcopy(prepared.constants),
             modules=tuple(deepcopy(prepared.modules)),
-            ratings=tuple(deepcopy(prepared.ratings)),
+            ratings=prepared.ratings,
             rating_positions_by_easyqcid=prepared.rating_positions_by_easyqcid,
             table_view_service=prepared.table_view_service,
             long_results_table_view_service=(
@@ -311,6 +319,7 @@ class ProjectContextService:
             association_sources=prepared.association_sources,
             association_columns=prepared.association_columns,
             module_table=module_table,
+            module_progress=prepared.module_progress,
             load_warnings=prepared.load_warnings,
         )
 
@@ -334,7 +343,10 @@ class ProjectContextService:
             subjects = pd.DataFrame(columns=["easyqcid"])
         subjects = self._validate_subjects(subjects, constants)
         loaded_ratings = self._load_rating_state(project, subjects)
-        ratings = tuple(deepcopy(loaded_ratings.ratings))
+        # Shared with the cached state, not copied: ratings are only read here
+        # (a session on an old rating copies its payload), and copying all of
+        # them took longer than loading them.
+        ratings = tuple(loaded_ratings.ratings)
         table_source = self._professional_table_source(subjects, loaded_ratings.qctable)
         long_results = RatingService.attach_master_columns_to_long(
             RatingService.professional_long_results(
@@ -387,6 +399,7 @@ class ProjectContextService:
             # Module code and module filters read these columns too: joined
             # onto the list once here, for every module that reads them.
             association_values = values_by_identity
+        module_table = module_variable_table(subjects, association_values)
         return PreparedProjectContext(
             project_load=prepared,
             project_names=tuple(self.configuration_service.project_service.list_all()),
@@ -406,7 +419,8 @@ class ProjectContextService:
                 if association_values is None
                 else tuple(map(str, association_values.columns))
             ),
-            module_table=module_variable_table(subjects, association_values),
+            module_table=module_table,
+            module_progress=module_progress(typed_modules, module_table, ratings),
             load_warnings=(
                 self._missing_module_files_warning(project, typed_modules)
                 + tuple(association_warnings)
@@ -463,7 +477,7 @@ class ProjectContextService:
         if not isinstance(frame, pd.DataFrame):
             raise TypeError("Subjects must be a pandas DataFrame")
         if frame.columns.has_duplicates:
-            raise ConfigurationError("Subject table contains duplicate columns")
+            raise ConfigurationError("质控总名单有重复的列")
         if "easyqcid" not in frame.columns:
             raise ConfigurationError("名单里必须有 easyqcid 这一列。")
         result = frame.copy(deep=True)
@@ -472,7 +486,7 @@ class ProjectContextService:
             identity for identity, count in Counter(identities).items() if count > 1
         )
         if duplicates:
-            raise ProjectContextError(f"Subject table contains duplicate easyqcid: {duplicates}")
+            raise ProjectContextError(f"质控总名单有重复的 easyqcid: {duplicates}")
         casefolded: dict[str, str] = {}
         case_collisions: set[tuple[str, str]] = set()
         for identity in identities:
@@ -481,12 +495,11 @@ class ProjectContextService:
                 case_collisions.add(tuple(sorted((prior, identity))))
         if case_collisions:
             raise ProjectContextError(
-                "Subject table contains case-only easyqcid collisions: "
-                f"{sorted(case_collisions)}"
+                f"质控总名单有只差大小写的 easyqcid: {sorted(case_collisions)}"
             )
         collisions = sorted(set(map(str, result.columns)) & set(constants))
         if collisions:
-            raise ConfigurationError(f"Subject column conflicts with constant: {collisions}")
+            raise ConfigurationError(f"质控总名单的列与常量重名: {collisions}")
         # An empty Python list infers float64, which cannot join the textual
         # identity column of an empty results table during first project load.
         result["easyqcid"] = pd.Series(identities, index=result.index, dtype=object)
@@ -528,22 +541,15 @@ class ProjectContextService:
         # and slows this cache key by two orders of magnitude.
         subjects_hash = int(pd.util.hash_pandas_object(subjects, index=True).sum())
         entries: list[tuple] = []
-        rating_dir = project.rating_dir
-        if rating_dir.exists():
-            for root, _dirs, file_names in os.walk(rating_dir):
-                for name in file_names:
-                    file_path = Path(root) / name
-                    try:
-                        stat = file_path.stat()
-                    except OSError:
-                        continue
-                    entries.append(
-                        (
-                            str(file_path.relative_to(rating_dir)),
-                            stat.st_mtime_ns,
-                            stat.st_size,
-                        )
-                    )
+        rating_dir = os.fspath(project.rating_dir)
+        for root, _dirs, file_names in os.walk(rating_dir):
+            for name in file_names:
+                file_path = os.path.join(root, name)
+                try:
+                    info = os.stat(file_path)
+                except OSError:
+                    continue
+                entries.append((file_path, info.st_mtime_ns, info.st_size))
         # The columns are part of the key: the value hash does not see them,
         # so two lists that differ only by columns (every header-only list
         # hashes to 0) would otherwise share one cached rating state.
@@ -557,7 +563,9 @@ class ProjectContextService:
             cache = self._rating_state_cache
             if cache is not None and cache[0] == fingerprint:
                 return cache[1]
-        loaded = RatingService(project).load_state(subjects)
+        loaded = RatingService(
+            project, record_cache=self._rating_record_cache
+        ).load_state(subjects)
         with self._rating_state_lock:
             self._rating_state_cache = (fingerprint, loaded)
         return loaded
@@ -736,7 +744,7 @@ class ProjectContextService:
             or snapshot_identity != self._identity
             or current_identity != self._identity
         ):
-            raise ProjectContextError("Project context is stale; reload the current project view")
+            raise ProjectContextError("项目内容已经更新，请刷新项目后再试")
 
     def qc_row_context(
         self,
@@ -749,18 +757,18 @@ class ProjectContextService:
         identity = self._normalize_identity(easyqcid)
         if not identity:
             raise ProjectContextError(
-                f"QC row easyqcid is not in the current project: {identity}"
+                f"当前项目里没有这一条: {identity}"
             )
         selected_subject = snapshot.module_table.loc[
             snapshot.module_table["easyqcid"].eq(identity)
         ].copy(deep=True)
         if selected_subject.empty:
             raise ProjectContextError(
-                f"QC row easyqcid is not in the current project: {identity}"
+                f"当前项目里没有这一条: {identity}"
             )
         if len(selected_subject) > 1:
             raise ProjectContextError(
-                f"QC row easyqcid is ambiguous in the current project: {identity}"
+                f"当前项目里有几条同名的: {identity}"
             )
 
         module_entries = []
@@ -780,7 +788,7 @@ class ProjectContextService:
                 )
             except (TypeError, ValueError) as exc:
                 raise ProjectContextError(
-                    f"Invalid QC module filter for '{module.name}': {exc}"
+                    f"质控模块 '{module.name}' 的筛选无效: {exc}"
                 ) from exc
             module_entries.append(
                 QcModuleMenuEntry(
@@ -863,6 +871,29 @@ class ProjectContextService:
         except (TypeError, ValueError) as exc:
             raise ProjectContextError(f"Invalid QC row context: {exc}") from exc
 
+    def rating_history(
+        self,
+        snapshot: ProjectContextSnapshot,
+        *,
+        easyqcid: str,
+        module_name: str,
+        rater: str,
+    ) -> list[Any]:
+        """The history in one rating file as it is on disk now."""
+
+        self._validate_current_snapshot(snapshot)
+        if snapshot.project_path is None:
+            return []
+        module_key, rater_key, identity = self._validated_rating_identity(
+            module_name, rater, easyqcid
+        )
+        return read_history(
+            canonical_rating_path(
+                snapshot.project_path / "RatingFiles",
+                RatingIdentity(module_key, rater_key, identity),
+            )
+        )
+
     def create_qc_record_workflow(
         self,
         snapshot: ProjectContextSnapshot,
@@ -892,7 +923,7 @@ class ProjectContextService:
         ]
         if not matches:
             raise ProjectContextError(
-                "Historical QC record was not found in the current snapshot"
+                "找不到这条质控记录，请刷新结果后再试"
             )
         if len(matches) > 1:
             raise ProjectContextError(
@@ -904,7 +935,7 @@ class ProjectContextService:
         ]
         if len(matching_rows) != 1:
             raise ProjectContextError(
-                f"Historical QC easyqcid is not in the current project: {identity}"
+                f"当前项目里没有这一条: {identity}"
             )
         payload = deepcopy(matches[0].to_legacy_dict())
         if (
@@ -924,16 +955,15 @@ class ProjectContextService:
             )
         except (TypeError, ValueError) as exc:
             raise ProjectContextError(
-                f"Invalid saved QC module filter for '{module_key}': {exc}"
+                f"质控模块 '{module_key}' 的筛选无效: {exc}"
             ) from exc
         if not requested:
             raise ProjectContextError(
-                f"Saved QC module filter matches no subjects: {module_key}"
+                f"模块筛选没有匹配的条目: {module_key}"
             )
         if identity not in requested:
             raise ProjectContextError(
-                "Historical QC easyqcid is not in the saved module queue: "
-                f"{identity}"
+                f"这一条不在模块的质控名单里: {identity}"
             )
         source_ids = tuple(
             self._normalize_identity(value) for value in snapshot.module_table["easyqcid"]
@@ -996,7 +1026,7 @@ class ProjectContextService:
             None,
         )
         if configured_module is None:
-            raise ProjectContextError(f"Unknown QC module in current project: {module_name}")
+            raise ProjectContextError(f"质控模块不存在: {module_name}")
         module = deepcopy(configured_module)
         if rater_override is not None:
             try:
@@ -1012,7 +1042,7 @@ class ProjectContextService:
             requested = self.resolve_module_queue(snapshot, module_name)
             if not requested:
                 raise ProjectContextError(
-                    f"QC module filter matches no subjects: {module_name}"
+                    f"模块筛选没有匹配的条目: {module_name}"
                 )
         else:
             requested = tuple(
@@ -1147,7 +1177,7 @@ class ProjectContextService:
         )
         if module is None:
             raise ProjectContextError(
-                f"Unknown QC module in current project: {module_name}"
+                f"质控模块不存在: {module_name}"
             )
         try:
             expression = normalize_module_filter(module.to_legacy_dict())
@@ -1157,7 +1187,7 @@ class ProjectContextService:
             )
         except (TypeError, ValueError) as exc:
             raise ProjectContextError(
-                f"Invalid QC module filter for '{module_name}': {exc}"
+                f"质控模块 '{module_name}' 的筛选无效: {exc}"
             ) from exc
 
     @classmethod

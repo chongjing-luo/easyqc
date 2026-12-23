@@ -50,8 +50,8 @@ def isolate_default_qt_settings(qapp, tmp_path: Path):
 def chinese_system_language(monkeypatch):
     """Qt tests are written against the Chinese source strings.
 
-    With no stored choice EasyQC follows the system language (Patterns
-    R2-8), so without this a test machine with an English system would start
+    With no stored choice EasyQC follows the system language, so without
+    this a test machine with an English system would start
     every window in English. Tests of the detection itself override this.
     """
 
@@ -62,7 +62,7 @@ def chinese_system_language(monkeypatch):
 def viewer_launches(monkeypatch):
     """Qt tests never start real viewer processes; launches are recorded.
 
-    QC start opens the first item's viewer (Patterns R2-10a), so product
+    QC start opens the first item's viewer, so product
     shell tests would otherwise run module commands such as ``freeview`` on
     the developer's machine.  Tests that need to see launches request this
     fixture and read the recorded ``(commands, control)`` pairs.

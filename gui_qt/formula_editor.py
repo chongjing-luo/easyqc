@@ -6,7 +6,7 @@ import secrets
 from collections.abc import Callable
 
 from PySide6.QtCore import Signal, Slot
-from PySide6.QtGui import QTextCursor, QFontDatabase
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -40,7 +40,7 @@ from gui_qt.formula_templates import (
 from gui_qt.field_help import install_field_help, install_item_help, keyed_item_help
 from gui_qt.formula_help import FUNCTION_ARGUMENTS, FUNCTION_EXAMPLES, example_lines, function_help_html
 from gui_qt.i18n import get_or_create_language_controller, protect_user_text
-from gui_qt.theme import set_button_role
+from gui_qt.theme import code_font, set_button_role
 
 
 class FormulaQuickTemplatePanel(QWidget):
@@ -555,7 +555,7 @@ class FormulaEditorWidget(QWidget):
         )
         self.formula_edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         # Brackets, quotes and commas line up in a fixed-pitch face.
-        formula_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        formula_font = code_font()
         formula_font.setPointSizeF(max(formula_font.pointSizeF(), self.font().pointSizeF()))
         self.formula_edit.setFont(formula_font)
         self.formula_edit.setSizePolicy(

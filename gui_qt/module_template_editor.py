@@ -93,6 +93,7 @@ class QtModuleTemplateEditor(QWidget):
         scores_layout = QVBoxLayout(self.scores_group)
         scores_layout.setSpacing(CONTROL_SPACING)
         self.score_table = QTableWidget(0, 2, self.scores_group)
+        self.score_table.horizontalHeader().setDefaultSectionSize(150)
         self.score_table.horizontalHeader().setStretchLastSection(True)
         self.score_table.verticalHeader().hide()
         self.score_table.setAlternatingRowColors(True)
@@ -209,7 +210,7 @@ class QtModuleTemplateEditor(QWidget):
     def clear(self) -> None:
         """Install one blank baseline for creating a template."""
 
-        # New templates close earlier viewers by default (Patterns R2-10e).
+        # New templates close earlier viewers by default.
         self.load_module(QCModule(name="", label="", control=True))
         self._append_score_row(default_score_row(self.language))
 

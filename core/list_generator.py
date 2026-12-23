@@ -515,12 +515,12 @@ def _abandon_output(process: subprocess.Popen) -> None:
             stream.close()
         except OSError as exc:
             log_error(
-                f"Shell 命令的输出管道关闭失败: {exc}",
+                f"An output pipe of the Shell command was not closed: {exc}",
                 "ListGenerator",
                 show_popup=False,
             )
     log_error(
-        "Shell 命令结束后仍有进程占着输出管道",
+        "Processes still hold the output pipes after the Shell command ended",
         "ListGenerator",
         show_popup=False,
     )

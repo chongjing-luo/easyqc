@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, Signal
-from PySide6.QtGui import QDoubleValidator, QFontDatabase
+from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.field_help import install_field_help, install_item_help
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
+from gui_qt.theme import code_font
 from models.table_view_state import (
     FORMULA_FILTER_OPERATOR,
     ColumnKind,
@@ -238,7 +239,7 @@ class FilterConditionRow(QFrame):
         self.formula_edit = QLineEdit(self.value_stack)
         self.formula_edit.setObjectName("filterFormula")
         self.formula_edit.setClearButtonEnabled(True)
-        self.formula_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.formula_edit.setFont(code_font())
         self.formula_edit.setPlaceholderText('例如 [fd_mean] > 0.5 AND [site] = "A"')
         self.formula_edit.setToolTip(
             "写法与“新增列 › 高级公式”相同，结果为真的行会保留；"

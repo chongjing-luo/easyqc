@@ -73,13 +73,22 @@ from gui_qt.i18n import (
     get_or_create_language_controller,
     protect_user_text,
 )
-from gui_qt.icons import application_icon, glyph_icon
+from gui_qt.brand import application_icon
+from gui_qt.icons import glyph_icon
 from gui_qt.theme import CONTENT_MARGIN, PALETTE, set_button_role, set_label_tone
 from models.project import Project
 
 JOURNAL_AUTHOR_KEY = "journal/author"
 JOURNAL_GEOMETRY_KEY = "journal/geometry"
 JOURNAL_EXPORT_DIR_KEY = "journal/export_dir"
+
+# What a new entry of a type starts with. It becomes part of the journal, so it
+# is English in both interface languages; people write under it in any language.
+_OUTLINES: dict[str, str] = {
+    "issue": "Observation:\nScope:\nSuggested action:\nStatus:",
+    "meeting": "Attendees:\nTopics:\nDecisions:\nTo do:",
+    "change": "Change:\nReason:\nAffected modules or data:\nEffective from:",
+}
 
 # Chip colours per tag: (background, foreground). Automatic entries share one
 # calm neutral tone so the manual notes people wrote stand out in the list.
@@ -734,10 +743,6 @@ class QtJournalWindow(QMainWindow):
         self.type_combo.setCurrentIndex(max(index, 0))
         self.type_combo.blockSignals(False)
 
-    def _template(self, tag: str) -> str:
-        key = f"journal.template.{tag}"
-        return self.language.tr(key) if key in MESSAGES else ""
-
     # --------------------------------------------------------------- loading
     @property
     def project(self) -> Project | None:
@@ -1129,7 +1134,7 @@ class QtJournalWindow(QMainWindow):
         self.title_edit.setText(title)
         self.ids_edit.setText(", ".join(str(item) for item in ids))
         self.module_edit.setText(module)
-        self._last_template = self._template(selected_tag)
+        self._last_template = _OUTLINES.get(selected_tag, "")
         self.text_edit.setPlainText(self._last_template)
         selection = self.list_view.selectionModel()
         selection.blockSignals(True)
@@ -1188,7 +1193,7 @@ class QtJournalWindow(QMainWindow):
     def _edit_type_changed(self, _index: int) -> None:
         if not self.editing:
             return
-        template = self._template(str(self.type_combo.currentData()))
+        template = _OUTLINES.get(str(self.type_combo.currentData()), "")
         current = self.text_edit.toPlainText()
         if not current.strip() or current == self._last_template:
             self.text_edit.setPlainText(template)
@@ -1204,7 +1209,7 @@ class QtJournalWindow(QMainWindow):
             return False
         tag = str(self.type_combo.currentData())
         text = self.text_edit.toPlainText()
-        if text.strip() == self._template(tag).strip():
+        if text.strip() == _OUTLINES.get(tag, "").strip():
             text = ""
         values = dict(
             tag=tag,

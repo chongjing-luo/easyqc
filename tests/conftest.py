@@ -25,6 +25,11 @@ if not os.environ.get("EASYQC_LOG_DIR", "").strip():
     _TEST_LOG_DIR = Path(tempfile.mkdtemp(prefix="easyqc-pytest-logs-")).resolve()
     os.environ["EASYQC_LOG_DIR"] = str(_TEST_LOG_DIR)
 
+# The project list and templates live in the per-user data directory: give the
+# session one of its own, whatever a test starts.
+_TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="easyqc-pytest-data-")).resolve()
+os.environ["EASYQC_DATA_ROOT"] = str(_TEST_DATA_DIR)
+
 import pytest
 
 
@@ -273,8 +278,9 @@ def sample_project_dir(tmp_path: Path, fixtures_dir: Path) -> Path:
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
-    """Remove the session's log folder once the run is over."""
+    """Remove the session's own folders once the run is over."""
 
+    shutil.rmtree(_TEST_DATA_DIR, ignore_errors=True)
     if _TEST_LOG_DIR is None:
         return
     # Windows cannot delete a file that is still open, so detach the logger's

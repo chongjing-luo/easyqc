@@ -193,8 +193,7 @@ class ModuleRepository:
                 yield lock_path
         except RatingWriteLockError as exc:
             raise ModuleRepositoryError(
-                "cannot acquire the project module writer lock: "
-                f"{exc}"
+                f"不能写入模块目录: {exc}"
             ) from exc
 
     def snapshot(
@@ -210,7 +209,7 @@ class ModuleRepository:
         if not self.root.exists():
             if missing == "error":
                 raise ModuleRepositoryError(
-                    f"module repository is missing: {self.root}"
+                    f"模块目录不见了: {self.root}"
                 )
             return ModuleCatalogSnapshot(records=(), errors=())
         if not self.root.is_dir():
@@ -304,8 +303,8 @@ class ModuleRepository:
         snapshot = self.snapshot()
         if snapshot.errors:
             raise ModuleRepositoryError(
-                "module catalog contains errors: "
-                + "; ".join(error.message for error in snapshot.errors)
+                "模块目录有问题: "
+                + "\n".join(error.message for error in snapshot.errors)
             )
         conflict = next(
             (
@@ -322,7 +321,7 @@ class ModuleRepository:
         )
         if conflict is not None:
             raise ModuleRepositoryError(
-                f"module name already exists: {normalized.module.name}"
+                f"模块已存在: {normalized.module.name}"
             )
         self._validate_project_rating_ownership(normalized, snapshot.records)
         return self._write_record(normalized)
@@ -403,8 +402,8 @@ class ModuleRepository:
         current = self.snapshot()
         if current.errors:
             raise ModuleRepositoryError(
-                "module catalog contains errors: "
-                + "; ".join(error.message for error in current.errors)
+                "模块目录有问题: "
+                + "\n".join(error.message for error in current.errors)
             )
         duplicate_names = (
             _case_insensitive_duplicates(
@@ -415,7 +414,7 @@ class ModuleRepository:
         )
         if duplicate_names:
             raise ModuleRepositoryError(
-                "module name already exists: " + ", ".join(duplicate_names)
+                "模块已存在: " + ", ".join(duplicate_names)
             )
         duplicate_ids = _duplicates(record.module_id for record in normalized)
         if duplicate_ids:
@@ -605,15 +604,13 @@ class ModuleRepository:
                 and self._rated_module_directory(previous.module.name) is not None
             ):
                 raise ModuleRepositoryError(
-                    "cannot rename module with rating JSON: "
-                    f"{previous.module.name}"
+                    f"模块已有评分，不能改名: {previous.module.name}"
                 )
             return
         occupied = self._rated_module_directory(record.module.name)
         if occupied is not None:
             raise ModuleRepositoryError(
-                "module name is reserved by existing rating JSON: "
-                f"{record.module.name} ({occupied})"
+                f"模块名已被已有的评分文件占用: {record.module.name} ({occupied})"
             )
 
     def _rated_module_directory(self, module_name: str) -> Path | None:
@@ -664,8 +661,8 @@ class ModuleRepository:
         snapshot = self.snapshot()
         if snapshot.errors:
             raise ModuleRepositoryError(
-                "module catalog contains errors: "
-                + "; ".join(error.message for error in snapshot.errors)
+                "模块目录有问题: "
+                + "\n".join(error.message for error in snapshot.errors)
             )
         return snapshot.records
 

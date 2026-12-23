@@ -787,7 +787,7 @@ def test_module_page_offers_the_module_list_and_constants(qtbot, tmp_path):
     dialog = workspace.command_editor.open_debug(workspace.command_editor.cards[0])
     assert dialog.source_combo.currentText() == "本模块质控名单（2 条）"
     assert dialog.windowTitle() == "调试命令 · Filtered"
-    assert dialog.module_label.text().startswith("模块：Filtered · 在模块页编辑")
+    assert dialog.module_label.text().startswith("模块：Filtered · 「应用并保存模块」")
     assert "viewer /data/a b/T1.nii.gz" in dialog.result_edit.toPlainText().replace('"', "")
 
     # Reloading the same module (after saving) keeps the window; another closes it.

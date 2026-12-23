@@ -50,7 +50,8 @@ def schedule_qt_startup_warning(window, message: str | None) -> None:
         lambda: QMessageBox.warning(
             window,
             translate_ui_text("日志记录受限"),
-            message,
+            translate_ui_text("EasyQC 可以照常使用，但日志文件写不了，出错时没有记录可查。")
+            + f"\n\n{message}",
         ),
     )
 
@@ -165,7 +166,7 @@ def run_qt_application(
 
 def launch_qt(
     argv: Sequence[str],
-    registry_path: Path | None = None,
+    registry_path: Path,
 ) -> int:
     """Compose Core services and run the routed Qt product shell."""
 
@@ -228,17 +229,13 @@ def launch_qt_qc(
     module: str,
     rater: str,
     easyqcid: str,
-    registry_path: Path | None = None,
+    registry_path: Path,
 ) -> int:
     """Compose Core services and launch one direct Qt QC session."""
 
     install_error_hooks()
     start_reading_terminal_environment()
-    resolved_registry_path = (
-        Path(registry_path)
-        if registry_path is not None
-        else Path(__file__).resolve().parents[1] / "projects.json"
-    )
+    resolved_registry_path = Path(registry_path)
     launch = resolve_qcpage_launch(
         project,
         module,

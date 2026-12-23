@@ -43,7 +43,7 @@ from gui_qt.i18n import (
     get_or_create_language_controller,
     protect_user_text,
 )
-from gui_qt.theme import set_button_role, set_label_tone
+from gui_qt.theme import configure_data_grid, set_button_role, set_label_tone
 
 _PREVIEW_DELAY_MS = 150
 
@@ -215,6 +215,7 @@ class ProjectCloneDialog(QDialog):
         self.constants_hint.setWordWrap(True)
         constants_layout.addWidget(self.constants_hint)
         self.constants_table = QTableWidget(0, 2, self.constants_box)
+        configure_data_grid(self.constants_table, row_height=32)
         self.constants_table.setObjectName("projectCloneConstants")
         self.constants_table.verticalHeader().setVisible(False)
         self.constants_table.horizontalHeader().setSectionResizeMode(

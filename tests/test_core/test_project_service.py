@@ -1522,7 +1522,7 @@ def test_project_service_constants_returns_dict(tmp_path) -> None:
 
 
 def test_new_modules_close_previous_viewers_by_default(tmp_path) -> None:
-    """Patterns R2-10(e); loading saved modules keeps their stored value."""
+    """Loading saved modules keeps their stored value."""
 
     from models.qcmodule import QCModule
 

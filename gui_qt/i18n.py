@@ -44,7 +44,8 @@ from utils import ui_language as _ui_language
 
 # The language choice before any window exists lives in utils.ui_language,
 # shared with the command line. FALLBACK_LANGUAGE: no choice yet and the
-# system is not Chinese (Patterns R2-8).
+# system is not Chinese.
+from utils.record_text import set_english_translation
 from utils.ui_language import (
     FALLBACK_LANGUAGE,
     LANGUAGE_SETTING_KEY,
@@ -375,6 +376,19 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "command_output.title": {"zh_CN": "命令输出", "en": "Command output"},
     "field.easyqcid": {"zh_CN": "easyqcid", "en": "easyqcid"},
+    "manual.open": {"zh_CN": "说明文档", "en": "Documentation"},
+    "manual.open.tooltip": {"zh_CN": "打开说明文档：项目介绍、快速开始、各部分说明、完整示例和常见问题（F1）", "en": "Open the documentation: introduction, quick start, every part explained, a worked example and the FAQ (F1)"},
+    "manual.title": {"zh_CN": "说明文档 - EasyQC", "en": "Documentation - EasyQC"},
+    "manual.search": {"zh_CN": "搜索全部说明文档", "en": "Search the documentation"},
+    "manual.search.none": {"zh_CN": "没有找到", "en": "Nothing found"},
+    "manual.unfold": {"zh_CN": "展开全部章节", "en": "Expand all chapters"},
+    "manual.fold": {"zh_CN": "收起全部章节", "en": "Collapse all chapters"},
+    "manual.navigation.hide": {"zh_CN": "收起导航栏", "en": "Hide the navigation"},
+    "manual.navigation.show": {"zh_CN": "展开导航栏", "en": "Show the navigation"},
+    "manual.back": {"zh_CN": "后退", "en": "Back"},
+    "manual.forward": {"zh_CN": "前进", "en": "Forward"},
+    "manual.feedback": {"zh_CN": "反馈问题或建议", "en": "Report a problem or idea"},
+    "manual.feedback.tooltip": {"zh_CN": "在浏览器中打开 GitHub 的 Issues 页面", "en": "Open the GitHub Issues page in the browser"},
     "journal.title": {"zh_CN": "工作日志", "en": "Work journal"},
     "journal.open": {"zh_CN": "工作日志", "en": "Work journal"},
     "journal.open.tooltip": {"zh_CN": "打开工作日志：查看和书写项目记录", "en": "Open the work journal to read and write project entries"},
@@ -446,9 +460,6 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "journal.tag.issue": {"zh_CN": "数据问题", "en": "Data issue"},
     "journal.tag.meeting": {"zh_CN": "会议纪要", "en": "Meeting notes"},
     "journal.tag.change": {"zh_CN": "变更", "en": "Change"},
-    "journal.template.issue": {"zh_CN": "现象：\n影响范围：\n处理建议：\n状态：", "en": "Observation:\nScope:\nSuggested action:\nStatus:"},
-    "journal.template.meeting": {"zh_CN": "参会人：\n讨论事项：\n决定：\n待办：", "en": "Attendees:\nTopics:\nDecisions:\nTo do:"},
-    "journal.template.change": {"zh_CN": "变更内容：\n原因：\n影响的模块或数据：\n生效时间：", "en": "Change:\nReason:\nAffected modules or data:\nEffective from:"},
     "journal.step.derive": {"zh_CN": "新增变量 {name} = {expression}", "en": "Add column {name} = {expression}"},
     "journal.step.insert_row": {"zh_CN": "插入 1 个空行", "en": "Insert 1 blank row"},
     "journal.step.delete_rows": {"zh_CN": "按条件删除 {count} 行：{condition}", "en": "Delete {count} rows where {condition}"},
@@ -877,6 +888,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "模块：{module} · 在模块页编辑：「应用」写回模块页，仍需保存模块",
         "en": "Module: {module} · editing on the module page: Apply copies back to the page; save the module there",
     },
+    "debug.binding.draft_save": {
+        "zh_CN": "模块：{module} · 「应用并保存模块」把这里的命令写回模块页，并保存整个模块",
+        "en": "Module: {module} · Apply and save module copies these commands to the module page and saves the module",
+    },
     "debug.binding.session": {
         "zh_CN": "模块：{module} · 与这个质控窗口相连：条目是它的质控队列，运行和输出都是它的",
         "en": "Module: {module} · linked to this QC window: entries are its queue, runs and output are its own",
@@ -969,6 +984,16 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "qc.saved_elsewhere.unsaved": {
         "zh_CN": "没有保存：这一条已在另一个窗口保存过",
         "en": "Not saved: this item was already saved in another window",
+    },
+    "qc.history.open": {"zh_CN": "评分日志", "en": "Rating history"},
+    "qc.history.open_hint": {
+        "zh_CN": "当前条目每次打开、离开的时间和每次保存的改动",
+        "en": "When the current item was opened and left, and what each save changed",
+    },
+    "qc.history.title": {"zh_CN": "评分日志 · {subject}", "en": "Rating history · {subject}"},
+    "qc.history.not_written": {
+        "zh_CN": "上一条的进入和离开时间还没有写进评分文件，稍后会再试；已保存的评分不受影响。原因：{reason}",
+        "en": "The times of opening and leaving the previous item are not in its rating file yet and will be tried again; saved ratings are not affected. Reason: {reason}",
     },
     "qc.debug_commands": {"zh_CN": "调试", "en": "Debug"},
     "qc.debug_commands_hint": {
@@ -1426,6 +1451,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "查看器和 Shell 命令启动时得到的变量。命令里自己写的 export 优先于这里的值。",
         "en": "The variables viewers and Shell commands are started with. An export written in the command goes before these values.",
     },
+    "environment.secret": {
+        "zh_CN": "密码或密钥，这里不显示内容；外部命令仍然会得到它",
+        "en": "A password or key: its value is not shown here, but external commands still get it",
+    },
     "environment.search": {"zh_CN": "按变量名或值查找，例如 FREESURFER", "en": "Find by name or value, e.g. FREESURFER"},
     "environment.origin.terminal": {"zh_CN": "自动读取", "en": "Automatic"},
     "environment.origin.custom": {"zh_CN": "环境文件或代码", "en": "File or code"},
@@ -1433,18 +1462,28 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "software.label": {"zh_CN": "软件版本（可选）", "en": "Software versions (optional)"},
     "software.none": {"zh_CN": "未填写", "en": "Not stated"},
     "software.overview": {"zh_CN": "软件版本：{text}", "en": "Software versions: {text}"},
-    "software.menu_empty": {"zh_CN": "（还没有填过软件版本）", "en": "(No versions entered yet)"},
-    "software.menu_edit": {"zh_CN": "添加或删除…", "en": "Add or remove…"},
+    "software.menu_empty": {"zh_CN": "（还没有软件版本）", "en": "(No versions yet)"},
+    "software.menu_edit": {"zh_CN": "添加、修改或删除…", "en": "Add, correct or remove…"},
     "software.dialog_title": {"zh_CN": "软件版本", "en": "Software versions"},
     "software.name": {"zh_CN": "软件", "en": "Program"},
     "software.name_placeholder": {"zh_CN": "例如 FSLeyes", "en": "e.g. FSLeyes"},
     "software.version": {"zh_CN": "版本", "en": "Version"},
     "software.version_placeholder": {"zh_CN": "例如 1.13.0", "en": "e.g. 1.13.0"},
+    "software.system": {"zh_CN": "操作系统", "en": "Operating system"},
+    "software.system_placeholder": {"zh_CN": "可以不填，例如 Ubuntu 22.04.4 LTS", "en": "Optional, e.g. Ubuntu 22.04.4 LTS"},
+    "software.system_detect": {"zh_CN": "自动获取", "en": "Detect"},
+    "software.system_detect_tip": {"zh_CN": "填入这台电脑的操作系统和版本", "en": "Enter the operating system and version of this computer"},
     "software.add": {"zh_CN": "添加并选用", "en": "Add and use"},
-    "software.list": {"zh_CN": "本机填过的软件版本", "en": "Versions entered on this computer"},
+    "software.save_edit": {"zh_CN": "保存修改", "en": "Save changes"},
+    "software.cancel_edit": {"zh_CN": "取消修改", "en": "Cancel"},
+    "software.editing": {
+        "zh_CN": "正在修改 {text}。只改这个列表，已经填写它的命令不变。",
+        "en": "Correcting {text}. Only this list changes; commands that state it keep it.",
+    },
+    "software.list": {"zh_CN": "本机用过的软件版本", "en": "Versions used on this computer"},
     "software.list_hint": {
-        "zh_CN": "这里只是供选择的列表。删除后，已保存的模块和评分中的版本不变。",
-        "en": "This is only the list to choose from. Removing a version changes no saved module or rating.",
+        "zh_CN": "填过的，以及打开过的项目里模块写明的，都会记在这里。双击一条可以修改。修改或删除后，已填写的命令、模块和评分不变。",
+        "en": "Holds the versions entered here and those stated in the modules of opened projects. Double-click one to correct it. Correcting or removing one changes no command, module or rating.",
     },
     "software.remove": {"zh_CN": "从列表中删除", "en": "Remove from the list"},
     "debug.environment": {"zh_CN": "环境变量…", "en": "Environment…"},
@@ -2175,6 +2214,29 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "No projects yet",
     },
     "nav.constants": {"zh_CN": "常量设置", "en": "Constants"},
+    "overview.closed": {
+        "zh_CN": "打开这个项目后，这里显示它的名单、模块和评分进度。",
+        "en": "Open this project to see its list, modules and rating progress here.",
+    },
+    "overview.facts": {
+        "zh_CN": "{entries} 个条目，{modules} 个模块，{constants} 个常量，{ratings} 条评分",
+        "en": "{entries} items, {modules} modules, {constants} constants, {ratings} ratings",
+    },
+    "overview.module": {"zh_CN": "模块", "en": "Module"},
+    "overview.rater": {"zh_CN": "质控员", "en": "Rater"},
+    "overview.rated": {"zh_CN": "已评 / 条目", "en": "Rated / items"},
+    "overview.progress": {"zh_CN": "进度", "en": "Progress"},
+    "overview.read_only": {"zh_CN": "只读", "en": "Read only"},
+    "overview.filter_problem": {"zh_CN": "筛选无法应用", "en": "Filter cannot be applied"},
+    "overview.row_tip": {
+        "zh_CN": "{name}：双击打开这个模块的设置",
+        "en": "{name}: double-click to open this module's settings",
+    },
+    "page.constants.hint": {
+        "zh_CN": "命令和代码里写 ${{常量名}} 就能用，例如 ${{bids_dir}}；换电脑时只改这里。",
+        "en": "Use them in commands and code as ${{NAME}}, for example ${{bids_dir}}; "
+        "on another computer only these need changing.",
+    },
     "nav.cross_project": {
         "zh_CN": "跨项目设置",
         "en": "Cross-project settings",
@@ -2199,7 +2261,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         ),
     },
     "qc.score.key_hint": {"zh_CN": "键盘 {keys}", "en": "Keys {keys}"},
-    # QC window status banners (Patterns R2-10b/c).
+    # QC window status banners.
     "qc.read_only.rater_missing": {
         "zh_CN": (
             "只读：这个模块未填写质控员，评分不会保存。"
@@ -2488,13 +2550,15 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "help.module.software": {
         "zh_CN": (
-            "这条命令用到的外部软件和版本，例如 FSLeyes 1.13.0。可以不填，也可以选几个。"
-            "填过一次后，以后在任何项目中都能直接选择。所选版本随模块导出，并保存到评分文件中。"
+            "这条命令用到的外部软件、版本和操作系统，例如 FSLeyes 1.13.0 on Ubuntu 22.04.4 LTS。"
+            "可以不填，也可以选几个。用过一次后，以后在任何项目中都能直接选择。"
+            "所选版本随模块导出，并保存到评分文件中。"
             "EasyQC 不核对填写的版本。"
         ),
         "en": (
-            "The external programs this command uses and their versions, for example FSLeyes 1.13.0. Optional; "
-            "several can be chosen. A version entered once can be chosen in every project. The choice is exported "
+            "The external programs this command uses, with version and operating system, for example "
+            "FSLeyes 1.13.0 on Ubuntu 22.04.4 LTS. Optional; several can be chosen. A version used once "
+            "can be chosen in every project. The choice is exported "
             "with the module and saved with the ratings. EasyQC does not check it."
         ),
     },
@@ -2544,6 +2608,7 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     ),
     "已取消启动质控": "QC start cancelled.",
     "写工作日志…": "Write journal entry…",
+    "评分日志": "Rating history",
     "公式": "Formula",
     "新增列方式": "New column mode",
     "评分者名单": "Rater list",
@@ -2607,7 +2672,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "启用": "Enabled",
     "来源字段": "Source field",
     "输出列名": "Output column name",
-    "新关联": "New association",
     "关联规则名称、模块、评分者和匹配列不能为空": "Association name, module, rater and match columns are required",
     "至少选择一个来源字段并填写输出列名": "Select at least one source field and provide its output column name",
     "输出列名不能重复或覆盖现有列": "Output column names must be unique and cannot replace existing columns",
@@ -3667,9 +3731,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
         "Save the current changes before entering read-only mode."
     ),
     "尚未保存": "Unsaved changes",
-    "质量": "Quality",
-    "差,一般,好": "Poor,Fair,Good",
-    "需要复核": "Needs review",
     "EasyQC 项目配置": "EasyQC project configuration",
     "已登记项目": "Registered project",
     "配置任务状态": "Configuration task status",
@@ -3679,7 +3740,7 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "仅在导入单列数据时使用": "Use only when importing one data column",
     "例如 easyqcid 或 scanner_model": "For example: easyqcid or scanner_model",
     "单列字段名": "Single-column field name",
-    # Folder/file match validation (models/folder_match.py), reviewer R2-8.
+    # Folder/file match validation (models/folder_match.py).
     "匹配模式不能为空": "Match pattern cannot be empty",
     "精确层级必须是整数": "Exact depth must be an integer",
     "精确层级必须大于或等于 1": "Exact depth must be 1 or greater",
@@ -3849,7 +3910,7 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
 
 _SOURCE_PATTERNS = (
     # QC list import validation (models/folder_match.py,
-    # core/configuration_service.py), reviewer R2-8.
+    # core/configuration_service.py).
     (
         re.compile(
             r"^单列字段名不合法: (?P<name>.*)"
@@ -4562,10 +4623,16 @@ def system_language() -> str:
     return _ui_language.system_language()
 
 
+_TRANSLATED_EVENTS = frozenset({QEvent.Type.Paint, QEvent.Type.Show})
+
+
 class LanguageController(QObject):
     """Own the effective Qt language, persistence and presentation bindings."""
 
     languageChanged = Signal(str)
+
+    # Whether any controller of this process has put English into a widget.
+    _translated = False
 
     def __init__(
         self,
@@ -4621,6 +4688,7 @@ class LanguageController(QObject):
         self._language = language
         self._settings.setValue(LANGUAGE_SETTING_KEY, language)
         self._settings.sync()
+        self._watch_widgets()
         self._apply_qt_translation()
         self.languageChanged.emit(language)
         self._localize_registered_roots()
@@ -4795,16 +4863,34 @@ class LanguageController(QObject):
             return
         if isinstance(previous, LanguageController):
             app.removeEventFilter(previous)
-        app.installEventFilter(self)
         app._easyqc_language_controller = self
         self._application_ref = weakref.ref(app)
+        self._watch_widgets()
         self._apply_qt_translation()
 
+    def _watch_widgets(self) -> None:
+        """See every event of the application only while texts need translating.
+
+        The texts in the code are Chinese, so the Chinese interface needs no
+        filter, and one written in Python is a cost on every event.
+        """
+
+        app = self._application_ref() if self._application_ref is not None else None
+        if app is None:
+            return
+        app.removeEventFilter(self)
+        if self._language != "zh_CN":
+            app.installEventFilter(self)
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if self._localizing or self._language == "zh_CN":
-            return False
+        # The kind of event first: nearly all are of no interest, and finding
+        # out whether a widget is EasyQC's walks up to its window.
         event_type = event.type()
-        if isinstance(watched, QWidget) and self._is_easyqc_widget(watched):
+        if event_type not in _TRANSLATED_EVENTS or self._localizing or self._language == "zh_CN":
+            return False
+        if isinstance(watched, QWidget) and (
+            event_type == QEvent.Type.Paint or watched.isWindow()
+        ) and self._is_easyqc_widget(watched):
             if event_type == QEvent.Type.Paint and isinstance(
                 watched,
                 (
@@ -4857,6 +4943,13 @@ class LanguageController(QObject):
         self._roots = live
 
     def _localize_object(self, obj: QObject) -> None:
+        if self._language == "zh_CN":
+            if not LanguageController._translated:
+                # Nothing was ever translated: every text still is as written.
+                self._localize_painted(obj)
+                return
+        else:
+            LanguageController._translated = True
         if isinstance(obj, QWidget):
             self._localize_property(
                 obj,
@@ -4883,7 +4976,7 @@ class LanguageController(QObject):
             self._localize_property(obj, "text", obj.text, obj.setText)
         if isinstance(obj, QGroupBox):
             self._localize_property(obj, "title", obj.title, obj.setTitle)
-        if isinstance(obj, QLineEdit):
+        if isinstance(obj, (QLineEdit, QComboBox)):
             self._localize_property(
                 obj,
                 "placeholder",
@@ -4910,7 +5003,12 @@ class LanguageController(QObject):
             self._localize_tabs(obj)
         if isinstance(obj, QTableWidget):
             self._localize_table_headers(obj)
-        elif isinstance(obj, QAbstractItemView):
+        self._localize_painted(obj)
+
+    def _localize_painted(self, obj: QObject) -> None:
+        """Views and widgets that draw their own texts ask the controller."""
+
+        if isinstance(obj, QAbstractItemView) and not isinstance(obj, QTableWidget):
             # Models that carry interface text (e.g. preview headers "行" /
             # "错误") translate themselves through this controller.
             localize = getattr(obj.model(), "localize", None)
@@ -5164,11 +5262,14 @@ def get_or_create_language_controller(
 class _EnglishTexts:
     """The English messages, whatever the interface language is.
 
-    For the work journal, which is always written in English. It has what the
-    text helpers use of a :class:`LanguageController`.
+    For everything EasyQC writes down (the work journal, logs), which is
+    always English. It has what the text helpers use of a
+    :class:`LanguageController`, and needs no application.
     """
 
-    language = "en"
+    language = _language = "en"
+    translate_source = LanguageController.translate_source
+    _message_part = LanguageController._message_part
 
     @staticmethod
     def tr(key: str, **values: Any) -> str:
@@ -5180,6 +5281,8 @@ class _EnglishTexts:
 
 
 ENGLISH_TEXTS = _EnglishTexts()
+# Logs get the English of the errors they hold (raised in Chinese).
+set_english_translation(ENGLISH_TEXTS.translate_source)
 
 
 def list_separator() -> str:

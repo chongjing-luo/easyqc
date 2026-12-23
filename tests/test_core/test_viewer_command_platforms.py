@@ -1,4 +1,4 @@
-"""Viewer commands on the operating system the tests run on (Patterns R2-2).
+"""Viewer commands on the operating system the tests run on.
 
 Each case starts real processes through ``CodeExecutor`` in both execution
 modes, the way a module's command is started during QC: the command text is
@@ -7,7 +7,7 @@ through the system Shell (``/bin/sh`` on Linux and macOS, ``cmd.exe`` on
 Windows). The "viewer" is a small Python script, so the same cases run
 unchanged on every row of the CI matrix (Ubuntu, Windows, macOS); together
 they are the automated part of the compatibility matrix in
-``docs/guide/09-reliability-performance-and-platforms.md``.
+``scripts/check_viewer_command.py``.
 """
 
 from __future__ import annotations

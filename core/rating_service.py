@@ -5,13 +5,17 @@ import hashlib
 import json
 import os
 import re
+import stat
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
 from core.module_repository import is_system_stray_file
+from core.rating_history import HISTORY_KEY, merged_history, save_entry
 from core.rating_identity import (
     RatingFilenameError,
     RatingIdentity,
@@ -52,22 +56,24 @@ def _validate_score_domains(payload: dict[str, Any]) -> None:
 
     scores = payload.get("scores", {})
     if not isinstance(scores, dict):
-        raise ValueError("rating scores must be an object")
+        raise ValueError("评分文件的 scores 格式不对")
     for key, raw_score in scores.items():
         if not isinstance(raw_score, dict):
-            raise ValueError(f"score {key} must include its saved options")
+            raise ValueError(f"评分项 {key} 没有保存选项")
         score = Score.from_legacy_dict(str(key), raw_score)
         if score.value is not None and str(score.value) not in score.allowed_values:
             raise ValueError(
-                f"score {key} value {score.value!r} is outside its saved options: "
-                f"{score.allowed_values}"
+                f"评分项 {key} 的值 {score.value!r} 不在保存的选项里: {score.allowed_values}"
             )
 
 
 # What this process last read or wrote for each rating file, by absolute path:
-# a digest of the JSON content (formatting and key order do not count). A save
-# refuses to overwrite a file whose content on disk no longer matches.
+# a digest of the JSON content (formatting, key order and the history of visits
+# do not count). A save refuses to overwrite a file whose content on disk no longer matches.
 _LAST_SEEN_RATING_CONTENT: dict[str, str] = {}
+# How long leaving an item may wait for another program's write to finish; what
+# could not be written is tried again later.
+VISIT_LOCK_WAIT_SECONDS = 0.5
 # Project folders this process has seen on disk. A save into one that is gone
 # would rebuild it at its old path.
 _SEEN_PROJECT_FOLDERS: set[str] = set()
@@ -78,6 +84,9 @@ def _state_key(path: Path) -> str:
 
 
 def _rating_content_digest(payload: Any) -> str:
+    if isinstance(payload, dict):
+        # Another window that only opened and left the item changed no rating.
+        payload = {key: value for key, value in payload.items() if key != HISTORY_KEY}
     canonical = json.dumps(
         payload,
         sort_keys=True,
@@ -91,11 +100,11 @@ def _load_rating_file(path: Path) -> Rating:
     payload = FileUtils.safe_json_load(path)
     _LAST_SEEN_RATING_CONTENT[_state_key(path)] = _rating_content_digest(payload)
     if not isinstance(payload, dict):
-        raise ValueError("rating JSON must contain one object")
+        raise ValueError("评分文件的格式不对")
     if payload.get("schema_version") != 3:
-        raise ValueError("rating JSON must use schema_version 3")
+        raise ValueError("评分文件的 schema_version 不是 3")
     if "easyqcid" not in payload:
-        raise ValueError("schema-v3 rating JSON requires easyqcid")
+        raise ValueError("评分文件没有 easyqcid")
     _validate_score_domains(payload)
     return Rating.from_legacy_dict(payload)
 
@@ -215,14 +224,28 @@ class RatingScanError(RatingServiceError):
 class RatingChangedElsewhereError(RatingWriteRefusedError):
     """The file was saved by another window or program since it was read."""
 
+    @classmethod
+    def refusing(cls, path: Path, identity: RatingIdentity) -> "RatingChangedElsewhereError":
+        return cls(
+            path,
+            identity,
+            "这个评分文件在打开之后被改过（可能是在外部编辑，或另一个窗口保存的），"
+            f"这次没有保存：{path}。请关闭并重新打开质控窗口，或先刷新项目。",
+        )
+
 
 @dataclass
 class LoadedRatingsState:
     ratings: list[Rating]
-    rating_dict: dict[str, dict[str, dict[str, Any]]]
     qctable: pd.DataFrame
     original_table: pd.DataFrame
     original_wide_table: pd.DataFrame
+
+    @cached_property
+    def rating_dict(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """The complete rating payloads by entry; made when first asked for."""
+
+        return RatingService.build_rating_dict(self.ratings)
 
 
 class RatingRaterDirectoryIndex:
@@ -278,9 +301,83 @@ class RatingRaterDirectoryIndex:
         )
 
 
+@dataclass
+class _ReadRating:
+    signature: tuple[int, ...]
+    record: RatingScanRecord
+    state_key: str
+    content: str
+    flat: dict[str, Any] | None = None
+
+
+class RatingRecordCache:
+    """Rating files already read, so that loading again reads only changed ones.
+
+    Every save of a rating loads the project's results again; with thousands
+    of ratings nearly all of that was reading files that had not changed. A
+    file counts as unchanged while its inode, times and size do; ratings are
+    written by replacing the file, which changes the inode. The ratings kept
+    here are handed out again and must not be modified.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[Path, _ReadRating] = {}
+
+    @staticmethod
+    def signature(path: Path) -> tuple[int, ...] | None:
+        """What identifies the content of a regular file; None for others."""
+
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+
+    def find(self, path: Path, signature: tuple[int, ...] | None) -> RatingScanRecord | None:
+        entry = self._entries.get(path)
+        if entry is None or entry.signature != signature:
+            return None
+        # As after reading the file: this is the content last seen in it.
+        _LAST_SEEN_RATING_CONTENT[entry.state_key] = entry.content
+        return entry.record
+
+    def add(self, signature: tuple[int, ...] | None, record: RatingScanRecord) -> None:
+        key = _state_key(record.path)
+        content = _LAST_SEEN_RATING_CONTENT.get(key)
+        if signature is not None and content is not None:
+            self._entries[record.path] = _ReadRating(signature, record, key, content)
+
+    def keep_only(self, paths: Iterable[Path]) -> None:
+        """Forget files that are gone, and those of another project."""
+
+        kept = self._entries
+        self._entries = {path: kept[path] for path in paths if path in kept}
+
+    def flat(
+        self,
+        rating: Rating,
+        path: Path | None,
+        flatten: Callable[[Rating, Path | None], dict[str, Any]],
+    ) -> dict[str, Any]:
+        entry = self._entries.get(path) if path is not None else None
+        if entry is None or entry.record.rating is not rating:
+            return flatten(rating, path)
+        if entry.flat is None:
+            entry.flat = flatten(rating, path)
+        return entry.flat
+
+
 class RatingService:
-    def __init__(self, project_or_service: Project | Any) -> None:
+    def __init__(
+        self,
+        project_or_service: Project | Any,
+        *,
+        record_cache: RatingRecordCache | None = None,
+    ) -> None:
         self.project_or_service = project_or_service
+        self._record_cache = record_cache
 
     @property
     def project(self) -> Project:
@@ -320,15 +417,14 @@ class RatingService:
             # The system's own scratch files (.DS_Store, Thumbs.db, ~$a.json,
             # ._a.json) are not ratings and are skipped unread. A symlink is
             # still reported, whatever its name.
-            candidates.extend(
-                path
-                for path in (root_path / name for name in file_names)
-                if path.is_symlink()
-                or (
-                    path.suffix.casefold() == ".json"
-                    and not (path.is_file() and is_system_stray_file(path))
-                )
-            )
+            for name in file_names:
+                path = root_path / name
+                json_file = path.suffix.casefold() == ".json"
+                # An ordinary rating needs no look at the disk here.
+                if (json_file and not is_system_stray_file(path)) or path.is_symlink() or (
+                    json_file and not path.is_file()
+                ):
+                    candidates.append(path)
         return sorted(candidates)
 
     @staticmethod
@@ -364,9 +460,20 @@ class RatingService:
         path: Path,
         *,
         rating_root: Path | None = None,
+        folder_checked: bool = False,
     ) -> tuple[RatingScanRecord | None, RatingScanIssue | None]:
+        """Read and check one rating file.
+
+        ``folder_checked``: the folder of ``path`` was found to be a plain
+        one below ``rating_root`` in the same scan, so only the file itself
+        is looked at again.
+        """
+
         if rating_root is not None:
-            safety_issue = RatingService._path_safety_issue(path, rating_root)
+            if folder_checked and not path.is_symlink():
+                safety_issue = None
+            else:
+                safety_issue = RatingService._path_safety_issue(path, rating_root)
             if safety_issue is not None:
                 return None, safety_issue
             try:
@@ -524,7 +631,7 @@ class RatingService:
                     return candidate
         except OSError as exc:
             raise RatingServiceError(
-                f"cannot inspect rating identity siblings in {parent}: {exc}"
+                f"不能读取评分文件夹 {parent}: {exc}"
             ) from exc
         return None
 
@@ -570,7 +677,7 @@ class RatingService:
             names = os.listdir(target_path.parent)
         except OSError as exc:
             raise RatingServiceError(
-                f"cannot inspect rating files in {target_path.parent}: {exc}"
+                f"不能读取评分文件夹 {target_path.parent}: {exc}"
             ) from exc
         target_name = target_path.name
         target_casefold = target_name.casefold()
@@ -604,9 +711,14 @@ class RatingService:
         *,
         directory_index: RatingRaterDirectoryIndex | None = None,
         seen: SeenRating | None = None,
+        visits: list[dict[str, Any]] | None = None,
     ) -> Path:
         """Save into one rater's folder; ``seen`` is what the caller last saw
-        in this file (see :class:`SeenRating`) and is brought up to date."""
+        in this file (see :class:`SeenRating`) and is brought up to date.
+
+        ``visits`` go into the file's history (:mod:`core.rating_history`);
+        this save and what it changed are added to the last one. Without
+        them the history stays as it is."""
 
         identity = _rating_identity(rating)
         target_path = canonical_rating_path(target_dir.parent.parent, identity)
@@ -624,6 +736,7 @@ class RatingService:
             module_snapshot,
             directory_index,
             seen,
+            visits,
         )
 
     @staticmethod
@@ -634,6 +747,7 @@ class RatingService:
         module_snapshot: QCModule | dict[str, Any] | None,
         directory_index: RatingRaterDirectoryIndex | None = None,
         seen: SeenRating | None = None,
+        visits: list[dict[str, Any]] | None = None,
     ) -> Path:
         if module_snapshot is None and rating.module_payload is None:
             raise ValueError("保存评分 JSON 需要完整质控模块快照")
@@ -686,11 +800,15 @@ class RatingService:
                         "评分文件夹的归属索引不认这个评分身份",
                     )
 
+            # Taken before the file is read, checked before it is replaced.
+            signature = RatingRecordCache.signature(target_path)
+            stored: dict[str, Any] | None = None
             if target_path.exists():
                 state_key = _state_key(target_path)
                 seen_content = _LAST_SEEN_RATING_CONTENT.get(state_key)
                 try:
-                    actual = _rating_identity(_load_rating_file(target_path))
+                    on_disk_rating = _load_rating_file(target_path)
+                    actual = _rating_identity(on_disk_rating)
                 except Exception as exc:
                     raise RatingIdentityConflictError(
                         target_path,
@@ -717,17 +835,27 @@ class RatingService:
                 if changed:
                     if seen_content is not None:
                         _LAST_SEEN_RATING_CONTENT[state_key] = seen_content
-                    raise RatingChangedElsewhereError(
-                        target_path,
-                        identity,
-                        "这个评分文件在打开之后被改过（可能是在外部编辑，或另一个窗口保存的），"
-                        f"这次没有保存：{target_path}。请关闭并重新打开质控窗口，或先刷新项目。",
-                    )
+                    raise RatingChangedElsewhereError.refusing(target_path, identity)
+                stored = on_disk_rating.module_payload
 
+            # The history is the file's own: what the caller's copy of the
+            # rating or module says about it may be old.
+            payload.pop(HISTORY_KEY, None)
+            if visits:
+                visits[-1].setdefault("saves", []).append(save_entry(stored, payload))
+            history = merged_history((stored or {}).get(HISTORY_KEY), visits or [])
+            if history:
+                payload[HISTORY_KEY] = history
             target_path.parent.mkdir(parents=True, exist_ok=True)
             # JSON turns any other key type into text on the way to disk.
             written_content = _rating_content_digest(json.loads(json.dumps(payload)))
-            FileUtils.safe_json_save(target_path, payload)
+            FileUtils.safe_json_save(
+                target_path,
+                payload,
+                before_replace=RatingService._unchanged_check(
+                    target_path, identity, signature, stored
+                ),
+            )
             _LAST_SEEN_RATING_CONTENT[_state_key(target_path)] = written_content
             if seen is not None:
                 seen.content = written_content
@@ -740,6 +868,81 @@ class RatingService:
                 directory_index.note_canonical_write()
         return target_path
 
+    @staticmethod
+    def _unchanged_check(
+        path: Path,
+        identity: RatingIdentity,
+        signature: tuple[int, ...] | None,
+        content: dict[str, Any] | None,
+    ) -> Callable[[], None]:
+        """Refuse to replace a file that no longer has the ``content`` read from it.
+
+        The write lock keeps every EasyQC out in between, but some network
+        drives do not pass locks on to other computers. ``signature`` was
+        taken before reading; such drives may also report other times for the
+        same file, so it only decides whether to read again.
+        """
+
+        def check() -> None:
+            now = RatingRecordCache.signature(path)
+            if now == signature or (
+                None not in (now, content) and FileUtils.safe_json_load(path) == content
+            ):
+                return
+            raise RatingChangedElsewhereError.refusing(path, identity)
+
+        return check
+
+    @staticmethod
+    def add_visits(
+        target_path: Path,
+        identity: RatingIdentity,
+        visits: list[dict[str, Any]],
+    ) -> bool:
+        """Write visits that saved nothing into an item's rating file.
+
+        Everything else in the file is written back as it was read. False
+        when the item has no rating: none is made. Raises when the file
+        cannot be read or written, or is not the rating it should be; it is
+        left as it was then.
+        """
+
+        if not os.path.lexists(target_path):
+            return False
+        safety_issue = RatingService._path_safety_issue(
+            target_path, target_path.parents[2]
+        )
+        if safety_issue is not None:
+            raise RatingServiceError(safety_issue.message)
+        with rating_write_lock(
+            target_path,
+            create_lock_root=False,
+            wait_seconds=VISIT_LOCK_WAIT_SECONDS,
+        ):
+            signature = RatingRecordCache.signature(target_path)
+            if signature is None:  # deleted while waiting
+                return False
+            # Not _load_rating_file: what is read here is not shown to anyone.
+            payload = FileUtils.safe_json_load(target_path)
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema_version") != 3
+                or (payload.get("name"), payload.get("rater"), payload.get("easyqcid"))
+                != (identity.module_name, identity.rater, identity.easyqcid)
+            ):
+                raise RatingServiceError(
+                    f"评分文件的内容和文件名对不上：{target_path}"
+                )
+            history = merged_history(payload.get(HISTORY_KEY), visits)
+            FileUtils.safe_json_save(
+                target_path,
+                {**payload, HISTORY_KEY: history},
+                before_replace=RatingService._unchanged_check(
+                    target_path, identity, signature, payload
+                ),
+            )
+        return True
+
     def scan_rating_records(self) -> RatingScanResult:
         records: list[RatingScanRecord] = []
         errors: list[RatingScanIssue] = []
@@ -748,11 +951,27 @@ class RatingService:
         rater_casefold: dict[tuple[str, str], RatingScanRecord] = {}
         easyqcid_casefold: dict[str, RatingScanRecord] = {}
 
-        for path in self.scan_rating_files():
-            record, issue = self._scan_one(
-                path,
-                rating_root=self.project.rating_dir,
-)
+        rating_root = self.project.rating_dir
+        cache = self._record_cache
+        paths = self.scan_rating_files()
+        if cache is not None:
+            cache.keep_only(paths)
+        checked_folders: set[Path] = set()
+        for path in paths:
+            issue = None
+            # Taken before the file is read: a file replaced in between is
+            # read again next time.
+            signature = None if cache is None else cache.signature(path)
+            record = None if cache is None else cache.find(path, signature)
+            if record is None:
+                record, issue = self._scan_one(
+                    path, rating_root=rating_root,
+                    folder_checked=path.parent in checked_folders,
+                )
+                if record is not None:
+                    checked_folders.add(path.parent)
+                    if cache is not None:
+                        cache.add(signature, record)
             if issue is not None:
                 errors.append(issue)
                 continue
@@ -829,13 +1048,13 @@ class RatingService:
         original_wide_table = self.long_table_to_wide(original_table)
         return LoadedRatingsState(
             ratings=ratings,
-            rating_dict=self.build_rating_dict(ratings),
             qctable=self.merge_subjects_with_rating_wide(original_wide_table, subjects),
             original_table=original_table,
             original_wide_table=original_wide_table,
         )
 
-    def build_rating_dict(self, ratings: list[Rating]) -> dict[str, dict[str, dict[str, Any]]]:
+    @staticmethod
+    def build_rating_dict(ratings: list[Rating]) -> dict[str, dict[str, dict[str, Any]]]:
         rating_dict: dict[str, dict[str, dict[str, Any]]] = {}
         for rating in ratings:
             rating_dict.setdefault(rating.easyqcid, {})
@@ -850,9 +1069,13 @@ class RatingService:
     def rating_records_to_long_dataframe(self, records: list[tuple[Rating, Path | None]]) -> pd.DataFrame:
         if not records:
             return pd.DataFrame()
-        return pd.DataFrame.from_records(
-            [self._rating_to_flat_record(rating, path) for rating, path in records]
-        )
+        flatten = self._rating_to_flat_record
+        if self._record_cache is not None:
+            cache = self._record_cache
+            rows = [cache.flat(rating, path, flatten) for rating, path in records]
+        else:
+            rows = [flatten(rating, path) for rating, path in records]
+        return pd.DataFrame.from_records(rows)
 
     @staticmethod
     def professional_long_results(long_df: pd.DataFrame) -> pd.DataFrame:
@@ -1135,7 +1358,7 @@ class RatingService:
             # files; the results table lists ratings.
             if key not in (
                 "scores", "tags", "code_exe", "commands",
-                "software", "viewer_record", "easyqc_version",
+                "software", "viewer_record", "easyqc_version", HISTORY_KEY,
             ):
                 flattened[key] = value
 

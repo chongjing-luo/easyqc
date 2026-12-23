@@ -40,7 +40,7 @@ class _FakeExecutor:
         self.started = []
         self.close_calls = 0
 
-    def render_command_plan(self, template, variables):
+    def render_command_plan(self, template, variables, **options):
         return template.format(**variables), {0: template.format(**variables)}
 
     def start_commands(
@@ -169,7 +169,6 @@ def test_compact_qc_controller_is_top_level_with_exact_table_and_action_order(
     assert workspace.queue_table.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOn
     assert [control.text() for control in workspace.action_controls] == [
         "只读",
-        "工作日志",
         "上一个",
         "下一个",
         "保存",
@@ -277,7 +276,6 @@ def test_qc_controller_switches_language_without_losing_unsaved_rating(
         ] == ["No.", "easyqcid", "Rating", "Tags"]
         assert [control.text() for control in workspace.action_controls] == [
             "Read only",
-            "Journal",
             "Previous",
             "Next",
             "Save",
@@ -486,7 +484,7 @@ def test_prepared_queue_save_next_stays_inside_workflow_identities(
     monkeypatch.setattr(
         workspace.workflow,
         "save",
-        lambda: (_ for _ in ()).throw(OSError("disk unavailable")),
+        lambda **_options: (_ for _ in ()).throw(OSError("disk unavailable")),
     )
     qtbot.mouseClick(workspace.save_button, Qt.LeftButton)
     assert workspace.workflow.current_easyqcid == "B-002"
@@ -734,7 +732,7 @@ def test_qt_failed_save_stays_on_current_subject_and_shows_error(qtbot, tmp_path
     qtbot.addWidget(workspace)
     qtbot.mouseClick(workspace.score_buttons["1"]["Good"], Qt.LeftButton)
 
-    def fail():
+    def fail(**_options):
         raise OSError("disk unavailable")
 
     monkeypatch.setattr(workflow, "save", fail)
@@ -1087,9 +1085,9 @@ def test_journal_button_shortcut_and_row_menu_request_an_entry(qtbot, tmp_path) 
 
     # macOS shows the shortcut the native way (⌘J); elsewhere the compact portable form.
     shortcut = "⌘J" if sys.platform == "darwin" else "Ctrl+J"
-    assert workspace.journal_button.toolTip() == f"为当前条目写工作日志 · {shortcut}"
-    qtbot.mouseClick(workspace.journal_button, Qt.LeftButton)
-    workspace.journal_action.trigger()
+    assert controller.journal_button.toolTip() == f"为当前条目写工作日志 · {shortcut}"
+    qtbot.mouseClick(controller.journal_button, Qt.LeftButton)
+    controller.journal_action.trigger()
     module_name = workspace.workflow.current_module.name
     assert requests == [("SUB001", module_name), ("SUB001", module_name)]
 
@@ -1116,7 +1114,7 @@ def _english(tmp_path: Path) -> LanguageController:
 
 
 def test_double_clicking_the_current_item_reopens_its_viewer(qtbot, tmp_path) -> None:
-    """Patterns R2-10(a): no separate button; double-click reopens the viewer.
+    """No separate button; double-click reopens the viewer.
 
     Like moving to another item, the module's close-before-launch switch
     decides whether the earlier windows are closed first.
@@ -1176,7 +1174,7 @@ def test_module_without_viewer_command_opens_no_viewer_and_no_error(
 
 
 def test_read_only_banner_explains_missing_rater(qtbot, tmp_path) -> None:
-    """Patterns R2-10(b): read-only is explained, not just greyed out."""
+    """Read-only is explained, not just greyed out."""
 
     workspace = QtQcWorkspace(_workflow(tmp_path, module=_module(rater=None)))
     qtbot.addWidget(workspace)

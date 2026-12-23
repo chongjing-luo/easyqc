@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import LanguageController, protect_user_text, translate_ui_text
-from gui_qt.theme import configure_combo_box_presentation, set_button_role
+from gui_qt.theme import DIALOG_MARGINS, configure_combo_box_presentation, set_button_role
 
 
 class RenameColumnDialog(QDialog):
@@ -36,6 +36,8 @@ class RenameColumnDialog(QDialog):
         make_independent(self)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*DIALOG_MARGINS)
+        layout.setSpacing(12)
         hint = QLabel(self._text("只修改列名，数据值和评分记录保持不变。"), self)
         hint.setWordWrap(True)
         layout.addWidget(hint)

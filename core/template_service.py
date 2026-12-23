@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +33,10 @@ from core.list_generator import (
     upsert_template,
 )
 from models.formula_function import FORMULA_FUNCTION_NAMES
-from models.qcmodule import QCModule, SoftwareVersion, software_from_list, software_to_list
+from models.qcmodule import (
+    QCModule, SoftwareVersion, software_from_list, software_to_list, unique_software,
+    with_software,
+)
 from utils.file_utils import FileUtils, UnparsableFileError
 
 
@@ -126,7 +130,7 @@ class TemplateService:
         constants = self.constants()
         if normalized not in constants:
             raise TemplateServiceError(
-                f"unknown constant template: {normalized}"
+                f"常量模板不存在: {normalized}"
             )
         return deepcopy(constants[normalized])
 
@@ -143,17 +147,17 @@ class TemplateService:
         constants = self.constants()
         if old_name is None and normalized in constants:
             raise TemplateServiceError(
-                f"constant template already exists: {normalized}"
+                f"常量模板已存在: {normalized}"
             )
         if old_name is not None:
             normalized_old = self._constant_name(old_name)
             if normalized_old not in constants:
                 raise TemplateServiceError(
-                    f"unknown constant template: {normalized_old}"
+                    f"常量模板不存在: {normalized_old}"
                 )
             if normalized_old != normalized and normalized in constants:
                 raise TemplateServiceError(
-                    f"constant template already exists: {normalized}"
+                    f"常量模板已存在: {normalized}"
                 )
             del constants[normalized_old]
         constants[normalized] = deepcopy(value)
@@ -249,48 +253,80 @@ class TemplateService:
     # ---- software versions to choose from --------------------------------
 
     def software_versions(self) -> tuple[SoftwareVersion, ...]:
-        """The programs and versions entered on this computer, by name.
+        """The programs and versions used on this computer, by name.
 
         Only a list to choose from: modules and ratings keep the text itself.
         """
 
-        if not self.software_path.exists():
-            return ()
-        try:
-            stored = software_from_list(
-                self._load_object(self.software_path).get("software", [])
-            )
-        except ValueError as exc:
-            raise TemplateServiceError(f"{self.software_path}: {exc}") from exc
-        return tuple(sorted(stored, key=lambda item: item.key))
+        return self._read_software()[0]
 
-    def add_software_version(self, item: SoftwareVersion) -> bool:
-        """Remember one version; ``False`` when it is there already."""
+    def add_software_versions(
+        self, items: Iterable[SoftwareVersion], *, found: bool = False
+    ) -> bool:
+        """Remember versions; ``False`` when the list stays as it is.
 
-        stored = self.software_versions()
-        if any(known.key == item.key for known in stored):
+        An entry without an operating system is there when the same version is
+        listed with one, and is replaced once it is given with one. ``found``:
+        the versions were found in modules, not entered, so those the user
+        took off the list or corrected stay off it.
+        """
+
+        stored, dropped = self._read_software()
+        known = stored
+        for item in items:
+            if found and any(gone.key == item.key for gone in dropped):
+                continue
+            if not any(have.key == item.key or have.completes(item) for have in known):
+                known = with_software(known, item)
+        if known == stored:
             return False
-        self._write_software((*stored, item))
+        self._write_software(known, dropped)
         return True
+
+    def replace_software_version(self, old: SoftwareVersion, new: SoftwareVersion) -> None:
+        """Correct one entry of the list; modules and ratings keep the old text."""
+
+        stored, dropped = self._read_software()
+        kept = (item for item in stored if item.key != old.key)
+        self._write_software(with_software(kept, new), (*dropped, old))
 
     def remove_software_version(self, item: SoftwareVersion) -> bool:
         """Forget one version; modules and ratings that name it keep it."""
 
-        stored = self.software_versions()
+        stored, dropped = self._read_software()
         kept = [known for known in stored if known.key != item.key]
         if len(kept) == len(stored):
             return False
-        self._write_software(kept)
+        self._write_software(kept, (*dropped, item))
         return True
 
-    def _write_software(self, items) -> None:
-        FileUtils.safe_json_save(
-            self.software_path,
-            {
-                "schema_version": TEMPLATE_SCHEMA_VERSION,
-                "software": software_to_list(sorted(items, key=lambda item: item.key)),
-            },
-        )
+    def _read_software(self) -> tuple[tuple[SoftwareVersion, ...], tuple[SoftwareVersion, ...]]:
+        """The list, and what was taken off it."""
+
+        if not self.software_path.exists():
+            return (), ()
+        payload = self._load_object(self.software_path)
+        try:
+            stored, dropped = (
+                software_from_list(payload.get(key)) for key in ("software", "removed")
+            )
+        except ValueError as exc:
+            raise TemplateServiceError(f"{self.software_path}: {exc}") from exc
+        return tuple(sorted(stored, key=lambda item: item.key)), dropped
+
+    def _write_software(
+        self, items: Iterable[SoftwareVersion], dropped: Iterable[SoftwareVersion]
+    ) -> None:
+        listed = sorted(items, key=lambda item: item.key)
+        keys = {item.key for item in listed}
+        payload = {
+            "schema_version": TEMPLATE_SCHEMA_VERSION,
+            "software": software_to_list(listed),
+        }
+        removed = [item for item in unique_software(dropped) if item.key not in keys]
+        if removed:
+            payload["removed"] = software_to_list(removed)
+        FileUtils.safe_json_save(self.software_path, payload)
 
     # ---- custom formula functions (Python) ------------------------------
 
@@ -537,7 +573,7 @@ class TemplateService:
         self._require_clean_modules(snapshot)
         if any(record.module.name == module.name for record in snapshot.records):
             raise TemplateServiceError(
-                f"module template already exists: {module.name}"
+                f"模块模板已存在: {module.name}"
             )
         record = ModuleRecord.create(
             module,
@@ -577,7 +613,7 @@ class TemplateService:
             raise TemplateServiceError(_load_error_text(source_path, exc)) from exc
         if not isinstance(payload, dict):
             raise TemplateServiceError(
-                f"module import must contain one object: {source_path}"
+                f"这个文件不是模块文件: {source_path}"
             )
         try:
             if "schema_version" in payload or "module" in payload:
@@ -665,7 +701,7 @@ class TemplateService:
         name = value.strip()
         if not name or not name.isidentifier():
             raise TemplateServiceError(
-                f"invalid constant template name: {name!r}"
+                f"常量名不合法: {name!r}"
             )
         return name
 
@@ -673,8 +709,8 @@ class TemplateService:
     def _require_clean_modules(snapshot: ModuleCatalogSnapshot) -> None:
         if snapshot.errors:
             raise TemplateServiceError(
-                "module template catalog contains errors: "
-                + "; ".join(error.message for error in snapshot.errors)
+                "模块模板目录有问题: "
+                + "\n".join(error.message for error in snapshot.errors)
             )
 
 

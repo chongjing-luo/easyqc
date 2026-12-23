@@ -79,7 +79,7 @@ def test_empty_used_value_and_name_clash_stop_like_qc():
         unused, SUBJECTS.iloc[1].to_dict(), {}, code_executor=CodeExecutor()
     ).commands == {0: "viewer B"}
 
-    with pytest.raises(QcSessionError, match="conflict"):
+    with pytest.raises(QcSessionError, match="列重名"):
         render_viewer_commands(
             module,
             SUBJECTS.iloc[0].to_dict(),
@@ -87,7 +87,7 @@ def test_empty_used_value_and_name_clash_stop_like_qc():
             code_executor=CodeExecutor(),
         )
 
-    with pytest.raises(QcSessionError, match="no viewer command"):
+    with pytest.raises(QcSessionError, match="没有查看器命令"):
         render_viewer_commands(
             _module(**{"1": ("  ", "direct")}),
             SUBJECTS.iloc[0].to_dict(),

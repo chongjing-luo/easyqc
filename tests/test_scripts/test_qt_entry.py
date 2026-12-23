@@ -29,7 +29,20 @@ def test_parser_rejects_removed_gui_selector() -> None:
         entrypoint.parse_arguments(["--ui", "tk"])
 
 
-def test_entrypoint_routes_default_launch_to_qt(monkeypatch):
+@pytest.fixture
+def state_moves(monkeypatch):
+    """Record the look for old state files instead of reading the checkout's."""
+
+    calls = []
+    monkeypatch.setattr(
+        entrypoint,
+        "bring_state_from_source_folder",
+        lambda source, target: calls.append((source, target)) or (),
+    )
+    return calls
+
+
+def test_entrypoint_routes_default_launch_to_qt(monkeypatch, state_moves):
     calls = []
 
     monkeypatch.setattr(
@@ -39,10 +52,14 @@ def test_entrypoint_routes_default_launch_to_qt(monkeypatch):
 
     assert entrypoint.main([]) == 0
     assert len(calls) == 1
-    assert calls[0][1] == entrypoint.project_root / "projects.json"
+    # What an old checkout has beside easyqc.py is brought along before the
+    # project list is read; the tests themselves never use the checkout's data.
+    assert calls[0][1] == entrypoint.application_state_root / "projects.json"
+    assert entrypoint.project_root not in calls[0][1].parents
+    assert state_moves == [(entrypoint.project_root, entrypoint.application_state_root)]
 
 
-def test_entrypoint_routes_four_positionals_to_direct_qt_qc(monkeypatch):
+def test_entrypoint_routes_four_positionals_to_direct_qt_qc(monkeypatch, state_moves):
     calls = []
 
     monkeypatch.setattr(
@@ -65,7 +82,7 @@ def test_entrypoint_routes_four_positionals_to_direct_qt_qc(monkeypatch):
                 "module": "AnatQC",
                 "rater": "rater_2",
                 "easyqcid": "SUB001",
-                "registry_path": entrypoint.project_root / "projects.json",
+                "registry_path": entrypoint.registry_path,
             },
         )
     ]
@@ -222,7 +239,7 @@ def test_optimized_interpreter_refuses_to_start(tmp_path: Path) -> None:
     # 没有创建任何窗口：界面与 QtWidgets 根本没有加载，启动日志也没有写。
     for module in ("gui_qt", "PySide6.QtGui", "PySide6.QtWidgets"):
         assert module not in stderr, module
-    assert "启动 EasyQC Qt 应用程序" not in process.stdout
+    assert "Starting EasyQC" not in process.stdout
 
 
 def test_optimized_interpreter_still_answers_version(tmp_path: Path) -> None:
@@ -257,7 +274,7 @@ def test_unoptimized_interpreter_still_reports_argument_errors_as_before(
 
 
 def test_help_and_errors_follow_the_interface_language(monkeypatch, capsys):
-    """Patterns R2-8: the command line speaks the interface language."""
+    """The command line speaks the interface language."""
 
     monkeypatch.setattr("utils.ui_language.startup_language", lambda: "en")
 

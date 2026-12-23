@@ -78,7 +78,7 @@ def test_qc_workflow_rejects_invalid_persistent_identity_before_writing(
 
 
 def test_qc_workflow_rejects_case_only_easyqcid_collision(tmp_path: Path) -> None:
-    with pytest.raises(QcIdentityError, match="case"):
+    with pytest.raises(QcIdentityError, match="只差大小写"):
         QcWorkflowService(
             _module(),
             pd.DataFrame({"easyqcid": ["SUB001", "sub001"]}),
@@ -135,7 +135,7 @@ def test_project_context_rejects_invalid_and_case_colliding_easyqcids() -> None:
             {},
         )
 
-    with pytest.raises(ProjectContextError, match="case"):
+    with pytest.raises(ProjectContextError, match="只差大小写"):
         ProjectContextService._validate_subjects(
             pd.DataFrame({"easyqcid": ["SUB001", "sub001"]}),
             {},

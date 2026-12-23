@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 from PySide6.QtCore import QRegularExpression, Qt, Signal, Slot
-from PySide6.QtGui import QFontDatabase, QRegularExpressionValidator
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -40,39 +40,32 @@ from core.custom_functions import (
 )
 from core.template_service import TemplateService
 from gui_qt.i18n import LanguageController, protect_user_text
-from gui_qt.theme import CONTROL_SPACING, set_button_role, set_label_tone
+from gui_qt.theme import CONTROL_SPACING, code_font, set_button_role, set_label_tone
 from models.formula_function import FORMULA_FUNCTION_CATALOG, FormulaFunctionSpec
 
 
 CATEGORY_ORDER = ("custom", "text", "numeric", "aggregate", "path", "control")
 _DEF_NAME = re.compile(r"^(\s*def\s+)([A-Za-z_][A-Za-z0-9_]*)(\s*\()", re.M)
 
-# Starting points offered by "新建函数 ▾": (key, mode, name, zh note, en note, zh code, en code)
+# Starting points offered by "新建函数 ▾": (key, mode, name, note, code). They are
+# saved as the user's functions, so note and code are English in both languages.
 _STARTERS = {
     "blank_row": (
         "row",
         "MYFUNC",
         "",
-        "",
-        "def MYFUNC(text):\n    return text.strip().upper()\n",
         "def MYFUNC(text):\n    return text.strip().upper()\n",
     ),
     "blank_column": (
         "column",
         "MYFUNC",
         "",
-        "",
-        "def MYFUNC(value):\n    return value.rank()\n",
         "def MYFUNC(value):\n    return value.rank()\n",
     ),
     "tonumber": (
         "row",
         "TONUMBER",
-        '把带单位的文本转成数字，例如 TONUMBER("0.35mm") → 0.35',
         'Turn text with units into a number, e.g. TONUMBER("0.35mm") → 0.35',
-        'def TONUMBER(text):\n    m = re.search(r"-?\\d+(\\.\\d+)?", text)\n'
-        '    if m is None:\n        raise ValueError("没有数字")\n'
-        "    return float(m.group())\n",
         'def TONUMBER(text):\n    m = re.search(r"-?\\d+(\\.\\d+)?", text)\n'
         '    if m is None:\n        raise ValueError("no number")\n'
         "    return float(m.group())\n",
@@ -80,18 +73,13 @@ _STARTERS = {
     "contains_any": (
         "row",
         "CONTAINS_ANY",
-        '是否包含任意一个词，词之间用 | 分隔，例如 CONTAINS_ANY([notes], "运动|伪影")',
         'Whether the text contains any of the words separated by |, e.g. CONTAINS_ANY([notes], "motion|artifact")',
-        'def CONTAINS_ANY(text, words):\n    return any(w and w in text for w in words.split("|"))\n',
         'def CONTAINS_ANY(text, words):\n    return any(w and w in text for w in words.split("|"))\n',
     ),
     "zscore_by": (
         "column",
         "ZSCORE_BY",
-        "组内 z 分数（整列计算），例如 ZSCORE_BY([fd_mean], [site])",
         "Z-score within each group (whole column), e.g. ZSCORE_BY([fd_mean], [site])",
-        'def ZSCORE_BY(value, group):\n    g = value.groupby(group)\n'
-        '    return (value - g.transform("mean")) / g.transform("std")\n',
         'def ZSCORE_BY(value, group):\n    g = value.groupby(group)\n'
         '    return (value - g.transform("mean")) / g.transform("std")\n',
     ),
@@ -185,6 +173,7 @@ class CustomFunctionPanel(QWidget):
         self._entries: dict[str, object] = {}
         self._notes: dict[str, str] = {}
         self._failures: dict[str, str] = {}
+        self._shown_library: tuple[object, ...] | None = None
         self._new_draft: tuple[str, str, str, str] | None = None  # mode, name, note, code
         self._synced_name = ""
         self._section_labels: dict[str, QLabel] = {}
@@ -330,7 +319,7 @@ class CustomFunctionPanel(QWidget):
         layout.addWidget(self.note_label)
         layout.addWidget(self.note_edit)
         self.code_label = QLabel(editor)
-        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        mono = code_font()
         self.code_edit = QPlainTextEdit(editor)
         self.code_edit.setObjectName("customFunctionCode")
         self.code_edit.setFont(mono)
@@ -422,6 +411,19 @@ class CustomFunctionPanel(QWidget):
             self._notes = {}
             self._set_notice(str(exc), error=True)
         self._entries = {entry.name: entry for entry in entries}
+        shown = (self._entries, self._failures, self._notes)
+        if (
+            keep is None
+            and self._new_draft is None
+            and self.expanded_key is None
+            and self.cards
+            and ("new", "") not in self.cards
+            and shown == self._shown_library
+        ):
+            # Opening the settings again: the cards are still right.
+            self._apply_search()
+            return
+        self._shown_library = shown
         if isinstance(keep, str):
             keep = ("custom", keep) if keep in self._entries else ("builtin", keep.upper())
         self._rebuild_cards()
@@ -727,9 +729,7 @@ class CustomFunctionPanel(QWidget):
 
         if not self.confirm_leave():
             return
-        mode, name, note_zh, note_en, code_zh, code_en = _STARTERS[starter]
-        english = self.language.language == "en"
-        self._new_draft = (mode, name, note_en if english else note_zh, code_en if english else code_zh)
+        self._new_draft = _STARTERS[starter]
         self.search_edit.clear()
         self.category_combo.setCurrentIndex(0)
         self.expanded_key = None

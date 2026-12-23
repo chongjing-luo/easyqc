@@ -75,7 +75,7 @@ def test_setup_verifies_only_required_dependencies(easyqc_root: Path) -> None:
 
 def test_setup_and_build_verify_the_qt_runtime(easyqc_root: Path) -> None:
     setup_source = (easyqc_root / "setup.sh").read_text(encoding="utf-8")
-    build_source = (easyqc_root / "build.py").read_text(encoding="utf-8")
+    build_source = (easyqc_root / "packaging" / "build.py").read_text(encoding="utf-8")
     requirements = (easyqc_root / "requirements.txt").read_text(encoding="utf-8")
 
     assert "from PySide6.QtWidgets import QApplication" in setup_source
@@ -86,8 +86,8 @@ def test_setup_and_build_verify_the_qt_runtime(easyqc_root: Path) -> None:
 def test_spec_and_build_include_platformdirs_metadata_and_notice(
     easyqc_root: Path,
 ) -> None:
-    spec_source = (easyqc_root / "easyqc.spec").read_text(encoding="utf-8")
-    build_source = (easyqc_root / "build.py").read_text(encoding="utf-8")
+    spec_source = (easyqc_root / "packaging" / "easyqc.spec").read_text(encoding="utf-8")
+    build_source = (easyqc_root / "packaging" / "build.py").read_text(encoding="utf-8")
 
     assert 'copy_metadata("platformdirs")' in spec_source
     assert '"platformdirs"' in build_source
@@ -100,7 +100,7 @@ def test_setup_and_build_fail_loudly_on_missing_linux_qt_runtime(
     monkeypatch,
 ) -> None:
     setup_source = (easyqc_root / "setup.sh").read_text(encoding="utf-8")
-    build_source = (easyqc_root / "build.py").read_text(encoding="utf-8")
+    build_source = (easyqc_root / "packaging" / "build.py").read_text(encoding="utf-8")
 
     assert "check_qt_platform_dependencies" in setup_source
     assert "QT_MISSING_LIBRARIES" in setup_source
@@ -122,7 +122,7 @@ def test_setup_and_build_fail_loudly_on_missing_linux_qt_runtime(
 
 
 def test_build_smoke_starts_packaged_qt_offscreen(easyqc_root: Path) -> None:
-    build_source = (easyqc_root / "build.py").read_text(encoding="utf-8")
+    build_source = (easyqc_root / "packaging" / "build.py").read_text(encoding="utf-8")
 
     assert '"QT_QPA_PLATFORM": "offscreen"' in build_source
     assert '[str(binary)]' in build_source
@@ -300,7 +300,7 @@ def test_linux_cursor_deb_normalizes_exact_package_into_controlled_sysroot(
 def test_pyinstaller_spec_requires_the_verified_linux_cursor_input(
     easyqc_root: Path,
 ) -> None:
-    source = (easyqc_root / "easyqc.spec").read_text(encoding="utf-8")
+    source = (easyqc_root / "packaging" / "easyqc.spec").read_text(encoding="utf-8")
 
     assert "EASYQC_LINUX_CURSOR_LIBRARY" in source
     assert "binaries=binaries" in source
@@ -680,17 +680,25 @@ def test_verify_output_keeps_missing_binary_failure_loud(
     assert "未找到可执行文件" in capsys.readouterr().out
 
 
-def test_readme_documents_qt_only_product_and_runtime_contract(easyqc_root: Path) -> None:
-    readme = (easyqc_root / "README.md").read_text(encoding="utf-8")
+def test_readme_leads_a_new_user_to_the_program_and_the_manual(easyqc_root: Path) -> None:
+    """Both front pages name every installer and link to the manual."""
+
+    release = (easyqc_root / "packaging/build_native_installer.py").read_text(encoding="utf-8")
+    for name, contents in (("README.md", "README.md"), ("README.en.md", "README.en.md")):
+        readme = (easyqc_root / name).read_text(encoding="utf-8")
+        for ending in ("linux-x86_64.deb", "windows-x86_64-setup.exe", "macos-arm64.dmg"):
+            assert ending in readme and ending in release, (name, ending)
+        assert f"docs/manual/{contents}" in readme
+        assert "https://github.com/chongjing-luo/easyqc/issues" in readme
+
+
+def test_development_page_documents_the_run_and_test_contract(easyqc_root: Path) -> None:
+    page = (easyqc_root / "docs/development.md").read_text(encoding="utf-8")
     requirements = (easyqc_root / "requirements.txt").read_text(encoding="utf-8")
 
-    assert "python easyqc.py             # 所有平台" in readme
-    assert "唯一图形界面" in readme
-    assert "JSON/CSV" in readme
-    assert "libxcb-cursor0" in readme
-    assert "533.219 MiB" in readme
-    assert "非发布阈值" in readme
-    assert ".venv/bin/python scripts/run_test_matrix.py" in readme
+    assert "唯一的一套界面" in page
+    assert "只用 JSON 和 CSV" in page
+    assert "scripts/run_test_matrix.py" in page
     assert [
         line.strip()
         for line in requirements.splitlines()
@@ -699,25 +707,11 @@ def test_readme_documents_qt_only_product_and_runtime_contract(easyqc_root: Path
 
 
 def test_pyinstaller_spec_does_not_collect_pandas_test_tree(easyqc_root: Path) -> None:
-    spec_source = (easyqc_root / "easyqc.spec").read_text(encoding="utf-8")
+    spec_source = (easyqc_root / "packaging" / "easyqc.spec").read_text(encoding="utf-8")
 
     assert 'collect_submodules("pandas")' not in spec_source
     assert 'for _pkg in ["pandas"]' not in spec_source
     assert '"pandas._libs.tslibs"' in spec_source
-
-
-def test_readme_separates_visual_table_ui_from_structured_core_contract(easyqc_root: Path) -> None:
-    # NOTE: this test previously asserted requirements.txt contained
-    # 'scikit-learn>=1.0.0', but the codebase never imports sklearn — ADR-006
-    # replaced the external SQL/pandasql query engine with the built-in
-    # TableTransformEngine + ExpressionParser (AST whitelist), so sklearn is not
-    # a dependency. The assertion was stale and is removed (T-INFRA-1).
-    readme = (easyqc_root / "README.md").read_text(encoding="utf-8")
-
-    assert "无需查看、粘贴或编辑 JSON" in readme
-    assert "结构化 Core 契约" in readme
-    assert "easyqc_back/" in readme
-    assert "不作为日常启动目标" in readme
 
 
 def test_easyqc_back_is_marked_as_reference_only(easyqc_root: Path) -> None:
@@ -734,7 +728,7 @@ def test_flat_layout_imports_work_from_easyqc_root(easyqc_root: Path) -> None:
     `from core.X`, `from utils.X`, `from models.X`). This test pins that the
     flat-layout import contract holds, so a future restructure to a real
     package does not silently break the documented run mode (`python easyqc.py`).
-    The documented layout decision lives in README.md."""
+    The documented layout decision lives in docs/development.md."""
     # easyqc.py must exist at the root and reference the flat import path
     entry = (easyqc_root / "easyqc.py").read_text(encoding="utf-8")
     assert "sys.path" in entry, "easyqc.py should inject sys.path for flat imports"

@@ -55,6 +55,7 @@ from gui_qt.theme import (
     CONTENT_MARGIN,
     CONTROL_SPACING,
     SECTION_SPACING,
+    configure_data_grid,
     set_button_role,
 )
 from models.qcmodule import QCModule
@@ -98,7 +99,7 @@ class QtCrossProjectSettingsPage(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, CONTROL_SPACING, 0, 0)
         layout.setSpacing(0)
         self.tabs = QTabWidget(self)
         self.tabs.setObjectName("crossProjectSettingsTabs")
@@ -161,6 +162,7 @@ class QtCrossProjectSettingsPage(QWidget):
         layout.addLayout(search_row)
 
         self.constants_table = QTableWidget(0, 2, self.constants_tab)
+        configure_data_grid(self.constants_table, row_height=32)
         self.constants_table.setObjectName("constantTemplatesTable")
         self.constants_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.constants_table.setSelectionMode(QTableWidget.SingleSelection)

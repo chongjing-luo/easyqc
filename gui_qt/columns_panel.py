@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.field_help import install_field_help
 from gui_qt.i18n import LanguageController, translate_ui_text
+from gui_qt.theme import MessageLabel
 from models.table_view_state import ColumnViewState
 
 
@@ -48,10 +49,12 @@ class ColumnsPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         heading = QLabel("列设置", self)
+        heading.setProperty("role", "cardTitle")
         layout.addWidget(heading)
         hint = QLabel(
             "勾选要显示的列；固定列始终位于表格最前面。", self
         )
+        hint.setProperty("role", "secondary")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -77,17 +80,16 @@ class ColumnsPanel(QWidget):
         self.search_edit.setAccessibleName("搜索表格列")
         self.search_label = QLabel("搜索列", self)
         self.search_label.setBuddy(self.search_edit)
-        layout.addWidget(self.search_label)
-        layout.addWidget(self.search_edit)
+        self.search_label.hide()  # the field says so itself; kept for screen readers
 
         visibility_actions = QHBoxLayout()
+        visibility_actions.addWidget(self.search_edit, 1)
         self.select_all_button = QPushButton("全选", self)
         self.select_all_button.setAccessibleName("显示全部非固定列")
         self.deselect_all_button = QPushButton("取消全选", self)
         self.deselect_all_button.setAccessibleName("隐藏全部非固定列")
         visibility_actions.addWidget(self.select_all_button)
         visibility_actions.addWidget(self.deselect_all_button)
-        visibility_actions.addStretch(1)
         layout.addLayout(visibility_actions)
 
         self.list_widget = QListWidget(self)
@@ -113,8 +115,9 @@ class ColumnsPanel(QWidget):
         actions.addStretch(1)
         layout.addLayout(actions)
 
-        self.error_label = QLabel("", self)
+        self.error_label = MessageLabel("", self)
         self.error_label.setObjectName("columnsError")
+        self.error_label.setProperty("role", "error")
         self.error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.error_label.setWordWrap(True)
         self.error_label.setAccessibleName("列设置草稿错误")
@@ -338,7 +341,7 @@ class ColumnsPanel(QWidget):
         item = self.list_widget.item(row)
         column = str(item.data(COLUMN_ROLE))
         if column == "easyqcid":
-            self.set_error("easyqcid must remain pinned")
+            self.set_error("easyqcid 必须保持固定")
             return False
         item = self.list_widget.takeItem(row)
         self._configure_item(item, column, pinned=False)

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from core.subject_import import ImportChanges
 from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import list_separator, protect_user_text, translate_ui_text
+from gui_qt.theme import configure_data_grid, set_button_role
 
 MAX_CHANGE_ROWS = 2000
 
@@ -65,6 +66,7 @@ class ImportColumnsDialog(QDialog):
         )
         self.button_box.button(QDialogButtonBox.StandardButton.Ok).setText(translate_ui_text("确定"))
         self.button_box.button(QDialogButtonBox.StandardButton.Cancel).setText(translate_ui_text("取消"))
+        set_button_role(self.button_box.button(QDialogButtonBox.StandardButton.Ok), "primary")
         layout.addWidget(self.button_box)
         self.all_button.clicked.connect(lambda: self._set_all(Qt.CheckState.Checked))
         self.none_button.clicked.connect(lambda: self._set_all(Qt.CheckState.Unchecked))
@@ -124,6 +126,7 @@ class ImportChangesDialog(QDialog):
         layout.addWidget(self.summary_label)
         shown = table.head(MAX_CHANGE_ROWS)
         self.table = QTableWidget(len(shown), 4, self)
+        configure_data_grid(self.table, row_height=36)
         self.table.setObjectName("importChangesTable")
         self.table.setHorizontalHeaderLabels(
             ["easyqcid", translate_ui_text("列"), translate_ui_text("原来的值"), translate_ui_text("导入后的值")]

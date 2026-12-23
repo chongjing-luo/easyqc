@@ -179,7 +179,7 @@ def _validate_rules(rules: Sequence[ResultAssociationRule]) -> None:
         for _, output in rule.fields:
             # A discriminated rule shows output + suffix, never the bare name.
             if not rule.discriminator and output in outputs:
-                raise ValueError(f"duplicate association output name: {output!r}")
+                raise ValueError(f"新列名重复: {output!r}")
             outputs.add(output)
         filter_expression_from_json_object(rule.source_filter)
         filter_expression_from_json_object(rule.target_filter)
@@ -472,7 +472,7 @@ _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
 
 
 def _rank_order_key(shown: str, normalized: str) -> tuple[int, float | str, str]:
-    """Sort key for ``{序号}``: numbers by value first, then other texts.
+    """Sort key for ``{index}``: numbers by value first, then other texts.
 
     ``shown`` is the value as written (trimmed); ``normalized`` as compared
     (trimmed, case-folded when the rule says so). A value that reads as a
@@ -500,8 +500,8 @@ def _name_part(value: str) -> str:
 def _expand_suffix(suffix: str, shown: Sequence[str], rank: str, columns: Sequence[str]) -> str:
     """The suffix as written for one combination of discriminator values.
 
-    ``{值}`` is every column's value joined by ``_``, ``{值:列名}`` one
-    column's value and ``{序号}`` the rank. A dot in a value is written as
+    ``{value}`` is every column's value joined by ``_``, ``{value:column}`` one
+    column's value and ``{index}`` the rank. A dot in a value is written as
     ``_`` (``1.5`` gives ``_1_5``): a dot in a column name would read as a
     rating column. One pass over the suffix, so a value that itself reads like
     a placeholder stays as written.
@@ -527,7 +527,7 @@ def _match_discriminated_rule(
     column is blank take no part. The sources of one target are told apart by
     the normalized values of the discriminator columns (like keys); a target
     whose sources repeat a combination of values is left out and reported.
-    ``{序号}`` is the rank of the combination among all those matched in the
+    ``{index}`` is the rank of the combination among all those matched in the
     rule, ordered by the first column, then the next, so one combination keeps
     one suffix on every target row.
     """
@@ -647,7 +647,7 @@ def _match_discriminated_rule(
         raise _GeneratedNameError(
             f"关联“{rule.name}”：几个不同的区分列组合展开成了同一个后缀（{examples}）。"
             "区分列的值里含有下划线时，用值写的后缀会把它们连混："
-            "后缀改用 {序号}，或者把各列的值分开写"
+            "后缀改用 {index}，或者把各列的值分开写"
         )
     names = tuple(
         output + expansion for _source, output in rule.fields for expansion in expansions

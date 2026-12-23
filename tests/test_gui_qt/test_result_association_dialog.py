@@ -483,15 +483,15 @@ def test_discriminator_and_suffix_can_be_chosen_applied_and_loaded_back(qtbot):
     assert not dialog.suffix_edit.isEnabled() and dialog.suffix_edit.text() == ""
     _tick(qtbot, dialog, "run")
     assert dialog.suffix_edit.isEnabled()
-    dialog.suffix_edit.setText("_{序号}")
+    dialog.suffix_edit.setText("_{index}")
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     (rule,) = requested[0]
-    assert (rule.discriminator, rule.output_suffix) == (("run",), "_{序号}")
+    assert (rule.discriminator, rule.output_suffix) == (("run",), "_{index}")
     dialog.set_error("keep open")
     # The saved rule comes back in the two fields.
     reopened = _dialog(qtbot, (rule,), table=_runs_table())
     assert reopened.discriminator_combo.currentData() == "run"
-    assert reopened.suffix_edit.text() == "_{序号}"
+    assert reopened.suffix_edit.text() == "_{index}"
     assert reopened.suffix_edit.isEnabled()
     # A rule whose saved discriminator column is gone stays visible.
     gone = _dialog(qtbot, (_runs_rule(discriminator="vanished"),), table=_runs_table())
@@ -589,9 +589,9 @@ def test_source_rows_left_out_for_a_blank_discriminator_are_counted(qtbot):
 
 
 def test_a_rank_suffix_warns_that_new_values_move_the_columns(qtbot):
-    dialog = _dialog(qtbot, (_runs_rule(discriminator="run", output_suffix="_{序号}"),), table=_runs_table())
+    dialog = _dialog(qtbot, (_runs_rule(discriminator="run", output_suffix="_{index}"),), table=_runs_table())
     assert "以后来源里多出新的区分值时，同一列可能换成别的来源" in dialog.suffix_hint.text()
-    dialog.suffix_edit.setText("_{值}")
+    dialog.suffix_edit.setText("_{value}")
     assert "同一列可能换成别的来源" not in dialog.suffix_hint.text()
 
 
@@ -624,7 +624,7 @@ def test_generated_names_are_checked_before_apply(qtbot):
 def test_an_invalid_suffix_is_shown_and_nothing_is_applied(qtbot):
     dialog = _dialog(qtbot, (_runs_rule(discriminator="run"),), table=_runs_table())
     requested = _requests(dialog)
-    dialog.suffix_edit.setText("_{值}{序号}")
+    dialog.suffix_edit.setText("_{value}{index}")
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     assert not requested
     assert "Rest runs" in dialog.error_text and "无效" in dialog.error_text
@@ -633,13 +633,13 @@ def test_an_invalid_suffix_is_shown_and_nothing_is_applied(qtbot):
 def test_discriminator_fields_are_english_in_english_mode(qtbot):
     language = LanguageController(language="en")
     dialog = _dialog(
-        qtbot, (_runs_rule(discriminator="run", output_suffix="_{序号}"),),
+        qtbot, (_runs_rule(discriminator="run", output_suffix="_{index}"),),
         table=_runs_table(), language=language,
     )
     assert dialog.discriminator_combo.itemText(0) == "No discriminator (one source per target row)"
     assert dialog.discriminator_combo.accessibleName() == "Discriminator column"
     assert dialog.suffix_edit.accessibleName() == "Output name suffix"
-    # The placeholders are shown in the English spelling, which is accepted too.
+    # The placeholders are the same in every interface language.
     assert dialog.suffix_edit.text() == "_{index}"
     assert dialog.suffix_edit.placeholderText() == "_{value}"
     shown = dialog.match_label.text() + dialog.suffix_hint.text() + dialog.hint_label.text()
@@ -648,12 +648,12 @@ def test_discriminator_fields_are_english_in_english_mode(qtbot):
     dialog.suffix_edit.setText("_{value}")
     requested = _requests(dialog)
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    assert requested[0][0].output_suffix == "_{值}"
+    assert requested[0][0].output_suffix == "_{value}"
     dialog.set_error("keep open")
     language.set_language("zh_CN")
     assert dialog.discriminator_combo.itemText(0) == "不区分（一个目标行只对一个来源）"
-    assert dialog.suffix_edit.text() == "_{值}"
-    assert dialog.suffix_edit.placeholderText() == "_{值}"
+    assert dialog.suffix_edit.text() == "_{value}"
+    assert dialog.suffix_edit.placeholderText() == "_{value}"
 
 
 def test_discriminator_columns_are_ticked_in_order_and_come_back(qtbot):
@@ -664,12 +664,12 @@ def test_discriminator_columns_are_ticked_in_order_and_come_back(qtbot):
     assert dialog.discriminator_combo.checked() == ("run", "subject")
     assert dialog.discriminator_summary.text() == "run、subject"
     assert dialog.suffix_edit.isEnabled()
-    dialog.suffix_edit.setText("_s{值:subject}_r{值:run}")
+    dialog.suffix_edit.setText("_s{value:subject}_r{value:run}")
     requested = _requests(dialog)
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     (rule,) = requested[0]
     assert rule.discriminator == ("run", "subject")
-    assert rule.output_suffix == "_s{值:subject}_r{值:run}"
+    assert rule.output_suffix == "_s{value:subject}_r{value:run}"
     dialog.set_error("keep open")
     reopened = _dialog(qtbot, (rule,), table=_runs_table())
     assert reopened.discriminator_combo.checked() == ("run", "subject")
@@ -717,16 +717,16 @@ def test_a_repeated_combination_shows_in_red_and_blocks_apply(qtbot):
 def test_a_suffix_naming_a_column_that_is_no_discriminator_is_refused(qtbot):
     dialog = _dialog(qtbot, (_runs_rule(discriminator="run"),), table=_runs_table())
     requested = _requests(dialog)
-    dialog.suffix_edit.setText("_{值:kind}")
+    dialog.suffix_edit.setText("_{value:kind}")
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     assert not requested
-    assert "not a discriminator" in dialog.error_text and "'kind'" in dialog.error_text
+    assert "不是这条规则的区分列" in dialog.error_text and "'kind'" in dialog.error_text
 
 
 def test_the_multi_column_suffix_hint_is_english_in_english_mode(qtbot):
     language = LanguageController(language="en")
     dialog = _dialog(
-        qtbot, (_runs_rule(discriminator=("run", "subject"), output_suffix="_{值:run}"),),
+        qtbot, (_runs_rule(discriminator=("run", "subject"), output_suffix="_{value:run}"),),
         table=_runs_table(_RUNS[:4]), language=language,      # runs 1 and 2 only
     )
     assert dialog.suffix_edit.text() == "_{value:run}"
@@ -739,4 +739,4 @@ def test_the_multi_column_suffix_hint_is_english_in_english_mode(qtbot):
     dialog.suffix_edit.setText("_{value:run}")
     requested = _requests(dialog)
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
-    assert requested[0][0].output_suffix == "_{值:run}"
+    assert requested[0][0].output_suffix == "_{value:run}"

@@ -13,7 +13,10 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.i18n import LanguageController, translate_ui_text
+from gui_qt.theme import configure_data_grid
 from models.qcmodule import Score
+
+SCORE_ROW_HEIGHT = 32
 
 
 def sync_score_table_height(table: QTableWidget) -> int:
@@ -22,6 +25,10 @@ def sync_score_table_height(table: QTableWidget) -> int:
     if not isinstance(table, QTableWidget):
         raise TypeError("score table height requires QTableWidget")
     table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    if table.property("dataGrid") != "true":
+        configure_data_grid(table)
+        # High enough for the editor that opens in a cell.
+        table.verticalHeader().setMinimumSectionSize(SCORE_ROW_HEIGHT)
     table.resizeRowsToContents()
     header_height = table.horizontalHeader().height()
     if header_height <= 0:

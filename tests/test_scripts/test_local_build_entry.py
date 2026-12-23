@@ -15,9 +15,10 @@ def _layout(tmp_path):
     workspace = tmp_path / "workspace with spaces"
     source = workspace / "easyqc"
     source.mkdir(parents=True)
-    entry = Path(__file__).resolve().parents[2] / "build_linux.sh"
+    entry = Path(__file__).resolve().parents[2] / "packaging" / "build_linux.sh"
     assert entry.is_file(), "missing permanent local build entry"
-    shutil.copyfile(entry, source / "build_linux.sh")
+    (source / "packaging").mkdir()
+    shutil.copyfile(entry, source / "packaging" / "build_linux.sh")
     return source, workspace / "build" / "linux-x86_64"
 
 
@@ -29,7 +30,7 @@ def test_local_entry_preserves_arguments_and_uses_sibling_build(tmp_path):
     deb = environment / "deps" / "libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb"
     deb.parent.mkdir()
     deb.write_bytes(b"synthetic input: wrapper does not unpack it")
-    (source / "build.py").write_text(
+    (source / "packaging" / "build.py").write_text(
         "import json, os, sys\n"
         "print(json.dumps({'args': sys.argv[1:], 'cwd': os.getcwd(), "
         "'mplconfig': os.environ.get('MPLCONFIGDIR')}))\n",
@@ -37,7 +38,7 @@ def test_local_entry_preserves_arguments_and_uses_sibling_build(tmp_path):
     )
 
     result = subprocess.run(
-        ["bash", str(source / "build_linux.sh"), "--version", "1.0.0", "--help"],
+        ["bash", str(source / "packaging" / "build_linux.sh"), "--version", "1.0.0", "--help"],
         cwd=tmp_path, capture_output=True, text=True, check=False,
     )
 
@@ -62,7 +63,7 @@ def test_local_entry_fails_clearly_when_build_input_is_missing(tmp_path, missing
         python.symlink_to(sys.executable)
 
     result = subprocess.run(
-        ["bash", str(source / "build_linux.sh")],
+        ["bash", str(source / "packaging" / "build_linux.sh")],
         capture_output=True, text=True, check=False,
     )
 

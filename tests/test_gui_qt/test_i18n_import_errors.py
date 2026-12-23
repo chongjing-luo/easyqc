@@ -1,6 +1,6 @@
 """QC-list import validation errors must be fully English in the English UI.
 
-Patterns reviewer R2-8 saw two of these messages untranslated.  Each case
+Two of these messages once stayed untranslated.  Each case
 raises the real error from production code and checks the English
 presentation contains no Han characters.
 """

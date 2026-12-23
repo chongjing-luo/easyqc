@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
 from gui_qt.independent_windows import make_independent
+from gui_qt.theme import DIALOG_MARGINS, set_button_role
 from gui_qt.filter_panel import FilterPanel
 from models.table_view_state import ColumnProfile, FilterExpression
 
@@ -32,6 +33,8 @@ class FilterDialog(QDialog):
         self._apply_pending = False
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*DIALOG_MARGINS)
+        layout.setSpacing(12)
         self.editor = FilterPanel(profiles, self)
         self.editor.set_expression(applied_filter)
         layout.addWidget(self.editor, 1)
@@ -60,6 +63,7 @@ class FilterDialog(QDialog):
         self.cancel_button.setAccessibleName("取消筛选编辑")
         self.reset_button.setAccessibleName("重置筛选草稿")
 
+        set_button_role(self.apply_button, "primary")
         self.apply_button.clicked.connect(self._request_apply)
         self.cancel_button.clicked.connect(self.reject)
         self.reset_button.clicked.connect(self.editor.reset_draft)

@@ -94,8 +94,8 @@ class _FakeExecutor:
             ),
         )
 
-    def render_command_plan(self, template, variables):
-        return self.planner.render_command_plan(template, variables)
+    def render_command_plan(self, template, variables, **options):
+        return self.planner.render_command_plan(template, variables, **options)
 
     def start_commands(
         self,
@@ -335,7 +335,7 @@ def test_viewer_context_uses_sparse_integer_plan_keys_as_command_indices(
     tmp_path,
 ) -> None:
     executor = _FakeExecutor()
-    executor.render_command_plan = lambda *_args: (
+    executor.render_command_plan = lambda *_args, **_options: (
         "viewer three; viewer seven",
         {3: "viewer three", 7: "viewer seven"},
     )
@@ -354,7 +354,7 @@ def test_viewer_context_uses_sparse_integer_plan_keys_as_command_indices(
 
 def test_viewer_plan_rejects_non_integer_command_keys_before_launch(tmp_path) -> None:
     executor = _FakeExecutor()
-    executor.render_command_plan = lambda *_args: (
+    executor.render_command_plan = lambda *_args, **_options: (
         "viewer invalid",
         {"first": "viewer invalid"},
     )
@@ -402,7 +402,7 @@ def test_command_output_query_is_exact_non_destructive_and_requires_active_workf
     assert executor.output_queries == [3, 3]
 
     workflow.close()
-    with pytest.raises(QcSessionError, match="closed"):
+    with pytest.raises(QcSessionError, match="已关闭"):
         workflow.command_output_since(3)
     assert executor.output_queries == [3, 3]
 
@@ -900,7 +900,7 @@ def test_unsaved_draft_blocks_plain_navigation(tmp_path) -> None:
     workflow = _workflow(tmp_path)
     workflow.set_notes("draft")
 
-    with pytest.raises(QcSessionError, match="unsaved"):
+    with pytest.raises(QcSessionError, match="还没有保存"):
         workflow.navigate_to("SUB002")
     assert workflow.current_easyqcid == "SUB001"
 
@@ -909,14 +909,14 @@ def test_closed_workflow_rejects_late_mutation_and_save(tmp_path) -> None:
     workflow = _workflow(tmp_path)
     workflow.close()
 
-    with pytest.raises(QcSessionError, match="closed"):
+    with pytest.raises(QcSessionError, match="已关闭"):
         workflow.set_score("1", "Good")
-    with pytest.raises(QcSessionError, match="closed"):
+    with pytest.raises(QcSessionError, match="已关闭"):
         workflow.save()
 
 
 def test_has_viewer_command_reflects_the_module_template(tmp_path) -> None:
-    """Patterns R2-10(a): QC start opens the viewer only when one exists."""
+    """QC start opens the viewer only when one exists."""
 
     assert _workflow(tmp_path / "with").has_viewer_command is True
     module = _module()

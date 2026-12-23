@@ -371,7 +371,11 @@ def test_qt_startup_warning_schedules_exactly_one_toolkit_dialog(monkeypatch):
     assert len(callbacks) == 1
     assert callbacks[0][0] == 0
     callbacks[0][1]()
-    assert shown == [(window, "日志记录受限", "file logging unavailable")]
+    ((parent, title, message),) = shown
+    assert (parent, title) == (window, "日志记录受限")
+    # What it means in the interface language, then the detail.
+    assert message.startswith("EasyQC 可以照常使用，但日志文件写不了")
+    assert message.endswith("\n\nfile logging unavailable")
 
 
 def test_qt_event_loop_consumes_current_logging_status_once(monkeypatch):

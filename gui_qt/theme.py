@@ -23,24 +23,35 @@ from pathlib import Path
 from string import Template
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QFontInfo,
+    QGuiApplication,
+    QPalette,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QComboBox,
     QFrame,
     QHBoxLayout,
+    QLabel,
     QSizePolicy,
     QStyle,
     QWidget,
 )
 
 CONTENT_MARGIN = 20
+# A table keeps its toolbar near the top and its status line near the bottom.
+TABLE_PAGE_MARGINS = (CONTENT_MARGIN, 12, CONTENT_MARGIN, 8)
+DIALOG_MARGINS = (18, 16, 18, 14)
 SECTION_SPACING = 16
 CONTROL_SPACING = 8
 CONTROL_HEIGHT = 34
 TOOL_HEIGHT = 30
-NAVIGATION_ROW_HEIGHT = 44
+NAVIGATION_ROW_HEIGHT = 42
 COMBO_POPUP_MIN_VISIBLE_ITEMS = 5
 COMBO_POPUP_MAX_VISIBLE_ITEMS = 8
 _THEME_BLOCK_START = "/* EasyQC managed theme: start */"
@@ -50,6 +61,20 @@ _THEME_BLOCK_PATTERN = re.compile(
     rf"{re.escape(_THEME_BLOCK_END)}",
     re.DOTALL,
 )
+
+# Text sizes are shares of the desktop's own text size, so that a heading is
+# larger than the text below it whatever size the desktop uses.  Desktop text
+# below this many pixels is raised to it: Chinese characters blur below 13.
+MINIMUM_TEXT_PIXELS = 13
+TYPE_SCALE = {
+    "fs_caption": 0.86,
+    "fs_meta": 0.93,
+    "fs_card": 1.08,
+    "fs_heading": 1.24,
+    "fs_page": 1.46,
+    "fs_brand": 1.46,
+    "fs_startup": 2.3,
+}
 
 # Design tokens.  Names describe intent, not hue, so pages stay consistent.
 PALETTE = {
@@ -127,12 +152,12 @@ QWidget#primaryNavigationPanel {
 }
 QLabel#productName {
     color: #FFFFFF;
-    font-size: 20px;
+    font-size: $fs_brand;
     font-weight: 700;
 }
-QLabel#productTagline, QLabel#navigationSectionLabel {
+QLabel#navigationSectionLabel {
     color: $nav_text_muted;
-    font-size: 11px;
+    font-size: $fs_caption;
     font-weight: 600;
     padding: 2px 4px 0 2px;
 }
@@ -167,10 +192,10 @@ QListWidget#primaryNavigation {
 QListWidget#primaryNavigation::item {
     border: 0;
     border-left: 3px solid transparent;
-    border-radius: 8px;
+    border-radius: 7px;
     margin: 1px 0;
     /* The right padding leaves room for the "own window" button. */
-    padding: 8px 32px 8px 9px;
+    padding: 7px 32px 7px 9px;
 }
 QListWidget#primaryNavigation::item:hover {
     background: rgba(255, 255, 255, 0.06);
@@ -192,7 +217,7 @@ QLabel#projectNavigationLabel {
 QLabel#projectNavigationContext {
     background: transparent;
     color: $accent;
-    font-size: 11px;
+    font-size: $fs_meta;
 }
 QWidget#settingsBar {
     border-top: 1px solid $nav_rule;
@@ -206,7 +231,7 @@ QToolButton#settingsDetachButton {
 QToolButton#settingsDetachButton:hover {
     background: rgba(255, 255, 255, 0.12);
 }
-QPushButton#settingsButton, QPushButton#journalButton {
+QPushButton#settingsButton, QPushButton#journalButton, QPushButton#manualButton {
     background: transparent;
     color: $nav_text;
     border: 1px solid transparent;
@@ -217,7 +242,9 @@ QPushButton#settingsButton, QPushButton#journalButton {
 QPushButton#settingsButton:hover,
 QPushButton#settingsButton:focus,
 QPushButton#journalButton:hover,
-QPushButton#journalButton:focus {
+QPushButton#journalButton:focus,
+QPushButton#manualButton:hover,
+QPushButton#manualButton:focus {
     background: rgba(255, 255, 255, 0.07);
     color: #FFFFFF;
 }
@@ -229,12 +256,56 @@ QStackedWidget#workspaceStack {
     background: $canvas;
     border: none;
 }
+QFrame#manualNavigation {
+    background: $canvas;
+    border: none;
+    border-right: 1px solid $border;
+}
+QTreeWidget#manualTree {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}
+QTreeWidget#manualTree::item {
+    padding: 5px 6px;
+    border-radius: 6px;
+}
+QTreeWidget#manualTree::branch {
+    background: transparent;
+    border-image: none;
+    image: none;
+}
+QTreeWidget#manualTree::branch:has-children:closed {
+    image: url("$asset_chevron_right");
+}
+QTreeWidget#manualTree::branch:has-children:open {
+    image: url("$asset_chevron_down");
+}
+QToolButton#manualBarButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+}
+QToolButton#manualBarButton:hover {
+    background: $surface_sunken;
+}
+QWidget#manualPage, QTextBrowser#manualBrowser {
+    background: $surface;
+    color: $text;
+    border: none;
+}
+QFrame#manualBar {
+    background: $surface;
+    border: none;
+    border-bottom: 1px solid $rule;
+}
 QWidget#journalRoot {
     background: $canvas;
 }
 QLabel#journalHeading {
     color: $text;
-    font-size: 18px;
+    font-size: $fs_page;
     font-weight: 700;
 }
 QLabel#journalBanner {
@@ -283,7 +354,7 @@ QListView#journalList {
 }
 QLabel#journalTitle {
     color: $text;
-    font-size: 17px;
+    font-size: $fs_heading;
     font-weight: 650;
 }
 QLabel#journalCommentsHeading {
@@ -294,7 +365,7 @@ QLabel#journalCommentsHeading {
 }
 QLabel#journalEditHeading {
     color: $text;
-    font-size: 15px;
+    font-size: $fs_card;
     font-weight: 650;
 }
 QPlainTextEdit#journalText, QPlainTextEdit#journalText[readOnly="true"] {
@@ -337,6 +408,9 @@ QFrame[frameShape="5"] {
     max-width: 1px;
     min-width: 1px;
 }
+QWidget#configModuleCommitRow {
+    border-top: 1px solid $border;
+}
 QScrollArea#qcListImportScroll, QScrollArea#qcListImportScroll > QWidget,
 QScrollArea#qcListImportScroll > QWidget > QWidget#qtQcListImportPage {
     background: transparent;
@@ -347,6 +421,10 @@ QLabel[role="sectionTitle"] {
 }
 QLabel[role="secondary"] {
     color: $text_secondary;
+}
+QLabel[role="fieldTitle"] {
+    color: $text_secondary;
+    font-size: $fs_meta;
 }
 QLabel[role="secondary"][tone="warning"] {
     color: $warning;
@@ -406,6 +484,21 @@ QDateEdit:focus, QDateTimeEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {
 QLineEdit:read-only, QPlainTextEdit[readOnly="true"], QTextEdit[readOnly="true"] {
     background: $surface_subtle;
     color: $text_secondary;
+}
+/* A value to read and copy, not to edit: text without a box around it. */
+QLineEdit[plain="true"], QLineEdit[plain="true"]:read-only,
+QLineEdit[plain="true"]:hover, QLineEdit[plain="true"]:focus {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    color: $text_secondary;
+}
+QLineEdit#projectNamePreview[plain="true"],
+QLineEdit#projectNamePreview[plain="true"]:read-only {
+    color: $text;
+    font-size: $fs_heading;
+    font-weight: 700;
 }
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled,
 QDoubleSpinBox:disabled, QPlainTextEdit:disabled, QTextEdit:disabled {
@@ -578,6 +671,29 @@ QPushButton[role="primary"]:disabled, QToolButton[role="primary"]:disabled {
     border-color: #B9CCE8;
     color: #F4F7FB;
 }
+/* The main action repeated on every row of a list: a column of filled
+   buttons would outweigh the names beside them. */
+QPushButton[role="soft"] {
+    background: $primary_soft;
+    color: $primary_pressed;
+    border-color: transparent;
+    font-weight: 600;
+}
+QPushButton[role="soft"]:hover, QPushButton[role="soft"]:focus {
+    background: $primary;
+    border-color: $primary;
+    color: #FFFFFF;
+}
+QPushButton[role="soft"]:pressed {
+    background: $primary_pressed;
+    border-color: $primary_pressed;
+    color: #FFFFFF;
+}
+QPushButton[role="soft"]:disabled {
+    background: $surface_sunken;
+    border-color: transparent;
+    color: $text_disabled;
+}
 QPushButton[role="danger"], QToolButton[role="danger"] {
     color: $danger;
     border-color: $danger_border;
@@ -621,7 +737,7 @@ QToolButton#softwareVersionButton::menu-indicator {
     right: 8px;
     bottom: 11px;
 }
-QListWidget#pythonColumnList::item {
+QListWidget::item {
     padding: 4px 8px;
     border-radius: 6px;
 }
@@ -676,6 +792,11 @@ QListWidget#projectList::item, QListWidget#moduleTemplatesList::item {
     padding: 8px 10px;
     border-radius: 7px;
     margin: 1px 2px;
+}
+QListWidget#moduleList::item {
+    border-radius: 8px;
+    margin: 1px 3px;
+    padding: 0;
 }
 QHeaderView {
     background: transparent;
@@ -754,14 +875,15 @@ QGroupBox {
     color: #26344A;
     border: 1px solid $border;
     border-radius: 10px;
-    margin-top: 18px;
-    padding: 2px 2px 0 2px;
+    margin-top: 24px;
+    padding: 4px 4px 2px 4px;
+    font-weight: 650;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 4px;
+    left: 0;
     top: 0;
-    padding: 0 4px;
+    padding: 0 0 5px 0;
     color: #26344A;
 }
 QGroupBox:disabled, QGroupBox::title:disabled {
@@ -778,12 +900,12 @@ QToolBar::separator {
     margin: 6px 4px;
 }
 QToolBar[compact="true"] QToolButton {
-    padding-left: 8px;
-    padding-right: 8px;
+    padding-left: 10px;
+    padding-right: 10px;
 }
 QToolBar#configModuleListToolbar QToolButton {
-    padding-left: 4px;
-    padding-right: 4px;
+    padding-left: 8px;
+    padding-right: 8px;
 }
 QToolButton#qt_toolbar_ext_button {
     border: none;
@@ -836,6 +958,10 @@ QScrollBar::handle:hover {
 }
 QScrollBar::handle:pressed {
     background: #8494A9;
+}
+/* Everything is in view: no handle that cannot be moved. */
+QScrollBar::handle:disabled {
+    background: transparent;
 }
 QScrollBar::add-line, QScrollBar::sub-line {
     width: 0;
@@ -914,7 +1040,7 @@ QWidget#startupAccent {
 }
 QLabel#startupProductName {
     color: #14263F;
-    font-size: 30px;
+    font-size: $fs_startup;
     font-weight: 700;
 }
 QLabel#startupSubtitle {
@@ -925,11 +1051,11 @@ QLabel#startupStatus {
 }
 QLabel#startupMeta {
     color: $text_tertiary;
-    font-size: 11px;
+    font-size: $fs_caption;
 }
 QLabel#qcShortcutHint {
     color: $text_tertiary;
-    font-size: 11px;
+    font-size: $fs_caption;
 }
 QGroupBox#scoreGroup, QGroupBox#tagGroup, QGroupBox#notesGroup {
     background: transparent;
@@ -995,7 +1121,7 @@ QLabel#commandOutputSummary[role="error"] {
     font-weight: 600;
 }
 QLabel#commandOutputRunningCount {
-    font-size: 11px;
+    font-size: $fs_caption;
     padding: 1px 8px;
 }
 QWidget#commandOutputBody {
@@ -1003,7 +1129,7 @@ QWidget#commandOutputBody {
 }
 QWidget#commandOutputBody QLabel#commandOutputStatus {
     color: $text_tertiary;
-    font-size: 11px;
+    font-size: $fs_caption;
     padding: 0 12px;
 }
 QWidget#commandOutputBody QLabel#commandOutputStatus[role="error"] {
@@ -1028,6 +1154,10 @@ QTableView[dataGrid="true"]::item {
     border-bottom: 1px solid $rule;
     padding: 0 10px;
 }
+/* Rows of several lines, with their text at the top. */
+QTableView#ratingHistoryTable::item {
+    padding: 7px 10px;
+}
 QTableView[dataGrid="true"]::item:hover {
     background: #F3F7FD;
 }
@@ -1042,7 +1172,8 @@ QTableView[dataGrid="true"] QHeaderView::section:horizontal {
     border: none;
     border-right: 1px solid $rule;
     border-bottom: 1px solid $border_strong;
-    padding: 0 10px;
+    /* A cell draws its text 3px inside its padding; the header does not. */
+    padding: 0 13px;
 }
 QTableView[dataGrid="true"] QHeaderView::section:horizontal:hover {
     background: #EEF2F7;
@@ -1082,7 +1213,7 @@ QToolBar[toolbarStyle="quiet"] QToolButton, QPushButton[role="tool"] {
     background: transparent;
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 4px 9px 4px 7px;
+    padding: 4px 6px 4px 5px;
     color: #34425A;
 }
 QToolBar[toolbarStyle="quiet"] QToolButton:hover, QPushButton[role="tool"]:hover {
@@ -1150,12 +1281,12 @@ QFrame[role="segmented"] QPushButton:disabled {
 /* ---- Cards with a title row ---- */
 QLabel[role="cardTitle"] {
     color: $text;
-    font-size: 14px;
+    font-size: $fs_card;
     font-weight: 650;
 }
 QLabel[role="meta"] {
     color: $text_tertiary;
-    font-size: 12px;
+    font-size: $fs_meta;
 }
 QLabel[role="meta"][tone="warning"] {
     color: $warning;
@@ -1177,7 +1308,7 @@ QFrame#qcListImportDock QLabel#qcListImportDockTitle {
 }
 QFrame#qcListImportDock QLabel#qcListImportStats,
 QFrame#qcListImportDock QLabel#qcListImportMatchSummary {
-    font-size: 12px;
+    font-size: $fs_meta;
 }
 QFrame#qcListImportDock[state="ready"] {
     background: $dock;
@@ -1374,13 +1505,51 @@ def theme_asset_paths() -> dict[str, str]:
     return paths
 
 
+def text_pixels(app: QApplication | None = None) -> int:
+    """The pixel size of ordinary text (13 without an application)."""
+
+    app = app or QApplication.instance()
+    if not isinstance(app, QGuiApplication):
+        return MINIMUM_TEXT_PIXELS
+    return max(MINIMUM_TEXT_PIXELS, QFontInfo(app.font()).pixelSize())
+
+
+def code_font() -> QFont:
+    """The desktop's fixed-width font, no smaller than the text around it."""
+
+    font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+    text = QApplication.font()
+    if QFontInfo(font).pixelSize() < QFontInfo(text).pixelSize():
+        if text.pointSizeF() > 0:
+            font.setPointSizeF(text.pointSizeF())
+        else:
+            font.setPixelSize(text.pixelSize())
+    return font
+
+
+def _use_readable_text(app: QApplication) -> None:
+    """Raise a desktop font that is too small for Chinese; keep its family."""
+
+    font = app.font()
+    pixels = QFontInfo(font).pixelSize()
+    if not 0 < pixels < MINIMUM_TEXT_PIXELS:
+        return
+    if font.pointSizeF() > 0:
+        font.setPointSizeF(font.pointSizeF() * MINIMUM_TEXT_PIXELS / pixels)
+    else:
+        font.setPixelSize(MINIMUM_TEXT_PIXELS)
+    app.setFont(font)
+
+
 def build_theme_stylesheet() -> str:
     available = theme_asset_paths()
+    base = text_pixels()
+    sizes = {name: f"{round(base * share)}px" for name, share in TYPE_SCALE.items()}
     assets = {
         f"asset_{stem.replace('-', '_')}": available.get(stem, "")
         for stem in _INDICATOR_SPECS
     }
-    return THEME_TEMPLATE.substitute(**PALETTE, **assets).strip()
+    return THEME_TEMPLATE.substitute(**PALETTE, **assets, **sizes).strip()
 
 
 THEME_STYLESHEET = THEME_TEMPLATE.template
@@ -1402,8 +1571,11 @@ def configure_application_identity(app: QApplication) -> None:
 
     app.setApplicationName("EasyQC")
     app.setOrganizationName("EasyQC")
+    if isinstance(app, QGuiApplication):
+        # Wayland desktops find the window's icon through easyqc.desktop.
+        app.setDesktopFileName("easyqc")
     if isinstance(app, QGuiApplication) and app.windowIcon().isNull():
-        from gui_qt.icons import application_icon
+        from gui_qt.brand import application_icon
 
         app.setWindowIcon(application_icon())
 
@@ -1482,6 +1654,18 @@ def configure_combo_box_presentation(combo: QComboBox) -> None:
             ),
         )
     view.setMinimumWidth(max(combo.width(), desired_width))
+
+
+class MessageLabel(QLabel):
+    """A line for messages that takes no space while it has nothing to say."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self.setVisible(bool(text))
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        super().setText(text)
+        self.setVisible(bool(text))
 
 
 class _ComboBoxPresentationFilter(QObject):
@@ -1577,6 +1761,7 @@ def apply_easyqc_theme(app: QApplication) -> None:
 
     _install_combo_box_presentation(app)
     _use_light_colors(app)
+    _use_readable_text(app)
     theme = build_theme_stylesheet()
     managed_theme = (
         f"{_THEME_BLOCK_START}\n{theme}\n{_THEME_BLOCK_END}"
@@ -1597,7 +1782,7 @@ def apply_easyqc_theme(app: QApplication) -> None:
 def set_button_role(button: QAbstractButton, role: str = "secondary") -> None:
     """Assign one visual action role while retaining native button behavior."""
 
-    if role not in {"primary", "secondary", "danger", "quiet", "tool"}:
+    if role not in {"primary", "secondary", "soft", "danger", "quiet", "tool"}:
         raise ValueError(f"Unsupported EasyQC button role: {role!r}")
     button.setProperty("role", role)
     button.setMinimumHeight(TOOL_HEIGHT if role == "tool" else CONTROL_HEIGHT)
@@ -1680,8 +1865,9 @@ def configure_data_grid(view, *, row_height: int = 30, header_height: int = 34) 
     vertical.setHighlightSections(False)
     vertical.setDefaultSectionSize(row_height)
     vertical.setMinimumSectionSize(min(row_height, 22))
-    view.style().unpolish(view)
-    view.style().polish(view)
+    for widget in (view, horizontal, vertical):
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
 
 def size_window_to_screen(
@@ -1728,6 +1914,8 @@ def set_label_tone(label, role: str, tone: str | None = None) -> None:
 
 
 __all__ = [
+    "MessageLabel",
+    "code_font",
     "configure_data_grid",
     "repolish",
     "segmented_control",
@@ -1743,6 +1931,8 @@ __all__ = [
     "NAVIGATION_ROW_HEIGHT",
     "PALETTE",
     "SECTION_SPACING",
+    "TABLE_PAGE_MARGINS",
+    "DIALOG_MARGINS",
     "THEME_STYLESHEET",
     "apply_easyqc_theme",
     "build_theme_stylesheet",

@@ -451,7 +451,7 @@ def test_qc_factory_rejects_snapshot_after_project_switch_even_for_same_id(tmp_p
     beta = services.project_context_service.snapshot()
 
     assert beta.context_revision > alpha.context_revision
-    with pytest.raises(ProjectContextError, match="stale"):
+    with pytest.raises(ProjectContextError, match="请刷新项目后再试"):
         services.project_context_service.create_qc_workflow(
             alpha,
             module_name="AnatQC",
@@ -564,7 +564,7 @@ def test_zero_match_filter_can_save_and_resolve_but_default_launch_rejects(
         "AnatQC",
     ) == ()
 
-    with pytest.raises(ProjectContextError, match="matches no subjects"):
+    with pytest.raises(ProjectContextError, match="没有匹配的条目"):
         services.project_context_service.create_qc_workflow(
             snapshot,
             module_name="AnatQC",
@@ -728,6 +728,29 @@ def test_qc_row_context_and_record_workflow_use_the_snapshot_rating_index(
     assert workflow.current_module.scores["1"].value == "Good"
 
 
+def test_rating_history_is_read_from_the_file_as_it_is_now(tmp_path) -> None:
+    services = build_app_services(tmp_path / "projects.json")
+    project = _add_project(services, tmp_path, "SAMPLE")
+    context = services.project_context_service
+    session = QcWorkflowService(
+        _module_payload(),
+        _subjects(),
+        rating_dir=project.rating_dir / "AnatQC" / "rater1",
+        code_executor=services.code_executor,
+    )
+    session.set_score("1", "Good")
+    session.save()
+    snapshot = context.snapshot()
+    session.set_score("1", "Fair")
+    session.save()  # after the snapshot
+    key = {"easyqcid": "SUB001", "module_name": "AnatQC", "rater": "rater1"}
+    (visit,) = context.rating_history(snapshot, **key)
+    assert [save["changes"][0]["to"] for save in visit["saves"]] == ["Good", "Fair"]
+    assert context.rating_history(snapshot, **{**key, "easyqcid": "SUB002"}) == []
+    with pytest.raises(ProjectContextError):
+        context.rating_history(snapshot, **{**key, "rater": "../x"})
+
+
 def test_historical_record_workflow_uses_saved_schema_complete_queue_and_ratings(
     tmp_path,
 ) -> None:
@@ -855,13 +878,13 @@ def test_qc_row_context_and_record_factory_reject_stale_or_unknown_facts(
     _add_project(services, tmp_path, "BETA")
     services.project_context_service.snapshot()
 
-    with pytest.raises(ProjectContextError, match="stale"):
+    with pytest.raises(ProjectContextError, match="请刷新项目后再试"):
         services.project_context_service.qc_row_context(stale, "SUB001")
 
     current = services.project_context_service.snapshot()
-    with pytest.raises(ProjectContextError, match="not in"):
+    with pytest.raises(ProjectContextError, match="没有这一条"):
         services.project_context_service.qc_row_context(current, "UNKNOWN")
-    with pytest.raises(ProjectContextError, match="not found"):
+    with pytest.raises(ProjectContextError, match="找不到这条质控记录"):
         services.project_context_service.create_qc_record_workflow(
             current,
             easyqcid="SUB001",

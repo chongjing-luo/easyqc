@@ -2836,7 +2836,7 @@ def _window_with_module(qtbot, tmp_path, **module_changes):
 
 
 def test_start_qc_opens_the_first_items_viewer(qtbot, tmp_path, viewer_launches):
-    """Patterns R2-10(a): "Start QC" shows the first item, not only after Next."""
+    """"Start QC" shows the first item, not only after Next."""
 
     window, _services = _window(qtbot, tmp_path)
 
@@ -2946,7 +2946,7 @@ def test_missing_rater_can_be_entered_in_the_prompt_and_starts_qc(
     tmp_path,
     monkeypatch,
 ) -> None:
-    """Patterns R2-10(b): the rater is typed where QC start asks for it."""
+    """The rater is typed where QC start asks for it."""
 
     window = _window_with_module(qtbot, tmp_path, rater=None)
 
@@ -3171,7 +3171,7 @@ def test_qc_window_and_its_dialogs_show_no_chinese_in_english_mode(
     tmp_path,
     monkeypatch,
 ) -> None:
-    """Patterns R2-8: English mode beyond the main pages.
+    """English mode beyond the main pages.
 
     The project, module, rater and items are named in English here, so any
     Chinese character or full-width punctuation mark on screen is EasyQC's.
@@ -3270,7 +3270,7 @@ def test_module_editors_keep_their_sections_together_in_a_tall_window(qtbot, tmp
     def module_gaps():
         root = config.module_name.window()
         return (
-            top(config.module_name, root) - top(config.module_basic_title, root),
+            top(config.module_name, root) - top(config.module_editor_title, root),
             top(config.score_section_label, root) - top(config.module_name, root),
             top(config.module_viewer_section, root) - top(config.score_table, root),
         )

@@ -1,4 +1,4 @@
-"""Hover help with examples on input fields and buttons (Patterns R2-1)."""
+"""Hover help with examples on input fields and buttons."""
 
 from __future__ import annotations
 

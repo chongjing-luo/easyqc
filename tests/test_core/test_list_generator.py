@@ -383,7 +383,7 @@ def test_shell_cancel_ends_when_a_process_outside_the_group_keeps_the_pipes(tmp_
         assert not worker.is_alive(), "_run_shell is still waiting for the pipes"
         result = outcome[0]
         assert (result.cancelled, result.error, result.output) == (True, "", "")
-        assert len(logged) == 1 and "占着输出管道" in logged[0]
+        assert len(logged) == 1 and "still hold the output pipes" in logged[0]
     finally:
         # The kill of the group cannot reach that process: end it here. The
         # cancel also stops whatever is still in the group.
