@@ -104,6 +104,12 @@ ROWS: tuple[Row, ...] = (
         variant="ubuntu-22.04",
     ),
     Row(
+        key="linux-x86_64-ubuntu-24.04",
+        target="linux-x86_64",
+        archive_label="Ubuntu 24.04（x86_64）",
+        variant="ubuntu-24.04",
+    ),
+    Row(
         key="windows-x86_64",
         target="windows-x86_64",
         installer_label=PLATFORM_LABEL["windows-x86_64"],
@@ -114,6 +120,11 @@ ROWS: tuple[Row, ...] = (
         target="macos-arm64",
         installer_label=PLATFORM_LABEL["macos-arm64"],
         archive_label="macOS 13 及以上（Apple 芯片）",
+    ),
+    Row(
+        key="macos-x86_64",
+        target="macos-x86_64",
+        archive_label="macOS 13 及以上（Intel 芯片）",
     ),
 )
 # The rows that build each kind of product, in the order the release lists them.

@@ -411,14 +411,15 @@ def test_the_release_is_created_when_the_tag_has_none(tmp_path: Path) -> None:
         directory / "linux-x86_64-ubuntu-22.04" / f"EasyQC-{VERSION}-linux-x86_64-ubuntu-22.04-1"
         / "portable" / PORTABLE_NAMES["linux-x86_64-ubuntu-22.04"]
     )
-    assert api.assets[901][1] == first_archive.read_bytes()
+    uploaded = {name: payload for name, payload in api.assets.values()}
+    assert uploaded[first_archive.name] == first_archive.read_bytes()
     # The row's installer travels in the same run artifact as its archive.
-    assert api.assets[904][1] == (
+    assert uploaded[NAMES["linux-x86_64"]] == (
         directory / "linux-x86_64-ubuntu-22.04" / f"EasyQC-{VERSION}-linux-x86_64-ubuntu-22.04-1"
         / NAMES["linux-x86_64"]
     ).read_bytes()
-    assert api.assets[907][0] == "SHA256SUMS"
-    assert api.assets[907][1] == (directory / "SHA256SUMS").read_bytes()
+    assert uploaded["SHA256SUMS"] == (directory / "SHA256SUMS").read_bytes()
+    assert [name for name, _payload in api.assets.values()] == names
 
 
 def test_an_existing_release_gets_the_download_block_appended_and_the_same_named_assets_replaced(
