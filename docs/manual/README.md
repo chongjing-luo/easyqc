@@ -1,6 +1,6 @@
 # EasyQC 用户手册
 
-适用于 EasyQC 1.4.0。
+适用于 EasyQC 1.4.1。
 
 ## EasyQC 的功能
 
