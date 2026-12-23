@@ -19,7 +19,7 @@ concurrency:
   group: native-installers-${{ github.ref }}
   cancel-in-progress: false
 
-# 每一行产出两样东西里的至少一样：一个安装包，一个解压即用的压缩包（不需要管理员权限）。
+# 每一行产出两样东西里的至少一样（安装包、解压即用的压缩包）：一个安装包，一个解压即用的压缩包（不需要管理员权限）。
 # key 是这一行的名字：它的运行产物叫这个名字，发布任务也按这个名字取回它。
 jobs:
   build:
@@ -35,6 +35,14 @@ jobs:
             target: linux-x86_64
             variant: ubuntu-22.04
             installer: true
+          # Ubuntu 24.04 只出压缩包：安装包仍是 22.04 的那一个。用的是同一个审核过的 22.04 光标库。
+          - key: linux-x86_64-ubuntu-24.04
+            runner: ubuntu-24.04
+            lock: packaging/locks/python-3.10.17/linux-x86_64/build.txt
+            app_path: dist/EasyQC-vVERSION-linux-x86_64
+            target: linux-x86_64
+            variant: ubuntu-24.04
+            installer: false
           - key: windows-x86_64
             runner: windows-2022
             lock: packaging/locks/python-3.10.17/windows-x86_64/build.txt
@@ -49,6 +57,14 @@ jobs:
             target: macos-arm64
             variant: ''
             installer: true
+          # Intel 芯片的 Mac 只出压缩包。锁和 Apple 芯片的是同一份：它列的是所有平台的校验值。
+          - key: macos-x86_64
+            runner: macos-15-intel
+            lock: packaging/locks/python-3.10.17/macos-x86_64/build.txt
+            app_path: dist/EasyQC.app
+            target: macos-x86_64
+            variant: ''
+            installer: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -450,12 +466,20 @@ jobs:
           path: release/linux-x86_64-ubuntu-22.04
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          pattern: EasyQC-*-linux-x86_64-ubuntu-24.04-${{ github.run_id }}
+          path: release/linux-x86_64-ubuntu-24.04
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
           pattern: EasyQC-*-windows-x86_64-${{ github.run_id }}
           path: release/windows-x86_64
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: EasyQC-*-macos-arm64-${{ github.run_id }}
           path: release/macos-arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: EasyQC-*-macos-x86_64-${{ github.run_id }}
+          path: release/macos-x86_64
 
       - name: Attach the installers to the release
         shell: bash

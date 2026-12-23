@@ -28,8 +28,10 @@ EasyQC 的发布文件由同一源码分别在对应的系统上生成，每个�
 | 系统 | 开箱即用（解压即用，不需要管理员权限） | 安装包 |
 |---|---|---|
 | Ubuntu 22.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | `EasyQC-<version>-linux-x86_64.deb`（`sudo apt install ./EasyQC-...deb`） |
+| Ubuntu 24.04 x86_64 | `EasyQC-<version>-linux-x86_64-ubuntu-24.04.zip` | 同上 |
 | Windows 11 x86_64 | `EasyQC-<version>-windows-x86_64.zip` | `EasyQC-<version>-windows-x86_64-setup.exe`（双击或静默安装） |
 | macOS 13+ arm64 | `EasyQC-<version>-macos-arm64.zip` | `EasyQC-<version>-macos-arm64.dmg`（把 `EasyQC.app` 拖入 Applications） |
+| macOS 13+ Intel | `EasyQC-<version>-macos-x86_64.zip` | — |
 
 开箱即用的版本解压后直接运行，发布在 [Releases](https://github.com/chongjing-luo/easyqc/releases) 页面，用法见[用户手册 1.2 节](docs/manual/01-install.md)。
 
