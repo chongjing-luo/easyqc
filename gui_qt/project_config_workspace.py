@@ -885,13 +885,9 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_filter_title = QLabel("质控名单", self.module_filter_section)
         self.module_filter_title.setObjectName("moduleFilterTitle")
         self.module_filter_title.setProperty("role", "sectionTitle")
-        filter_layout.addWidget(self.module_filter_title)
-        filter_row = QHBoxLayout()
         self.module_filter_summary = QLabel("未选择模块", self.module_filter_section)
         self.module_filter_summary.setObjectName("moduleFilterSummary")
         self.module_filter_summary.setAccessibleName("质控名单筛选摘要")
-        self.module_filter_summary.setWordWrap(True)
-        filter_row.addWidget(self.module_filter_summary, 1)
         self.set_module_filter_button = QPushButton(
             "设置筛选",
             self.module_filter_section,
@@ -907,19 +903,28 @@ class QtProjectConfigWorkspace(QWidget):
         self.set_module_filter_button.setAccessibleName("设置质控名单筛选")
         self.clear_module_filter_button.setAccessibleName("清除质控名单筛选")
         self.view_filtered_list_button.setAccessibleName("查看名单")
-        filter_row.addWidget(self.set_module_filter_button)
-        filter_row.addWidget(self.clear_module_filter_button)
-        filter_layout.addLayout(filter_row)
-        order_row = QHBoxLayout()
         self.module_order_summary = QLabel("", self.module_filter_section)
         self.module_order_summary.setObjectName("moduleOrderSummary")
         self.module_order_summary.setWordWrap(True)
         protect_user_text(self.module_order_summary, "text")
         self.set_module_order_button = QPushButton(self.module_filter_section)
-        order_row.addWidget(self.module_order_summary, 1)
-        order_row.addWidget(self.set_module_order_button)
-        order_row.addWidget(self.view_filtered_list_button)
-        filter_layout.addLayout(order_row)
+        # All buttons beside the title, what is set in one line below.
+        button_row = QHBoxLayout()
+        button_row.addWidget(self.module_filter_title)
+        button_row.addStretch(1)
+        for button in (
+            self.set_module_filter_button,
+            self.clear_module_filter_button,
+            self.set_module_order_button,
+            self.view_filtered_list_button,
+        ):
+            button_row.addWidget(button)
+        filter_layout.addLayout(button_row)
+        summary_row = QHBoxLayout()
+        summary_row.setSpacing(16)
+        summary_row.addWidget(self.module_filter_summary)
+        summary_row.addWidget(self.module_order_summary, 1)
+        filter_layout.addLayout(summary_row)
         self.module_filter_error_label = QLabel("", self.module_filter_section)
         self.module_filter_error_label.setObjectName("moduleFilterError")
         self.module_filter_error_label.setProperty("role", "error")
@@ -2139,7 +2144,7 @@ class QtProjectConfigWorkspace(QWidget):
             )
             text = tr("order.summary.columns", names=names)
         elif order.mode == ORDER_RANDOM:
-            text = tr("order.summary.random", seed=order.seed)
+            text = tr("order.summary.random")
         else:
             text = tr("order.summary.list")
         self.module_order_summary.setText(text)
@@ -2854,7 +2859,7 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_label.setToolTip("")
         self.module_rater.clear()
         self.module_rater.setToolTip("")
-        self.command_editor.set_groups([("", "direct")])
+        self.command_editor.set_groups([("", "shell")])
         # New modules close earlier viewers by default.
         self.module_control.setChecked(True)
         # Starter values become rating data, so they are English whatever the

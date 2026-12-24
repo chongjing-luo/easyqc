@@ -8,17 +8,21 @@ the template and escape a list value for the place it lands in:
 
 * :func:`fill_shell`: a command for ``sh`` or ``cmd.exe``;
 * :func:`fill_direct`: a command EasyQC splits into arguments itself;
-* :func:`fill_script`: the Python text of a ``SCRIPT`` command.
+* :func:`fill_script`: the Python, MATLAB or R text of a script command.
 
 Left alone on purpose:
 
 * **Constants** (names outside ``data``) are written by the same people as
   the commands and may hold several words, options or ``$HOME``. Only inside a
-  Python string of a script are they escaped too: ``"C:\\new"`` would
-  otherwise mean a line break.
+  string of a script are they escaped too: ``"C:\\new"`` would otherwise mean
+  a line break in Python and R.
 * **Spaces and wildcards** in a list value. A column may hold several options
   or a pattern such as ``run-*.nii.gz``; quote the placeholder to keep a value
   with spaces together: ``"{path}"``.
+
+``df$age`` in R and ``files{sub}`` in MATLAB are code, not placeholders. In
+scripts of these languages only ``${name}`` is one outside a string; inside a
+string every form is, and none in a comment.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
+
+from core.script_command import MATLAB, PYTHON, R
 
 PLACEHOLDER = re.compile(
     r"\$\{(?P<dollar_brace>\w+)\}"
@@ -46,6 +52,8 @@ _DOUBLE_SPECIAL = re.compile(r"[$`\"\\]")
 _WORD_START = re.compile(r"[\s;&|()]")
 _HEREDOC = re.compile(r"<<(?P<dash>-?)[ \t]*(?P<quote>['\"\\]?)(?P<name>\w+)['\"]?")
 _PLAIN_TOKEN = re.compile(r"[\w.+-]*\Z")
+# Not 001, which is an identifier: as a number it would lose its zeros.
+_NUMBER = re.compile(r"[+-]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z", re.ASCII)
 
 
 def _name(match: re.Match[str]) -> str:
@@ -56,10 +64,13 @@ def _fill(
     template: str,
     variables: Mapping[str, Any],
     data: Collection[str],
-    scanner: "_ShellScanner | _SplitScanner | _CmdScanner | _PythonScanner",
+    scanner: "_ShellScanner | _SplitScanner | _CmdScanner | _PythonScanner | _CodeScanner",
     escape: Callable[[str, bool], str],
+    accept: Callable[[re.Match[str]], bool] = lambda _match: True,
 ) -> str:
     """Replace every known name once; ``escape`` sees where the scanner is.
+
+    What ``accept`` refuses there is not a placeholder but part of the text.
 
     What ``escape`` returns unchanged is template text as far as the scanner
     is concerned (a constant with quotes of its own); the rest is one value.
@@ -74,6 +85,9 @@ def _fill(
         literal = template[position : match.start()]
         scanner.read(literal)
         result.append(literal)
+        position = match.start()
+        if not accept(match):
+            continue
         value, is_data = str(variables[name]), name in data
         filled = escape(value, is_data)
         result.append(filled)
@@ -379,6 +393,152 @@ def _escape_python(scanner: _PythonScanner, value: str, is_data: bool) -> str:
     return text.replace("{", "{{").replace("}", "}}") if "f" in scanner.prefix else text
 
 
+# --- MATLAB and R -----------------------------------------------------------
+
+
+class _CodeScanner:
+    """Whether MATLAB or R text is inside a string or a comment."""
+
+    def __init__(self) -> None:
+        self.quote = ""  # what ends the string
+        self.comment = False
+        self.escaped = False
+
+    def value_read(self) -> None:
+        self.escaped = False
+
+    def accepts(self, match: re.Match[str]) -> bool:
+        if self.comment or self.quote == "`":
+            return False
+        return bool(self.quote) or match.group("dollar_brace") is not None
+
+
+class _MatlabScanner(_CodeScanner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.previous = "\n"
+        self.line = ""
+        self.block = 0  # depth of %{ ... %} comments
+
+    def value_read(self) -> None:
+        self.previous = "x"
+        self.line += "x"
+
+    def read(self, text: str) -> None:
+        index = 0
+        while index < len(text):
+            character = text[index]
+            step = 1
+            if character == "\n":
+                # %{ and %} count when they are alone on their line.
+                mark = self.line.strip()
+                if mark == "%{":
+                    self.block += 1
+                elif mark == "%}" and self.block:
+                    self.block -= 1
+                self.line = ""
+                self.quote = ""
+                self.comment = self.block > 0
+            else:
+                self.line += character
+                if self.comment:
+                    pass
+                elif self.quote:
+                    if text.startswith(self.quote * 2, index):
+                        self.line += character
+                        step = 2
+                    elif character == self.quote:
+                        self.quote = ""
+                elif character == "%" or text.startswith("...", index):
+                    self.comment = True
+                elif character == '"':
+                    self.quote = character
+                elif character == "'" and not re.match(r"[\w)\]}'.]", self.previous):
+                    self.quote = character  # otherwise it transposes: x', (a+b)'
+            self.previous = character
+            index += step
+
+
+class _RScanner(_CodeScanner):
+    def __init__(self) -> None:
+        super().__init__()
+        self.word = ""
+        self.raw = False
+
+    def value_read(self) -> None:
+        self.escaped = False
+        self.word = ""
+
+    def read(self, text: str) -> None:
+        index = 0
+        while index < len(text):
+            character = text[index]
+            step = 1
+            if self.comment:
+                self.comment = character != "\n"
+            elif self.quote:
+                if self.escaped:
+                    self.escaped = False
+                elif character == "\\" and not self.raw:
+                    self.escaped = True
+                elif text.startswith(self.quote, index):
+                    step = len(self.quote)
+                    self.quote = ""
+                    self.raw = False
+            elif character == "#":
+                self.comment = True
+            elif character in "\"'`":
+                self.quote = character
+                opening = (
+                    re.compile(r"(-*)([(\[{])").match(text, index + 1)
+                    if self.word in {"r", "R"} and character != "`" else None
+                )
+                if opening:  # r"(...)", R"---[...]---"
+                    self.raw = True
+                    self.quote = {"(": ")", "[": "]", "{": "}"}[opening[2]] + opening[1] + character
+                    step += len(opening[0])
+            self.word = (
+                self.word + character
+                if not self.quote and (character.isalnum() or character in "._") else ""
+            )
+            index += step
+
+
+def _escape_matlab(scanner: _MatlabScanner, value: str, is_data: bool) -> str:
+    if not scanner.quote and (not is_data or _NUMBER.match(value)):
+        return value
+    if "\n" in value or "\r" in value:
+        raise ScriptValueError(f"值 {value} 里有换行，不能放进 MATLAB 的字符串")
+    if scanner.quote:
+        return value.replace(scanner.quote, scanner.quote * 2)
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _escape_r(scanner: _RScanner, value: str, is_data: bool) -> str:
+    if not scanner.quote and (not is_data or _NUMBER.match(value)):
+        return value
+    if scanner.raw:
+        if scanner.quote in value:
+            raise ScriptValueError(
+                f'值 {value} 里有 {scanner.quote}，不能放进 r"(…)" 字符串；请用普通的引号'
+            )
+        return value
+    quote = scanner.quote or '"'
+    text = (
+        value.replace("\\", "\\\\").replace(quote, "\\" + quote)
+        .replace("\n", "\\n").replace("\r", "\\r")
+    )
+    if not scanner.quote:
+        return f'"{text}"'
+    return text[1:] if scanner.escaped and text.startswith("\\") else text
+
+
+_CODE_LANGUAGES = {
+    MATLAB: (_MatlabScanner, _escape_matlab),
+    R: (_RScanner, _escape_r),
+}
+
+
 # --- Public -----------------------------------------------------------------
 
 
@@ -428,17 +588,45 @@ def fill_direct(
 
 def fill_script(
     template: str, variables: Mapping[str, Any], data: Collection[str],
+    language: str = PYTHON,
 ) -> str:
-    """The Python text of a script with its placeholders filled.
+    """The text of a script with its placeholders filled.
 
     Inside a string literal every value is escaped, constants as well.
     """
 
+    if language in _CODE_LANGUAGES:
+        make, escape = _CODE_LANGUAGES[language]
+        code = make()
+        return _fill(
+            template, variables, data, code,
+            lambda value, is_data: escape(code, value, is_data),
+            code.accepts,
+        )
     scanner = _PythonScanner()
     return _fill(
         template, variables, data, scanner,
         lambda value, is_data: _escape_python(scanner, value, is_data),
     )
+
+
+def script_names(template: str, language: str = PYTHON) -> set[str]:
+    """The names a script uses as placeholders, known or not."""
+
+    matches = list(PLACEHOLDER.finditer(template))
+    if language not in _CODE_LANGUAGES:
+        return {_name(match) for match in matches}
+    scanner = _CODE_LANGUAGES[language][0]()
+    names: set[str] = set()
+    position = 0
+    for match in matches:
+        scanner.read(template[position : match.start()])
+        position = match.start()
+        if scanner.accepts(match):
+            names.add(_name(match))
+            scanner.value_read()
+            position = match.end()
+    return names
 
 
 __all__ = [
@@ -447,4 +635,5 @@ __all__ = [
     "fill_direct",
     "fill_script",
     "fill_shell",
+    "script_names",
 ]

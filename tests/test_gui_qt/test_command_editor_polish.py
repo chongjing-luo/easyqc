@@ -111,11 +111,11 @@ def test_delete_last_group_focuses_add_and_retranslation_preserves_input(qtbot, 
     qtbot.keyClick(editor.add_button, Qt.Key_Space)
     dialog = editor.debug_window()
     assert dialog is not None and dialog.windowTitle() == "Debug commands"
-    assert dialog.group_tabs.tabText(dialog.group_tabs.currentIndex()) == "New command group"
+    assert dialog.group_tabs.tabText(dialog.group_tabs.currentIndex()) == "New group"
     assert editor.cards == []
     dialog.code_edit.setPlainText("viewer {image}")
     dialog.apply()
-    assert editor.groups() == (("viewer {image}", "direct"),)
+    assert editor.groups() == (("viewer {image}", "shell"),)
     assert editor.cards[0].debug_button.hasFocus()
     qtbot.mouseClick(editor.add_button, Qt.LeftButton)
     editor.debug_window().apply()

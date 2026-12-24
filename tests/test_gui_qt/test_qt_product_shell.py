@@ -46,6 +46,7 @@ from models.table_view_state import (
     SortRule,
     filter_expression_to_json_object,
 )
+from tests.test_gui_qt.test_command_debug_dialog import choose_mode
 
 
 
@@ -3214,7 +3215,7 @@ def test_save_to_module_from_the_qc_debugger_keeps_the_qc_window_and_takes_effec
     dialog = controller.open_command_debug()
     dialog.focus_group(1)
     dialog.code_edit.setPlainText("viewer --fixed {image}")
-    dialog.direct_radio.click()
+    choose_mode(dialog, "direct")
 
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)

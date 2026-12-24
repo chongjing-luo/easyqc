@@ -58,9 +58,9 @@ EXACT: dict[str, str] = {
     # core/code_executor.py
     '命令不能为空': 'The command cannot be empty',
     # core/code_executor.py
-    'SCRIPT 模板首行缺少查看器命令': 'The first line of a SCRIPT template must be the viewer command',
+    '没有填写用来运行脚本的程序': 'The program that runs the script is not filled in',
     # core/code_executor.py
-    'SCRIPT 模板缺少脚本文本': 'The SCRIPT template has no script text',
+    '脚本是空的': 'The script is empty',
     # core/code_executor.py
     '命令包含未闭合的双引号': 'The command has an unclosed double quote',
     # core/configuration_service.py
@@ -559,6 +559,8 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # core/code_executor.py
     ('EasyQC 警告：直接执行按字面参数传递 Shell 分隔符 {shown_seps}；该命令不会被拆分成多条执行（保存时的警告已确认过此写法）', 'EasyQC warning: direct execution passes the Shell separators {shown_seps} as literal arguments; the command is not split into several commands (this was confirmed when the warning was shown on saving)'),
     # core/command_values.py
+    ('值 {value} 里有换行，不能放进 MATLAB 的字符串', 'The value {value} contains a line break and cannot be put into a MATLAB string'),
+    ('值 {value} 里有 {mark}，不能放进 r"(…)" 字符串；请用普通的引号', 'The value {value} contains {mark} and cannot be put into an r"(…)" string; use ordinary quotation marks'),
     ('值 {value} 里有引号或换行，不能放进 r"…" 字符串；请去掉引号前的 r', 'The value {value} contains a quotation mark or a line break and cannot be put into an r"…" string; remove the r before the quotation mark'),
     # core/configuration_service.py
     ('质控名单普通列名不能包含点号「.」：评分结果列使用 模块.评分者.字段 命名，同名列会在结果合并时冲突: {dotted}', 'QC list column names cannot contain a dot ".": rating result columns are named module.rater.field, and a column with such a name would clash when results are merged: {dotted}'),

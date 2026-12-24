@@ -23,7 +23,7 @@ def test_editor_adds_moves_removes_and_renumbers_groups(qtbot, tmp_path):
     editor = ModuleCommandGroupsEditor(_language(tmp_path))
     qtbot.addWidget(editor)
 
-    assert editor.groups() == (("", "direct"),)
+    assert editor.groups() == (("", "shell"),)
     editor.cards[0].set_values("first cmd", "direct")
     editor.add_group("second cmd", "shell")
     editor.add_group()
@@ -63,7 +63,7 @@ def test_editor_adds_moves_removes_and_renumbers_groups(qtbot, tmp_path):
 
     # 空白组在 payload 里丢弃，但 groups() 原样返回
     editor.add_group()
-    assert editor.groups()[-1] == ("", "direct")
+    assert editor.groups()[-1] == ("", "shell")
     payload = editor.command_groups_payload()
     assert [(group.code, group.interper) for group in payload.values()] == [
         ("third cmd", "direct"),
@@ -115,9 +115,9 @@ def test_editor_splits_legacy_multicmd_but_keeps_prefix_whole(
         ("echo | cat", "shell"),
     )
 
-    # 无命令模块与空文本都给一张空白直接组卡片
+    # 无命令模块与空文本都给一张空白的 Shell 组卡片
     editor.set_module(QCModule(name="D", label="D"))
-    assert editor.groups() == (("", "direct"),)
+    assert editor.groups() == (("", "shell"),)
 
 
 def test_editor_switches_language_without_losing_drafts(qtbot, tmp_path):
@@ -137,7 +137,7 @@ def test_editor_switches_language_without_losing_drafts(qtbot, tmp_path):
     assert editor.add_button.text() == "Add command group"
     assert editor.groups() == (
         ("viewer {image}", "direct"),
-        ("", "direct"),
+        ("", "shell"),
     )
 
 
@@ -271,7 +271,7 @@ def test_debug_apply_and_save_keeps_a_new_group_once_when_the_form_is_not_saved(
     dialog.apply()
 
     # 行已经加进表单，窗口留着；新组的标签页换成了这一行的标签页，内容还在
-    assert editor.groups() == (("viewer {image}", "direct"),)
+    assert editor.groups() == (("viewer {image}", "shell"),)
     assert editor.debug_window() is dialog and dialog.isVisible()
     assert [
         dialog.group_tabs.tabText(index) for index in range(dialog.group_tabs.count())
@@ -284,7 +284,7 @@ def test_debug_apply_and_save_keeps_a_new_group_once_when_the_form_is_not_saved(
     outcome["saved"] = True
     results, closes = _ends_of(dialog)
     dialog.apply()
-    assert editor.groups() == (("viewer {image}", "direct"),)
+    assert editor.groups() == (("viewer {image}", "shell"),)
     assert editor.debug_window() is None
     assert results == [QDialog.DialogCode.Accepted]
     assert closes == ["close"]

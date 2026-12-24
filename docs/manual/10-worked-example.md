@@ -151,10 +151,9 @@ freeview -v "${bids_dir}/${bids_path}"
 
 ### skullstrip：颅骨剥离
 
-换用 MRIcroGL，把脑掩膜半透明地叠在原图上。新建模块 `skullstrip`，筛选同上，评分项 `skullstrip`，选项 `0-4`，标签 `Missing brain`、`Residual skull`。命令组的运行方式保持直接执行，命令是：
+换用 MRIcroGL，把脑掩膜半透明地叠在原图上。新建模块 `skullstrip`，筛选同上，评分项 `skullstrip`，选项 `0-4`，标签 `Missing brain`、`Residual skull`。命令组的执行方式选“临时脚本”，语言 Python，“用这个程序运行”填 `${mricrogl_dir}`，框里写：
 
-```text
-SCRIPT ${mricrogl_dir}
+```python
 import gl
 gl.windowposition(0,0,1400,1000)
 gl.loadimage("${subjects_dir}/${subses}/mri/orig/001.mgz")
@@ -162,11 +161,11 @@ gl.overlayload("${subjects_dir}/${subses}/mri/mask.nii.gz")
 gl.opacity(1,30)
 ```
 
-`SCRIPT` 表示把下面几行交给 MRIcroGL 作为脚本运行（[6.3 节](06-viewers.md)）。看掩膜有没有漏掉颞极、额极和小脑，有没有把硬脑膜、眼球算进去。0–4 分的含义见 [5.4 节](05-modules.md)。
+这几行由 MRIcroGL 运行（[6.3 节](06-viewers.md)）。看掩膜有没有漏掉颞极、额极和小脑，有没有把硬脑膜、眼球算进去。0–4 分的含义见 [5.4 节](05-modules.md)。
 
 ### reconstruction：皮层重建
 
-新建模块 `reconstruction`，筛选同上，两个评分项 `white`、`pial`（白质面、软膜面），选项都是 `0-4`，标签 `Needs edit`。命令较长，运行方式改成“Shell 执行”，这样可以用 `\` 换行：
+新建模块 `reconstruction`，筛选同上，两个评分项 `white`、`pial`（白质面、软膜面），选项都是 `0-4`，标签 `Needs edit`。命令较长，可以用 `\` 分成几行：
 
 ```bash
 freeview -layout 4 -viewsize 900 800 -viewport coronal -zoom 1.5 \

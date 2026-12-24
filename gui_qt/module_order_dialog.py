@@ -66,15 +66,20 @@ class ModuleOrderDialog(QDialog):
             layout.addWidget(button)
             layout.addWidget(hint)
             if mode == ORDER_RANDOM:
-                self.seed_row = QWidget(self)
-                row = QHBoxLayout(self.seed_row)
+                # Only for a list that is shuffled already: choosing "random"
+                # shuffles it anyway.
+                self.reshuffle_row = QWidget(self)
+                row = QHBoxLayout(self.reshuffle_row)
                 row.setContentsMargins(24, 0, 0, 0)
-                self.seed_label = QLabel(self.seed_row)
-                self.reshuffle_button = QPushButton(self.seed_row)
-                row.addWidget(self.seed_label)
+                self.reshuffle_button = QPushButton(self.reshuffle_row)
+                self.reshuffled_label = QLabel(self.reshuffle_row)
+                self.reshuffled_label.setProperty("role", "secondary")
+                self.reshuffled_label.hide()
                 row.addWidget(self.reshuffle_button)
+                row.addWidget(self.reshuffled_label)
                 row.addStretch(1)
-                layout.addWidget(self.seed_row)
+                layout.addWidget(self.reshuffle_row)
+                self.reshuffle_row.setVisible(order.mode == ORDER_RANDOM)
         self.sort_panel = SortPanel(columns, self)
         layout.addWidget(self.sort_panel, 1)
         self.space = QWidget(self)
@@ -125,7 +130,7 @@ class ModuleOrderDialog(QDialog):
         self.reshuffle_button.setText(tr("order.reshuffle"))
         self.apply_button.setText(tr("order.apply"))
         self.cancel_button.setText(tr("order.cancel"))
-        self._show_seed()
+        self.reshuffled_label.setText(tr("order.reshuffled"))
 
     @property
     def mode(self) -> str:
@@ -141,19 +146,16 @@ class ModuleOrderDialog(QDialog):
     def _show_mode(self) -> None:
         if self.mode_group.checkedButton() is None:
             return
-        self.seed_row.setEnabled(self.mode == ORDER_RANDOM)
+        self.reshuffle_row.setEnabled(self.mode == ORDER_RANDOM)
         columns = self.mode == ORDER_COLUMNS
         self.sort_panel.setVisible(columns)
         self.space.setVisible(not columns)
         if columns and not self.sort_panel.rule_rows:
             self.sort_panel.add_rule()
 
-    def _show_seed(self) -> None:
-        self.seed_label.setText(self._language.tr("order.seed", seed=self._seed))
-
     def _reshuffle(self) -> None:
         self._seed = new_seed()
-        self._show_seed()
+        self.reshuffled_label.show()
 
     def _request_apply(self) -> None:
         if self.mode == ORDER_COLUMNS:

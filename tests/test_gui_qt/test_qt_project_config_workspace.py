@@ -43,6 +43,7 @@ from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.template_copy_dialogs import ModuleTemplateCopyDialog
 from gui_qt.theme import apply_easyqc_theme
 from models.qcmodule import CommandGroup, QCModule, Score, Tag
+from tests.test_gui_qt.test_command_debug_dialog import choose_mode
 from tests.test_gui_qt.test_module_score_table import (
     never_expand_a_mistyped_count,
 )
@@ -1495,7 +1496,7 @@ def test_module_save_as_new_keeps_original_and_appends_copy(
     assert len(config.modules()) == 4
 
 
-def test_module_execution_mode_radios_roundtrip_interper(
+def test_module_execution_mode_roundtrips_interper(
     qtbot,
     tmp_path,
     monkeypatch,
@@ -1508,17 +1509,16 @@ def test_module_execution_mode_radios_roundtrip_interper(
     workspace._prepare_new_module()
     editor = workspace.command_editor
     card = editor.cards[0]
-    assert card.values() == ("", "direct")
-    assert card.mode_label.text() == "直接执行"
+    assert card.values() == ("", "shell")
+    assert card.mode_label.text() == "Shell"
 
     workspace.module_name.setText("ShellQC")
     workspace.module_label.setText("Shell QC")
     # 命令和执行方式在调试窗口里改，「应用并保存模块」写回这一行并保存；保存后表单重载，行重建
     qtbot.mouseClick(card.debug_button, Qt.LeftButton)
     dialog = editor.debug_window(card)
-    assert dialog is not None and dialog.direct_radio.isChecked()
+    assert dialog is not None and dialog.mode_combo.currentData() == "shell"
     dialog.code_edit.setPlainText("viewer {image} | report")
-    dialog.shell_radio.click()
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     assert editor.debug_window() is None
     assert editor.cards[0].values() == ("viewer {image} | report", "shell")
@@ -1532,7 +1532,7 @@ def test_module_execution_mode_radios_roundtrip_interper(
 
     baseline = workspace._module_form_signature()
     dialog = editor.open_debug(editor.cards[0])
-    dialog.direct_radio.click()
+    choose_mode(dialog, "direct")
     # 未加引号的 | 在直接模式下会被保存校验拦截，切直接时换成干净命令
     dialog.code_edit.setPlainText("viewer {image}")
     dialog.apply()
@@ -1593,7 +1593,7 @@ def test_module_command_groups_split_legacy_and_save_mixed_modes(
     assert len(editor.cards) == 2
     dialog = editor.debug_window()
     dialog.code_edit.setPlainText("open ${report}")
-    dialog.shell_radio.click()
+    choose_mode(dialog, "shell")
     dialog.apply()
     assert len(editor.cards) == 3
     qtbot.mouseClick(workspace.save_module_button, Qt.LeftButton)
@@ -3742,7 +3742,7 @@ def test_debug_apply_and_save_creates_a_new_module_like_save_module(
     # 「添加命令组」的调试窗口：应用后才加行
     dialog = editor.open_new_group_debug()
     dialog.code_edit.setPlainText("open ${report}")
-    dialog.shell_radio.click()
+    choose_mode(dialog, "shell")
     results, closes = _ends_of(dialog)
 
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
@@ -3784,7 +3784,7 @@ def test_debug_apply_and_save_keeps_the_window_while_the_form_is_invalid(
     assert dialog.code_edit.toPlainText() == "viewer --edited {image}"
     assert "第 1 行" in workspace.error_label.text()
     assert "“5-1”" in workspace.error_label.text()
-    assert editor.groups() == (("viewer --edited {image}", "direct"),)
+    assert editor.groups() == (("viewer --edited {image}", "shell"),)
     assert workspace.has_unsaved_module_edits()
     assert results == []
 
@@ -3793,7 +3793,7 @@ def test_debug_apply_and_save_keeps_the_window_while_the_form_is_invalid(
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
 
     assert _commands(next(m for m in config.modules() if m.name == name)) == [
-        ("viewer --edited {image}", "direct")
+        ("viewer --edited {image}", "shell")
     ]
     assert _stored_scores(config, name) == [
         ("1-5", "1,2,3,4,5", ["1", "2", "3", "4", "5"])
@@ -3816,7 +3816,7 @@ def test_debug_apply_and_save_saves_nothing_while_the_shell_syntax_warning_is_ca
     stored_before = _stored_module(config, name)
     editor = workspace.command_editor
     dialog = editor.open_debug(editor.cards[0])
-    assert editor.cards[0].values()[1] == "direct"
+    choose_mode(dialog, "direct")
     dialog.code_edit.setPlainText("viewer {image} | report")
     results, _closes = _ends_of(dialog)
     questions = []
@@ -3876,7 +3876,7 @@ def test_debug_cancel_still_asks_before_dropping_edits_and_saves_nothing(
     assert len(questions) == 1
     assert editor.debug_window() is dialog and dialog.isVisible()
     assert dialog.code_edit.toPlainText() == "viewer {image}"
-    assert editor.groups() == (("", "direct"),)
+    assert editor.groups() == (("", "shell"),)
     assert _stored_module(config, name) == stored_before
     assert results == []
 
@@ -3890,7 +3890,7 @@ def test_debug_cancel_still_asks_before_dropping_edits_and_saves_nothing(
 
     assert editor.debug_window() is None
     assert results == [QDialog.DialogCode.Rejected]
-    assert editor.groups() == (("", "direct"),)
+    assert editor.groups() == (("", "shell"),)
     assert _stored_module(config, name) == stored_before
     assert not workspace.has_unsaved_module_edits()
 
@@ -4356,6 +4356,34 @@ def _previewed(qtbot, workspace) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("language", ("zh_CN", "en"))
+@pytest.mark.parametrize("width", (900, 1200))
+def test_the_buttons_of_the_qc_list_are_in_one_row(qtbot, tmp_path, language, width) -> None:
+    workspace, _config = _module_page(qtbot, tmp_path, "AnatQC")
+    workspace.language.set_language(language)
+    workspace.resize(width, 800)
+    QApplication.processEvents()
+    row = [
+        workspace.module_filter_title,
+        workspace.set_module_filter_button,
+        workspace.clear_module_filter_button,
+        workspace.set_module_order_button,
+        workspace.view_filtered_list_button,
+    ]
+    buttons = [widget.geometry() for widget in row[1:]]
+    assert len({button.top() for button in buttons}) == 1
+    # Side by side, none cut off or on top of another.
+    for left, right in zip(row, row[1:]):
+        assert left.geometry().right() < right.geometry().left()
+    for button in row[1:]:
+        assert button.width() >= button.minimumSizeHint().width()
+    assert buttons[-1].right() <= workspace.module_filter_section.width()
+    # What is set stands in the line below.
+    summaries = (workspace.module_filter_summary, workspace.module_order_summary)
+    assert all(label.geometry().top() > buttons[0].bottom() for label in summaries)
+    assert summaries[0].geometry().right() < summaries[1].geometry().left()
+
+
 def test_the_order_of_a_modules_list_is_chosen_and_shown(qtbot, tmp_path) -> None:
     workspace, config = _module_page(qtbot, tmp_path, "AnatQC", "FuncQC")
     config.save_module_filter("AnatQC", _expression(value="B"))
@@ -4373,7 +4401,7 @@ def test_the_order_of_a_modules_list_is_chosen_and_shown(qtbot, tmp_path) -> Non
 
     _apply_order(qtbot, workspace, "random")
     seed = config.modules()[0].qc_order["seed"]
-    assert str(seed) in workspace.module_order_summary.text()
+    assert workspace.module_order_summary.text() == "顺序：随机"
     assert _previewed(qtbot, workspace) == list(shuffled(["s1", "s3", "s5"], seed))
 
     # Saving the module form or another filter keeps the order.
@@ -4389,14 +4417,22 @@ def test_the_order_of_a_modules_list_is_chosen_and_shown(qtbot, tmp_path) -> Non
     )
     assert _previewed(qtbot, workspace) == list(shuffled(["s1", "s2", "s3", "s4", "s5"], seed))
 
-    # Opened again it shows what is set; "Shuffle again" takes another number.
+    # Opened again it shows what is set; the number behind the order is not shown.
     qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
     dialog = workspace._module_order_dialog
-    assert dialog.mode == "random" and str(seed) in dialog.seed_label.text()
+    assert dialog.mode == "random" and dialog.reshuffle_button.isVisible()
+    assert not [label for label in dialog.findChildren(QLabel) if str(seed) in label.text()]
+    assert not dialog.reshuffled_label.isVisible()
     dialog.reshuffle_button.click()
-    assert str(seed) not in dialog.seed_label.text()
+    assert dialog.reshuffled_label.isVisible()
     dialog.reject()
     assert config.modules()[0].qc_order["seed"] == seed
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    dialog = workspace._module_order_dialog
+    dialog.reshuffle_button.click()
+    dialog.apply_button.click()
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+    assert config.modules()[0].qc_order["seed"] != seed
 
     _apply_order(qtbot, workspace, "list")
     assert config.modules()[0].qc_order is None

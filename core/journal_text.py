@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 from core.custom_functions import custom_function_registry
 from core.formula_parser import FormulaError, FormulaParser
 from core.module_order import ORDER_RANDOM, module_order
+from core.script_command import parse_script
 from models.qcmodule import QCModule, ordered_command_groups
 from models.result_association import ResultAssociationRule
 from models.table_view_state import (
@@ -283,6 +284,10 @@ def module_items(payload: Mapping[str, Any]) -> list[Item]:
     for number, (code, mode, software) in enumerate(commands, 1):
         if not str(code or "").strip():
             continue
+        script = parse_script(str(code))
+        if script is not None:
+            code = script.body
+            mode = script.description
         items.append(Item(f"command.{number}", f"Command {number}", str(code).strip()))
         items.append(Item(f"mode.{number}", f"Command {number} mode", str(mode)))
         items.append(

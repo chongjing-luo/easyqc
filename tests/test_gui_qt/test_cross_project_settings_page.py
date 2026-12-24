@@ -12,6 +12,7 @@ from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import module_command_groups
 from gui_qt.qc_preferences import auto_open_viewer_on_start, row_commands_close_previous
 from models.qcmodule import QCModule, Score, Tag
+from tests.test_gui_qt.test_command_debug_dialog import choose_mode
 
 
 def _page(qtbot, tmp_path):
@@ -228,7 +229,7 @@ def test_cross_project_page_module_editor_preserves_hidden_payload(
     page.module_editor.clear()
     assert page.module_editor.score_table.rowCount() == 1
     assert page.module_editor.score_table.height() < two_rows_height
-    assert page.module_editor.command_editor.cards[0].values()[1] == "direct"
+    assert page.module_editor.command_editor.cards[0].values()[1] == "shell"
     page.module_editor.load_module(module)
     page.module_editor.module_label.setText("Edited label")
     card = page.module_editor.command_editor.cards[0]
@@ -797,7 +798,7 @@ def test_debug_apply_and_save_creates_a_new_template(qtbot, tmp_path) -> None:
 
     assert [record.module.name for record in templates.modules().records] == ["AnatQC"]
     assert module_command_groups(templates.modules().records[0].module) == [
-        ("viewer {image}", "direct")
+        ("viewer {image}", "shell")
     ]
     assert editor.command_editor.debug_window() is None
     assert results == [QDialog.DialogCode.Accepted]
@@ -876,7 +877,7 @@ def test_debug_apply_and_save_stores_nothing_while_the_shell_syntax_warning_is_c
         qtbot, tmp_path, code="viewer {image} | report"
     )
     stored_before = templates.module(first.module_id).module.to_legacy_dict()
-    dialog.direct_radio.click()
+    choose_mode(dialog, "direct")
     dialogs = _DialogRecorder(monkeypatch, QMessageBox.No)
     results, _closes = _ends_of(dialog)
 

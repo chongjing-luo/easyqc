@@ -25,6 +25,7 @@ from core.code_executor import (
     split_multicmd_segments,
     split_multicmd_template,
 )
+from core.script_command import NAMES as LANGUAGE_NAMES, parse_script
 from gui_qt.command_debug_dialog import (
     NEW_GROUP,
     CommandDebugSource,
@@ -178,27 +179,34 @@ class _CommandGroupCard(QFrame):
     # ---- presentation -----------------------------------------------
 
     def _summary_text(self) -> str:
-        lines = [line for line in self._code.strip().splitlines() if line.strip()]
-        if not lines:
+        script = parse_script(self._code)
+        text = self._code if script is None else script.body
+        lines = [line for line in text.strip().splitlines() if line.strip()]
+        if script is None and not lines:
             return self.language.tr("cross.command_group_empty")
-        first = " ".join(lines[0].split())
-        if len(lines) > 1:
+        # Of a script its program is shown: the first line is mostly an import.
+        first = " ".join(lines[0].split()) if script is None else script.program
+        if script is not None or len(lines) > 1:
             first += "  " + self.language.tr("cross.command_group_lines", count=len(lines))
         return first
 
     def _render_values(self) -> None:
         tr = self.language.tr
+        script = parse_script(self._code)
+        mode = "script" if script is not None else self._interper
         self.mode_label.setText(
-            tr("cross.command_mode_shell" if self._interper == "shell" else "cross.command_mode_direct")
+            tr("cross.command_mode_script", language=LANGUAGE_NAMES[script.language])
+            if script is not None else tr(f"cross.command_mode_{mode}")
         )
-        self.mode_label.setToolTip(
-            tr("cross.command_shell_hint" if self._interper == "shell" else "cross.command_direct_hint")
-        )
+        self.mode_label.setToolTip(tr(f"cross.command_{mode}_hint"))
         empty = not self._code.strip()
         self.summary_label.setProperty("role", "secondary" if empty else None)
         self.summary_label.style().unpolish(self.summary_label)
         self.summary_label.style().polish(self.summary_label)
-        self.summary_label.setToolTip("" if empty else self._code.strip())
+        self.summary_label.setToolTip(
+            "" if empty else self._code.strip() if script is None
+            else f"{script.program}\n\n{script.body}"
+        )
         self.summary_label.setAccessibleName(
             tr("cross.command_group_editor", index=self._index)
         )
@@ -354,7 +362,7 @@ class ModuleCommandGroupsEditor(QWidget):
         layout.addWidget(self.add_button)
 
         self.language.languageChanged.connect(self.retranslate_ui)
-        self.set_groups([("", "direct")])
+        self.set_groups([("", "shell")])
         self.retranslate_ui()
 
     # ---- public API -------------------------------------------------
@@ -463,7 +471,7 @@ class ModuleCommandGroupsEditor(QWidget):
 
     @Slot()
     def add_group(
-        self, code: str = "", interper: str = "direct",
+        self, code: str = "", interper: str = "shell",
         software: tuple[SoftwareVersion, ...] = (),
     ) -> _CommandGroupCard:
         """Append one group row directly (Apply of a new-group window)."""
@@ -494,7 +502,7 @@ class ModuleCommandGroupsEditor(QWidget):
 
     @Slot()
     def open_new_group_debug(self) -> QtCommandDebugDialog:
-        """Open the debug window on a "New command group" tab; Apply adds the row."""
+        """Open the debug window on a "New group" tab; Apply adds the row."""
 
         dialog = self._ensure_debug_dialog()
         dialog.ensure_new_group()
@@ -646,7 +654,8 @@ class ModuleCommandGroupsEditor(QWidget):
         if not code.strip() and not unapplied:
             return True
         tr = self.language.tr
-        lines = code.strip().splitlines() or [""]
+        script = parse_script(code)
+        lines = [script.program, ""] if script is not None else code.strip().splitlines() or [""]
         shown = lines[0] if len(lines) == 1 else f"{lines[0]} …"
         text = tr("cross.remove_command_group_confirm", index=number, command=shown)
         if unapplied:
@@ -696,7 +705,7 @@ def _legacy_module_groups(module: QCModule) -> list[tuple[str, str]]:
         ]
     code = module.code or ""
     if not code.strip():
-        return [("", "direct")]
+        return [("", "shell")]
     parts = split_multicmd_template(code)
     if parts is None or parts[0].strip():
         # 普通文本、SCRIPT 或带前缀的 MULTICMD（前缀必须 Shell，不拆）

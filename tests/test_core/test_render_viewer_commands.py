@@ -14,6 +14,7 @@ from core.qc_workflow_service import (
     QcWorkflowService,
     render_viewer_commands,
 )
+from core.script_command import SCRIPT_FILE
 from models.qcmodule import CommandGroup, QCModule
 
 
@@ -111,8 +112,8 @@ def test_preview_command_has_no_side_effects(tmp_path, monkeypatch):
     script = executor.preview_command("SCRIPT mricrogl -x\nprint(1)", shell=True)
     assert (script.mode, script.arguments, script.script_text) == (
         "script",
-        ("mricrogl", "-x"),
-        "print(1)",
+        ("mricrogl", "-x", SCRIPT_FILE),
+        "print(1)\n",
     )
 
     legacy = executor.preview_command(
@@ -120,11 +121,13 @@ def test_preview_command_has_no_side_effects(tmp_path, monkeypatch):
         'mricrogl "$TMP"; rm -f "$TMP"',
         shell=False,
     )
-    assert (legacy.mode, legacy.arguments, legacy.script_text) == ("script", ("mricrogl",), "a\nb")
+    assert (legacy.mode, legacy.arguments, legacy.script_text) == (
+        "script", ("mricrogl", SCRIPT_FILE), "a\nb"
+    )
 
     assert executor.preview_command('viewer "open', shell=False).error.startswith("无法拆分参数：")
     assert executor.preview_command("  ", shell=False).error == "命令不能为空"
-    assert executor.preview_command("SCRIPT viewer", shell=False).error == "SCRIPT 模板缺少脚本文本"
+    assert executor.preview_command("SCRIPT viewer", shell=False).error == "脚本是空的"
 
     assert list(Path(tmp_path).iterdir()) == []
     assert logged == []

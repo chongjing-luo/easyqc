@@ -2,11 +2,11 @@
 
 这一章讲两件事：每个软件的命令怎样写、有哪些有用的参数；以及 ISYB 的 11 个模块为什么这样配。各模块可以直接拿去改成自己的。只想抄一条命令时看 [6.12 节](#612-按软件查直接复制的命令)。
 
-| ISYB 的模块                                           | 检查什么                       | 软件               | 运行方式   | 讲解                                  |
+| ISYB 的模块                                           | 检查什么                       | 软件               | 执行方式   | 讲解                                  |
 | ----------------------------------------------------- | ------------------------------ | ------------------ | ---------- | ------------------------------------- |
 | `openCCS_DIR`、`openSUBJECT_DIR`、`openHCP_DIR` | 处理有没有跑完、文件齐不齐     | 文件管理器         | Shell      | [6.9](#69-文件夹和图片)                |
 | `anatomy`                                           | T1 原图的质量                  | Freeview           | 直接执行   | [6.2](#62-freeview)                    |
-| `skullstriping`                                     | 颅骨剥离                       | MRIcroGL           | SCRIPT     | [6.3](#63-mricrogl)                    |
+| `skullstriping`                                     | 颅骨剥离                       | MRIcroGL           | 临时脚本   | [6.3](#63-mricrogl)                    |
 | `reconstruction`                                    | 皮层重建                       | Freeview           | Shell      | [6.2](#62-freeview)                    |
 | `coregistration_fs`                                 | 功能像到结构像的配准           | Freeview           | Shell      | [6.2](#62-freeview)                    |
 | `AnatAll`                                           | 上面几项放在一起看             | MRIcroGL＋Freeview | 两个命令组 | [6.4](#64-一条同时打开两个软件)        |
@@ -18,7 +18,7 @@
 
 同一个软件可以有好几种启动写法。以“打开 001 的 T1 像”为例：
 
-| 写法               | 命令                                                                  | 运行方式 | 特点                                                                  |
+| 写法               | 命令                                                                  | 执行方式 | 特点                                                                  |
 | ------------------ | --------------------------------------------------------------------- | -------- | --------------------------------------------------------------------- |
 | 程序名             | `freeview -v ${img}`                                                | 直接执行 | 最短。靠终端里的设置找到程序（[5.7 节](05-modules.md)）                |
 | 完整路径           | `/opt/workbench/bin_linux64/wb_view ${img}`                         | 直接执行 | 不靠任何设置，一定是这个版本                                          |
@@ -27,7 +27,7 @@
 | 环境段存成常量     | `${fs_env} && freeview -v ${img}`                                   | Shell    | 同上，几个模块共用                                                    |
 | conda 环境里的程序 | `/home/me/miniconda3/envs/fsleyes/bin/fsleyes ${img}`               | 直接执行 | 写到环境的 `bin` 里，不用激活（[6.10 节](#610-conda-环境和-docker)） |
 | 容器               | `docker run --rm --init … 镜像 …`                                 | Shell    | 本机不用装这个软件（[6.10 节](#610-conda-环境和-docker)）              |
-| 脚本控制           | `SCRIPT ${mricrogl_dir}`，下面写脚本                                | SCRIPT   | MRIcroGL 等                                                           |
+| 脚本控制           | 程序填 `${mricrogl_dir}`，框里写脚本                                | 临时脚本 | MRIcroGL 等；也可以是自己的 MATLAB、R 代码                            |
 | 系统默认程序       | `xdg-open`、`open`、`explorer`                                  | 直接执行 | 文件夹、图片、网页                                                    |
 
 写新命令的顺序：先在终端里对一条数据试通，再把路径里会变的部分换成占位符，然后在调试窗口里点“运行”。
@@ -199,8 +199,9 @@ ${mricrogl_dir} "${t1}" "${zmap}" -cm actc -dr 2 5
 
 ### 案例：`skullstriping`，检查颅骨剥离
 
-```text
-SCRIPT {mricrogl_dir}
+执行方式选“临时脚本”，语言 Python，“用这个程序运行”填 `{mricrogl_dir}`，框里写：
+
+```python
 import gl
 gl.windowposition(0,0,1400,1000)
 gl.loadimage("{subjects_dir}/{subses}/mri/orig/001.mgz")
@@ -208,7 +209,7 @@ gl.overlayload("{subjects_dir}/{subses}/mri/mask.nii.gz")
 gl.opacity(1,30)
 ```
 
-第一行的 `SCRIPT` 告诉 EasyQC：把下面几行存成临时脚本，再用 `{mricrogl_dir}` 指的程序运行它（[5.6 节](05-modules.md)）。
+EasyQC 把这几行存成临时文件，再用 MRIcroGL 运行它（[5.6 节](05-modules.md)）。
 
 | 行                                   | 作用                                                    | 可以怎样改                                           |
 | ------------------------------------ | ------------------------------------------------------- | ---------------------------------------------------- |
@@ -479,7 +480,7 @@ apptainer exec -B ${bids_dir}:/data:ro /opt/images/freesurfer.sif freeview -v "/
 
 ## 6.12 按软件查：直接复制的命令
 
-软件里点代码右上角的按钮就能复制，然后粘到模块的命令框，都用“直接执行”。`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
+软件里点代码右上角的按钮就能复制，然后粘到模块的命令框，执行方式保持默认的“Shell 执行”就行，除非另有说明。`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
 
 **Freeview：一张图**
 
@@ -499,14 +500,30 @@ freeview -v "${t1}" "${mask}":colormap=jet:opacity=0.3
 freeview -v "${subjects_dir}/${sub}/mri/orig.mgz" -f "${subjects_dir}/${sub}/surf/lh.pial:edgecolor=red" "${subjects_dir}/${sub}/surf/lh.white:edgecolor=blue"
 ```
 
-**MRIcroGL：掩膜叠加。整段放进命令框，`mricrogl_dir` 是程序的完整路径，设成常量**
+**MRIcroGL：掩膜叠加。执行方式选“临时脚本”，语言 Python，程序填 `${mricrogl_dir}`（程序的完整路径，设成常量）**
 
-```text
-SCRIPT ${mricrogl_dir}
+```python
 import gl
 gl.loadimage("${t1}")
 gl.overlayload("${mask}")
 gl.opacity(1, 30)
+```
+
+**MATLAB：头动曲线。执行方式选“临时脚本”，语言 MATLAB，程序填 `matlab`**
+
+```matlab
+fd = load('${fd_file}');
+figure('Position', [100 100 1200 400]);
+plot(fd); hold on; plot([1 numel(fd)], [0.5 0.5], 'r--');
+title('${easyqcid}', 'Interpreter', 'none'); ylabel('FD (mm)');
+```
+
+**R：头动曲线。执行方式选“临时脚本”，语言 R，程序填 `Rscript`**
+
+```r
+fd <- read.table("${fd_file}")
+plot(fd$V1, type = "l", main = "${easyqcid}", ylab = "FD (mm)")
+abline(h = 0.5, col = "red", lty = 2)
 ```
 
 **FSLeyes：掩膜叠加**
@@ -547,4 +564,4 @@ open "${folder}"
 
 每个软件更多的参数和案例见 6.2–6.8 节；想要整套配好的模块，导入示例项目 ISYB（[10.9 节](10-worked-example.md)）。
 
-> **核对情况。** 参数取自各软件的源码和官方说明：Freeview 6.0.0 与当前开发版、MRIcroGL 1.2、wb_view、FSLeyes 1.20。ISYB 的模块在 Ubuntu 上由作者实际使用；完整路径、`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 用 EasyQC 的启动代码在 Ubuntu 上核对过。没有核对过的：Windows 和 macOS 上的写法、`bash -lc 'module load …'`、FreeSurfer 处理工具的 `bash -c` 写法、容器里带界面的软件、Apptainer。
+> **核对情况。** 参数取自各软件的源码和官方说明：Freeview 6.0.0 与当前开发版、MRIcroGL 1.2、wb_view、FSLeyes 1.20。ISYB 的模块在 Ubuntu 上由作者实际使用；完整路径、`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 用 EasyQC 的启动代码在 Ubuntu 上核对过；R 4.3 和 Octave 8.4 的临时脚本在 Ubuntu 上实际运行过。MATLAB R2026b 的临时脚本在 Linux 上核对过启动、变量替换、报错和画图。没有核对过的：MATLAB 关掉图形窗口后自动退出、Windows 和 macOS 上的写法、`bash -lc 'module load …'`、FreeSurfer 处理工具的 `bash -c` 写法、容器里带界面的软件、Apptainer。

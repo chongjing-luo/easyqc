@@ -2736,9 +2736,9 @@ def test_script_form_bypasses_shell_mode() -> None:
 def test_script_form_rejects_missing_viewer_or_body() -> None:
     executor = CodeExecutor()
 
-    with pytest.raises(CodeExecutorError, match="SCRIPT"):
+    with pytest.raises(CodeExecutorError, match="用来运行脚本的程序"):
         executor.run_command("SCRIPT \nprint('x')")
-    with pytest.raises(CodeExecutorError, match="SCRIPT"):
+    with pytest.raises(CodeExecutorError, match="脚本是空的"):
         executor.run_command(f"SCRIPT {sys.executable}")
-    with pytest.raises(CodeExecutorError, match="SCRIPT"):
+    with pytest.raises(CodeExecutorError, match="用来运行脚本的程序"):
         executor.run_command("SCRIPT   ")

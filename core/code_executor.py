@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from core.command_output import (
     CommandOutputBatch,
@@ -26,6 +26,14 @@ from core.command_values import (
     fill_direct,
     fill_script,
     fill_shell,
+    script_names,
+)
+from core.script_command import (
+    SCRIPT_FILE,
+    SUFFIXES,
+    ScriptCommand,
+    parse_script,
+    script_arguments,
 )
 from core.terminal_environment import COMMAND_WAIT, terminal_environment
 from utils.logger import log_error
@@ -180,17 +188,14 @@ _LEGACY_MRICROGL_PATTERN = re.compile(
 # Characters that only a Shell interprets as separators; in direct execution
 # they would silently corrupt argv (e.g. "x.nii;" becomes a filename).
 _DIRECT_MODE_SEPARATOR_CHARS = (";", "&", "|")
-_SCRIPT_KEYWORD = "SCRIPT"
 
 
-def _is_script_template(template: str) -> bool:
-    """True when the template's first token is the SCRIPT keyword."""
+def _script_problem(script: ScriptCommand) -> str:
+    """What is missing to run a script, or nothing."""
 
-    stripped = template.lstrip()
-    return bool(stripped) and (
-        stripped.split(None, 1)[0] == _SCRIPT_KEYWORD
-        or stripped.startswith(_SCRIPT_KEYWORD + "\n")
-    )
+    if not script.program:
+        return "没有填写用来运行脚本的程序"
+    return "" if script.body.strip() else "脚本是空的"
 
 
 def split_multicmd_template(template: str) -> tuple[str, str] | None:
@@ -276,9 +281,9 @@ def _separator_runtime_warning_line(command: str) -> str | None:
     text = command.strip()
     if not text or _LEGACY_MRICROGL_PATTERN.match(text):
         return None
-    if _is_script_template(text):
-        header = text.split("\n", 1)[0]
-        text = header[len(_SCRIPT_KEYWORD):].strip()
+    script = parse_script(text)
+    if script is not None:
+        text = script.program
     found = _unquoted_shell_separators(text)
     if not found:
         return None
@@ -306,9 +311,9 @@ def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     stripped = text.strip()
     if not stripped or _LEGACY_MRICROGL_PATTERN.match(stripped):
         return None
-    if _is_script_template(text):
-        header = stripped.split("\n", 1)[0]
-        segments = [header[len(_SCRIPT_KEYWORD):].strip()]
+    script = parse_script(text)
+    if script is not None:
+        segments = [script.program]
     else:
         parts = split_multicmd_template(text)
         if parts is None:
@@ -595,15 +600,14 @@ class CodeExecutor:
         """
 
         windows = self.system == "Windows"
-        if _is_script_template(template):
-            header, _, body = template.strip().partition("\n")
-            viewer_text = header[len(_SCRIPT_KEYWORD):].strip()
-            viewer = fill_direct(viewer_text, variables, data, windows=windows)
+        script = parse_script(template)
+        if script is not None:
+            program = fill_direct(script.program, variables, data, windows=windows)
             try:
-                script = fill_script(body, variables, data)
+                body = fill_script(script.body, variables, data, script.language)
             except ScriptValueError as exc:
                 raise CodeExecutorError(str(exc)) from exc
-            carrier = f"{_SCRIPT_KEYWORD} {viewer}\n{script}"
+            carrier = ScriptCommand(program, body, script.language).text
             return carrier, {0: carrier}
         fill = fill_shell if shell else fill_direct
         parts = split_multicmd_template(template)
@@ -673,20 +677,21 @@ class CodeExecutor:
 
         if not isinstance(command, str):
             raise TypeError("command preview requires str")
-        if _is_script_template(command):
-            header, _, body = command.strip().partition("\n")
-            viewer = header[len(_SCRIPT_KEYWORD):].strip()
-            if not viewer:
-                return CommandPreview("script", error="SCRIPT 模板首行缺少查看器命令")
-            if not body.strip():
-                return CommandPreview("script", error="SCRIPT 模板缺少脚本文本")
+        script = parse_script(command)
+        if script is not None:
+            problem = _script_problem(script)
+            if problem:
+                return CommandPreview("script", error=problem)
             try:
-                parts = self._split_plain(self._normalize_command_text(viewer))
+                parts = self._script_program(script.program, self._split_plain)
             except (ValueError, CodeExecutorError) as exc:
                 # The Windows splitter raises its own controlled error where
                 # POSIX raises ValueError; a preview reports either as an error.
                 return CommandPreview("script", error=f"无法拆分参数：{exc}")
-            return CommandPreview("script", tuple(parts), script_text=body)
+            arguments = script_arguments(
+                script.language, parts, SCRIPT_FILE, windows=self.system == "Windows"
+            )
+            return CommandPreview("script", tuple(arguments), script_text=script.file_text(self.system))
         if shell:
             if not command.strip():
                 return CommandPreview("shell", error="命令不能为空")
@@ -702,7 +707,7 @@ class CodeExecutor:
                 return CommandPreview("script", error=f"无法拆分参数：{exc}")
             return CommandPreview(
                 "script",
-                tuple(parts),
+                (*parts, SCRIPT_FILE),
                 script_text=legacy.group("script").replace("\\n", "\n"),
             )
         try:
@@ -795,8 +800,9 @@ class CodeExecutor:
     ) -> str | list[str]:
         """Return one command in the shape required by the selected mode."""
 
-        if isinstance(command, str) and _is_script_template(command):
-            return self._split_script_command(command)
+        script = parse_script(command) if isinstance(command, str) else None
+        if script is not None:
+            return self._start_script(script)
         if not shell_enabled:
             return self.split_command(command)
         if isinstance(command, str):
@@ -836,37 +842,43 @@ class CodeExecutor:
         self._pending_temp_files.append(script_path)
         return viewer_parts + [str(script_path)]
 
-    def _split_script_command(self, command: str) -> list[str]:
-        """Turn one SCRIPT carrier into a direct viewer + temp-script launch.
+    @staticmethod
+    def _script_program(
+        text: str, split: Callable[[str], list[str]],
+    ) -> list[str]:
+        """The program of a script and its own options.
 
-        ``SCRIPT <viewer>\\n<body>`` is EasyQC's readable form for
-        script-driven viewers (MRIcroGL and friends). The body is written
-        verbatim to a temp file and the viewer is launched directly with
-        it, regardless of the module's interpreter setting: no shell ever
-        parses the script text. The viewer command is validated before the
-        temp file exists so a malformed carrier leaks nothing.
+        The path of an existing file is one program, also with spaces in it.
         """
 
-        header, _, body = command.partition("\n")
-        viewer = header[len(_SCRIPT_KEYWORD):].strip()
-        if not viewer:
-            raise CodeExecutorError("SCRIPT 模板首行缺少查看器命令")
-        if not body.strip():
-            raise CodeExecutorError("SCRIPT 模板缺少脚本文本")
-        viewer_parts = self.split_command(viewer)
+        return [text] if Path(text).is_file() else split(text)
+
+    def _start_script(self, script: ScriptCommand) -> list[str]:
+        """Write the script to a temporary file; the arguments that run it.
+
+        The program is started directly, whatever mode the command group has:
+        no Shell ever reads the script. The program is checked before the file
+        exists, so a wrong command leaves nothing behind.
+        """
+
+        problem = _script_problem(script)
+        if problem:
+            raise CodeExecutorError(problem)
+        program = self._script_program(script.program, self.split_command)
+        # MATLAB runs only files whose name is a valid identifier, as this is.
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            suffix=".py",
+            suffix=SUFFIXES[script.language],
             prefix="easyqc_script_",
             delete=False,
         ) as handle:
-            handle.write(body)
-            if not body.endswith("\n"):
-                handle.write("\n")
+            handle.write(script.file_text(self.system))
             script_path = Path(handle.name)
         self._pending_temp_files.append(script_path)
-        return viewer_parts + [str(script_path)]
+        return script_arguments(
+            script.language, program, str(script_path), windows=self.system == "Windows"
+        )
 
     def _consume_pending_temp_files(self) -> list[Path]:
         temp_files = self._pending_temp_files
@@ -985,7 +997,8 @@ class CodeExecutor:
         """Render a sequence command for display without changing execution."""
 
         if isinstance(command, str):
-            return command
+            script = parse_script(command)
+            return command if script is None else f"{script.description}: {script.body}"
         parts = [str(part) for part in command]
         if self.system == "Windows":
             return subprocess.list2cmdline(parts)
@@ -998,7 +1011,7 @@ class CodeExecutor:
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         shell_enabled = self.shell_enabled
-        script_carrier = isinstance(command, str) and _is_script_template(command)
+        script_carrier = isinstance(command, str) and parse_script(command) is not None
         args = self._command_for_subprocess(
             command,
             shell_enabled=shell_enabled,
@@ -1082,7 +1095,7 @@ class CodeExecutor:
 
         self._require_open()
         shell_enabled = self.shell_enabled if shell is None else bool(shell)
-        script_carrier = isinstance(command, str) and _is_script_template(command)
+        script_carrier = isinstance(command, str) and parse_script(command) is not None
         effective_shell = shell_enabled and not script_carrier
         args = self._command_for_subprocess(
             command,
@@ -1638,6 +1651,12 @@ class CodeExecutor:
 def template_variable_names(template: str) -> set[str]:
     """Names written as ``${name}``, ``{name}`` or ``$name`` in one template."""
 
+    script = parse_script(template)
+    if script is not None:
+        # Each language has its own idea of what is code and what is not.
+        return template_variable_names(script.program) | script_names(
+            script.body, script.language
+        )
     names: set[str] = set()
     for match in CodeExecutor._PLACEHOLDER.finditer(str(template or "")):
         name = (

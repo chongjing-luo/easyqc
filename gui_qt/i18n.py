@@ -814,8 +814,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         ),
     },
     "settings.direct_title": {
-        "zh_CN": "直接执行（shell=False）",
-        "en": "Direct execution (shell=False)",
+        "zh_CN": "直接执行",
+        "en": "Direct execution",
     },
     "settings.no_gate": {
         "zh_CN": (
@@ -840,8 +840,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         ),
     },
     "settings.shell_title": {
-        "zh_CN": "Shell 执行（shell=True）",
-        "en": "Shell execution (shell=True)",
+        "zh_CN": "Shell 执行",
+        "en": "Shell execution",
     },
     "settings.title": {"zh_CN": "设置", "en": "Settings"},
     "settings.viewer_group": {
@@ -880,6 +880,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "cross.command_mode_direct": {"zh_CN": "直接执行", "en": "Direct"},
     "cross.command_mode_shell": {"zh_CN": "Shell", "en": "Shell"},
+    "cross.command_mode_script": {"zh_CN": "{language} 脚本", "en": "{language} script"},
     "cross.command_group_empty": {"zh_CN": "（空）", "en": "(empty)"},
     "cross.command_group_lines": {
         "zh_CN": "（共 {count} 行）",
@@ -913,8 +914,58 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "This window's QC queue ({count})",
     },
     "debug.group.all": {"zh_CN": "全部", "en": "All"},
-    "debug.group.new": {"zh_CN": "新命令组", "en": "New command group"},
+    "debug.group.new": {"zh_CN": "新命令组", "en": "New group"},
     "debug.group.all_empty": {"zh_CN": "还没有命令", "en": "No commands yet"},
+    "debug.group.numbered": {"zh_CN": "命令组 {index}", "en": "Group {index}"},
+    "debug.mode": {"zh_CN": "执行方式", "en": "Execution mode"},
+    "debug.mode.shell": {"zh_CN": "Shell 执行", "en": "Shell"},
+    "debug.mode.direct": {"zh_CN": "直接执行", "en": "Direct"},
+    "debug.mode.script": {"zh_CN": "临时脚本", "en": "Temporary script"},
+    "debug.script.language": {"zh_CN": "语言", "en": "Language"},
+    "debug.script.program": {"zh_CN": "用这个程序运行", "en": "Run with"},
+    "debug.script.run_with": {
+        "zh_CN": "{language} 脚本，用 {program} 运行",
+        "en": "{language} script, run with {program}",
+    },
+    "debug.script.program.python": {
+        "zh_CN": "例如 {{mricrogl_dir}} 或 python3",
+        "en": "e.g. {{mricrogl_dir}} or python3",
+    },
+    "debug.script.program.matlab": {
+        "zh_CN": "例如 matlab 或 /usr/local/MATLAB/R2024b/bin/matlab",
+        "en": "e.g. matlab or /usr/local/MATLAB/R2024b/bin/matlab",
+    },
+    "debug.script.program.r": {
+        "zh_CN": "例如 Rscript 或 /usr/bin/Rscript",
+        "en": "e.g. Rscript or /usr/bin/Rscript",
+    },
+    "debug.script.hint.python": {
+        "zh_CN": "下面只写 Python 代码。运行时存成临时 .py 文件交给上面的程序，用完删除。变量写 {{名字}}。",
+        "en": "Write only Python code below. It is saved as a temporary .py file for the program above and "
+        "deleted afterwards. Write variables as {{name}}.",
+    },
+    "debug.script.hint.matlab": {
+        "zh_CN": "下面只写 MATLAB 代码，变量写在引号里，例如 '{{sub}}'；引号外只认 ${{sub}}，所以 c{{k}} 不受影响。图形窗口都关掉后 MATLAB 自动退出。",
+        "en": "Write only MATLAB code below. Put variables in quotes, e.g. '{{sub}}'; outside quotes only "
+        "${{sub}} is one, so c{{k}} is left alone. MATLAB quits when all figure windows are closed.",
+    },
+    "debug.script.hint.r": {
+        "zh_CN": "下面只写 R 代码，变量写在引号里，例如 \"{{sub}}\"；引号外只认 ${{sub}}，所以 df$age 不受影响。图形窗口都关掉后 R 自动退出。",
+        "en": "Write only R code below. Put variables in quotes, e.g. \"{{sub}}\"; outside quotes only "
+        "${{sub}} is one, so df$age is left alone. R quits when all plot windows are closed.",
+    },
+    "debug.script.example.python": {
+        "zh_CN": "import gl\ngl.loadimage(\"{{subjects_dir}}/{{sub}}/mri/T1.mgz\")",
+        "en": "import gl\ngl.loadimage(\"{{subjects_dir}}/{{sub}}/mri/T1.mgz\")",
+    },
+    "debug.script.example.matlab": {
+        "zh_CN": "V = niftiread('{{bids_dir}}/sub-{{sub}}/anat/T1w.nii.gz');\nimagesc(V(:,:,round(end/2))); axis image; title('{{sub}}')",
+        "en": "V = niftiread('{{bids_dir}}/sub-{{sub}}/anat/T1w.nii.gz');\nimagesc(V(:,:,round(end/2))); axis image; title('{{sub}}')",
+    },
+    "debug.script.example.r": {
+        "zh_CN": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
+        "en": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
+    },
     "debug.overview_heading": {"zh_CN": "{title}（{mode}）", "en": "{title} ({mode})"},
     "debug.run_hint.draft": {
         "zh_CN": "对所选条目真正执行一次；再次运行前，先关闭上一次在这里打开的程序",
@@ -1123,8 +1174,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.result.mode.direct": {"zh_CN": "直接执行", "en": "direct execution"},
     "debug.result.mode.shell": {"zh_CN": "Shell 执行", "en": "Shell execution"},
     "debug.result.mode.script": {
-        "zh_CN": "SCRIPT，直接启动查看器",
-        "en": "SCRIPT, the viewer is started directly",
+        "zh_CN": "临时脚本，直接启动程序",
+        "en": "Temporary script, the program is started directly",
     },
     "debug.result.arguments": {
         "zh_CN": "传给程序的参数：",
@@ -1170,8 +1221,13 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Start the program directly; pipes, redirection and Shell variables are not interpreted.",
     },
     "cross.command_shell_hint": {
-        "zh_CN": "使用系统 Shell 执行脚本；仅运行你理解并信任的命令。",
-        "en": "Run the script with the system Shell; only run commands you understand and trust.",
+        "zh_CN": "整段交给系统 Shell，可以用管道、重定向、&& 和 Shell 变量；仅运行你理解并信任的命令。",
+        "en": "Handed to the system Shell as a whole: pipes, redirection, && and Shell variables work. Only run commands you understand and trust.",
+    },
+    "cross.command_script_hint": {
+        "zh_CN": "写一段 Python、MATLAB 或 R 脚本，运行时存成临时文件，用指定的程序打开；不经过 Shell。例如用 MRIcroGL 运行一段 Python。",
+        "en": "Write a Python, MATLAB or R script. It is saved as a temporary file and opened with the program "
+        "you name, without a Shell, e.g. a Python script run by MRIcroGL.",
     },
     "cross.command_groups_hint": {
         "zh_CN": "每组独立选择执行方式，未知占位符保持原样。各组独立启动；有先后依赖或共享临时变量的命令请放在同一个 Shell 组。点「调试」编辑命令，可选一个条目查看展开后的命令，或试运行一次。",
@@ -1689,8 +1745,11 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "每次启动质控时，按当时名单里的值排序。空值排在最后。",
         "en": "Sorted by the values in the list each time QC starts. Empty values come last.",
     },
-    "order.seed": {"zh_CN": "顺序编号：{seed}", "en": "Order number: {seed}"},
     "order.reshuffle": {"zh_CN": "重新打乱", "en": "Shuffle again"},
+    "order.reshuffled": {
+        "zh_CN": "已重新打乱，点“应用”后生效",
+        "en": "Shuffled again; takes effect when you click Apply",
+    },
     "order.apply": {"zh_CN": "应用", "en": "Apply"},
     "order.cancel": {"zh_CN": "取消", "en": "Cancel"},
     "order.columns_gone": {
@@ -1699,7 +1758,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "order.set": {"zh_CN": "设置顺序", "en": "Set order"},
     "order.summary.list": {"zh_CN": "顺序：按名单", "en": "Order: as in the list"},
-    "order.summary.random": {"zh_CN": "顺序：随机（编号 {seed}）", "en": "Order: random (number {seed})"},
+    "order.summary.random": {"zh_CN": "顺序：随机", "en": "Order: random"},
     "order.summary.columns": {"zh_CN": "顺序：按 {names} 排序", "en": "Order: sorted by {names}"},
     "order.descending": {"zh_CN": "{name}（降序）", "en": "{name} (descending)"},
     "order.edits_first": {
@@ -3265,8 +3324,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "删除质控模块": "Delete QC module",
     "请先在模块列表中选择要删除的模块": "Select the module to delete in the module list first.",
     "命令执行方式": "Execution mode",
-    "直接执行（shell=False）": "Direct execution (shell=False)",
-    "Shell 执行（shell=True）": "Shell execution (shell=True)",
     "新建项目": "New project",
     "导入项目": "Import project",
     "复制项目…": "Clone project…",
