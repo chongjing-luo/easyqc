@@ -173,7 +173,7 @@ def test_expanded_command_is_what_qc_would_run(qtbot, tmp_path):
 def test_shell_mode_notes_and_errors(qtbot, tmp_path):
     dialog = _dialog(
         qtbot, tmp_path,
-        code='TMP="{path}.scene"\nviewer "$TMP" {unknown_name}',
+        code='TMP="{path}.scene"; viewer "$TMP" {unknown_name}',
         interper="shell",
     )
     text = dialog.result_edit.toPlainText()
@@ -1313,15 +1313,49 @@ def test_the_tabs_have_a_line_of_their_own_and_the_mode_is_a_drop_down(qtbot, tm
     assert not dialog.mode_row.isVisible() and not dialog.mode_hint.isVisible()
 
 
-def test_a_new_group_runs_in_the_shell_and_stored_groups_keep_their_mode(qtbot, tmp_path):
-    editor = ModuleCommandGroupsEditor(_language(tmp_path))
+@pytest.mark.parametrize(("system", "mode"), [("Linux", "shell"), ("Darwin", "shell"), ("Windows", "direct")])
+def test_a_new_group_gets_the_mode_of_the_system_and_stored_groups_keep_theirs(
+    qtbot, tmp_path, monkeypatch, system, mode,
+):
+    editor_language = _language(tmp_path)
+    monkeypatch.setattr("core.code_executor.platform.system", lambda: system)
+    editor = ModuleCommandGroupsEditor(editor_language)
     qtbot.addWidget(editor)
-    assert editor.groups() == (("", "shell"),)
-    editor.set_groups([("viewer {path}", "direct")])
+    assert editor.groups() == (("", mode),)
+    other = "direct" if mode == "shell" else "shell"
+    editor.set_groups([("viewer {path}", other)])
     dialog = editor.open_new_group_debug()
-    assert dialog.mode_combo.currentData() == "shell"
+    assert dialog.mode_combo.currentData() == mode
     dialog.focus_group(id(editor.cards[0]))
-    assert dialog.mode_combo.currentData() == "direct"
+    assert dialog.mode_combo.currentData() == other
     assert not dialog.is_dirty()
     dialog.discard()
-    assert editor.groups() == (("viewer {path}", "direct"),)
+    assert editor.groups() == (("viewer {path}", other),)
+
+
+def test_a_backslash_path_in_a_script_is_pointed_out_and_changed(qtbot, tmp_path):
+    body = 'import gl\ngl.loadimage("{viewer_dir}\\sub-{site}\\anat\\T1.nii")\nprint("{site}\\n")'
+    dialog = _dialog(qtbot, tmp_path, code=f"SCRIPT python3\n{body}")
+    dialog.show()
+    dialog.refresh_result()
+    assert dialog.path_row.isVisible()
+    assert "第 2 行 \\anat" in dialog.path_label.text() and "\\n" not in dialog.path_label.text()
+    assert dialog.path_label.text() in dialog.result_edit.toPlainText()
+    assert dialog.run_button.isEnabled()  # pointed out, not refused
+    dialog.focus_group(ALL_GROUPS)
+    assert not dialog.path_row.isVisible()
+    assert "第 2 行 \\anat" in dialog.result_edit.toPlainText()
+
+    dialog.focus_group(1)
+    dialog.path_button.click()
+    fixed = body.replace("\\sub", "/sub").replace("\\anat", "/anat").replace("\\T1", "/T1")
+    assert dialog.code_edit.toPlainText() == fixed
+    assert not dialog.path_row.isVisible()
+    assert dialog.is_dirty()
+    dialog.code_edit.undo()
+    assert dialog.code_edit.toPlainText() == body
+    # A command that is not a script has no such paths.
+    choose_mode(dialog, "shell")
+    dialog.code_edit.setPlainText('viewer "{path}\\anat"')
+    dialog.refresh_result()
+    assert not dialog.path_row.isVisible()

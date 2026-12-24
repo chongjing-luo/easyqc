@@ -459,6 +459,9 @@ EXACT: dict[str, str] = {
     'Windows 的 cmd.exe 只执行多行代码的第一行，后面的行被忽略；请把代码写成一行（用 & 连接命令），或改用 Python':
         'On Windows, cmd.exe runs only the first line of multi-line code and drops the rest; '
         'write the code on one line (join commands with &) or use Python',
+    'Windows 的 cmd.exe 只执行第一行，后面的行不会运行；请用 && 连成一行，或把每行放进单独的命令组':
+        'On Windows, cmd.exe runs only the first line and not the ones after it; '
+        'join them into one line with &&, or put each line in a command group of its own',
     '代码必须是文本': 'The code must be text',
     '模板名称和说明必须是文本': 'The template name and description must be text',
     '代码为空，不能存为模板': 'The code is empty and cannot be saved as a template',

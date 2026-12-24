@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.code_executor import external_command_environment
+from core.code_executor import default_command_mode, external_command_environment
 from core.constant_values import constant_problems, constants_using, resolve_constants
 from core.configuration_service import (
     ConfigurationService,
@@ -2859,7 +2859,7 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_label.setToolTip("")
         self.module_rater.clear()
         self.module_rater.setToolTip("")
-        self.command_editor.set_groups([("", "shell")])
+        self.command_editor.set_groups([("", default_command_mode())])
         # New modules close earlier viewers by default.
         self.module_control.setChecked(True)
         # Starter values become rating data, so they are English whatever the

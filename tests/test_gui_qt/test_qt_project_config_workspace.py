@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
+from core.code_executor import default_command_mode
 from core.configuration_service import ConfigurationError, ConfigurationService
 from core.event_bus import EventType
 from core.module_order import shuffled
@@ -1509,16 +1510,16 @@ def test_module_execution_mode_roundtrips_interper(
     workspace._prepare_new_module()
     editor = workspace.command_editor
     card = editor.cards[0]
-    assert card.values() == ("", "shell")
-    assert card.mode_label.text() == "Shell"
+    assert card.values() == ("", default_command_mode())
 
     workspace.module_name.setText("ShellQC")
     workspace.module_label.setText("Shell QC")
     # 命令和执行方式在调试窗口里改，「应用并保存模块」写回这一行并保存；保存后表单重载，行重建
     qtbot.mouseClick(card.debug_button, Qt.LeftButton)
     dialog = editor.debug_window(card)
-    assert dialog is not None and dialog.mode_combo.currentData() == "shell"
+    assert dialog is not None and dialog.mode_combo.currentData() == default_command_mode()
     dialog.code_edit.setPlainText("viewer {image} | report")
+    choose_mode(dialog, "shell")
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     assert editor.debug_window() is None
     assert editor.cards[0].values() == ("viewer {image} | report", "shell")
@@ -3784,7 +3785,7 @@ def test_debug_apply_and_save_keeps_the_window_while_the_form_is_invalid(
     assert dialog.code_edit.toPlainText() == "viewer --edited {image}"
     assert "第 1 行" in workspace.error_label.text()
     assert "“5-1”" in workspace.error_label.text()
-    assert editor.groups() == (("viewer --edited {image}", "shell"),)
+    assert editor.groups() == (("viewer --edited {image}", default_command_mode()),)
     assert workspace.has_unsaved_module_edits()
     assert results == []
 
@@ -3793,7 +3794,7 @@ def test_debug_apply_and_save_keeps_the_window_while_the_form_is_invalid(
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
 
     assert _commands(next(m for m in config.modules() if m.name == name)) == [
-        ("viewer --edited {image}", "shell")
+        ("viewer --edited {image}", default_command_mode())
     ]
     assert _stored_scores(config, name) == [
         ("1-5", "1,2,3,4,5", ["1", "2", "3", "4", "5"])
@@ -3876,7 +3877,7 @@ def test_debug_cancel_still_asks_before_dropping_edits_and_saves_nothing(
     assert len(questions) == 1
     assert editor.debug_window() is dialog and dialog.isVisible()
     assert dialog.code_edit.toPlainText() == "viewer {image}"
-    assert editor.groups() == (("", "shell"),)
+    assert editor.groups() == (("", default_command_mode()),)
     assert _stored_module(config, name) == stored_before
     assert results == []
 
@@ -3890,7 +3891,7 @@ def test_debug_cancel_still_asks_before_dropping_edits_and_saves_nothing(
 
     assert editor.debug_window() is None
     assert results == [QDialog.DialogCode.Rejected]
-    assert editor.groups() == (("", "shell"),)
+    assert editor.groups() == (("", default_command_mode()),)
     assert _stored_module(config, name) == stored_before
     assert not workspace.has_unsaved_module_edits()
 

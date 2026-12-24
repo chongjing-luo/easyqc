@@ -29,7 +29,7 @@ from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QTextCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -60,11 +60,13 @@ from PySide6.QtWidgets import (
 from core.code_executor import (
     CodeExecutor,
     CodeExecutorError,
+    default_command_mode,
     direct_mode_shell_syntax_warning,
     template_variable_names,
     viewer_startup_window,
 )
 from core.command_output import ViewerExecutionContext
+from core.command_values import script_path_problems, with_forward_slashes
 from core.constant_values import PROJECT_DIR
 from core.script_command import (
     DEFAULT_PROGRAMS,
@@ -111,7 +113,6 @@ _SOURCE_MODULE = "module"
 _SOURCE_QUEUE = "queue"
 # The third way to run a group. It is stored as "direct" (core.script_command).
 _SCRIPT = "script"
-# As listed in the window; a new group starts with the first.
 _MODES = ("shell", "direct", _SCRIPT)
 _SHELL_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=")
 
@@ -556,6 +557,27 @@ class QtCommandDebugDialog(QDialog):
         self.code_stack.addWidget(self.all_view)
         self.code_stack.setMinimumHeight(160)
         command_layout.addWidget(self.code_stack, 1)
+        # Shown while a path in the script has a backslash that Python or R
+        # does not read as one.
+        self.path_row = QWidget(self.command_frame)
+        path_layout = QHBoxLayout(self.path_row)
+        path_layout.setContentsMargins(0, 0, 0, 0)
+        path_layout.setSpacing(CONTROL_SPACING)
+        self.path_label = QLabel("", self.path_row)
+        self.path_label.setObjectName("commandDebugPathNote")
+        self.path_label.setWordWrap(True)
+        self.path_label.setTextFormat(Qt.TextFormat.PlainText)
+        set_label_tone(self.path_label, "secondary", "warning")
+        protect_user_text(self.path_label, "text")
+        self.path_button = QPushButton(self.path_row)
+        self.path_button.setObjectName("commandDebugFixPaths")
+        self.path_button.setAutoDefault(False)
+        set_button_role(self.path_button, "secondary")
+        self.path_button.clicked.connect(self._use_forward_slashes)
+        path_layout.addWidget(self.path_label, 1)
+        path_layout.addWidget(self.path_button)
+        self.path_row.hide()
+        command_layout.addWidget(self.path_row)
         self.software_selector = SoftwareVersionSelector(
             self.language, self._software_library, self.command_frame
         )
@@ -745,7 +767,7 @@ class QtCommandDebugDialog(QDialog):
         """Add the "New group" tab (module page) and show it."""
 
         if NEW_GROUP not in self._editors:
-            self._add_group(NEW_GROUP, "", _MODES[0])
+            self._add_group(NEW_GROUP, "", default_command_mode())
             self._rebuild_tabs()
         self.focus_group(NEW_GROUP)
 
@@ -1162,7 +1184,10 @@ class QtCommandDebugDialog(QDialog):
         constants = dict(self.source.constants) if self.source is not None else {}
         self._fill_variables(row_values, constants, used)
         self._rendered = None
-        notes: list[str] = []
+        path_note = self._path_note(key, {**constants, **(row_values or {})})
+        self.path_label.setText(path_note)
+        self.path_row.setVisible(bool(path_note) and key != ALL_GROUPS)
+        notes: list[str] = [path_note] if path_note else []
         for code, mode in codes:
             warning = direct_mode_shell_syntax_warning(code, mode)
             if warning:
@@ -1235,6 +1260,49 @@ class QtCommandDebugDialog(QDialog):
             else:
                 self._show_status("secondary", tr("debug.status.ready", count=len(rendered.commands)))
         self._update_run_state()
+
+    def _path_note(self, key: Any, variables: Mapping[str, Any]) -> str:
+        """Which paths of the shown scripts are not read as written, or nothing."""
+
+        tr = self.language.tr
+        keys = [item for item in self._keys if item != NEW_GROUP] if key == ALL_GROUPS else [key]
+        texts = []
+        for item in keys:
+            if self._modes[item] != _SCRIPT:
+                continue
+            found = script_path_problems(
+                self._script_editors[item].toPlainText(), variables, self._languages[item]
+            )
+            if found:
+                texts.append(tr(
+                    "debug.script.backslash",
+                    language=LANGUAGE_NAMES[self._languages[item]],
+                    names=tr("debug.script.backslash_join").join(
+                        tr("debug.script.backslash_at", line=problem.line, written=problem.written)
+                        for problem in found
+                    ),
+                ))
+        return "\n".join(texts)
+
+    @Slot()
+    def _use_forward_slashes(self) -> None:
+        key = self.current_key()
+        if key not in self._script_editors:
+            return
+        constants = dict(self.source.constants) if self.source is not None else {}
+        editor = self._script_editors[key]
+        text = with_forward_slashes(
+            editor.toPlainText(), {**constants, **(self._current_row_values() or {})},
+            self._languages[key],
+        )
+        # As typed, so that Ctrl+Z takes it back; the text keeps its length.
+        cursor = editor.textCursor()
+        position = cursor.position()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(text)
+        cursor.setPosition(position)
+        editor.setTextCursor(cursor)
+        self.refresh_result()
 
     def _describe_command(self, number: int, command: str, preview) -> list[str]:
         tr = self.language.tr
@@ -1598,6 +1666,8 @@ class QtCommandDebugDialog(QDialog):
         self.variables_table.setHorizontalHeaderLabels(
             [tr("debug.column.name"), tr("debug.column.value"), tr("debug.column.origin")]
         )
+        self.path_button.setText(tr("debug.script.use_slashes"))
+        self.path_button.setToolTip(tr("debug.script.use_slashes_hint"))
         self.mode_label.setText(tr("debug.mode"))
         self.mode_combo.setAccessibleName(tr("debug.mode"))
         for index, mode in enumerate(_MODES):

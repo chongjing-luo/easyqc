@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from core.code_executor import (
     CodeExecutor,
+    default_command_mode,
     direct_mode_shell_syntax_warning,
     split_multicmd_segments,
     split_multicmd_template,
@@ -362,7 +363,7 @@ class ModuleCommandGroupsEditor(QWidget):
         layout.addWidget(self.add_button)
 
         self.language.languageChanged.connect(self.retranslate_ui)
-        self.set_groups([("", "shell")])
+        self.set_groups([("", default_command_mode())])
         self.retranslate_ui()
 
     # ---- public API -------------------------------------------------
@@ -471,12 +472,12 @@ class ModuleCommandGroupsEditor(QWidget):
 
     @Slot()
     def add_group(
-        self, code: str = "", interper: str = "shell",
+        self, code: str = "", interper: str | None = None,
         software: tuple[SoftwareVersion, ...] = (),
     ) -> _CommandGroupCard:
         """Append one group row directly (Apply of a new-group window)."""
 
-        self._append_card(code, interper, software)
+        self._append_card(code, interper or default_command_mode(), software)
         self._update_card_actions()
         self.groupsChanged.emit()
         return self.cards[-1]
@@ -705,7 +706,7 @@ def _legacy_module_groups(module: QCModule) -> list[tuple[str, str]]:
         ]
     code = module.code or ""
     if not code.strip():
-        return [("", "shell")]
+        return [("", default_command_mode())]
     parts = split_multicmd_template(code)
     if parts is None or parts[0].strip():
         # 普通文本、SCRIPT 或带前缀的 MULTICMD（前缀必须 Shell，不拆）

@@ -294,6 +294,62 @@ def _separator_runtime_warning_line(command: str) -> str | None:
     )
 
 
+def default_command_mode(system: str | None = None) -> str:
+    """How a new command group runs: "shell", but "direct" on Windows.
+
+    cmd.exe reads neither ``\\`` at a line's end nor single quotes, and EasyQC
+    cannot tell there whether a viewer that a Shell started has ended.
+    """
+
+    return "direct" if (system or platform.system()) == "Windows" else "shell"
+
+
+def _cmd_text(command: str) -> str:
+    """A Shell command as cmd.exe can run it: in one line.
+
+    cmd.exe runs the first line and drops the others without a word. Lines
+    that belong together (`` \\`` or ``^`` at the end) are joined, others refused.
+    """
+
+    text = re.sub(r"(?<=\s)\\\r?\n|\^\r?\n", "", command).strip()
+    if "\n" in text:
+        raise CodeExecutorError(
+            "Windows 的 cmd.exe 只执行第一行，后面的行不会运行；"
+            "请用 && 连成一行，或把每行放进单独的命令组"
+        )
+    return _explorer_command(text)
+
+
+_EXPLORER = re.compile(r"""\s*(?:"[^"]*\bexplorer(?:\.exe)?"|(?:\S*[\\/])?explorer(?:\.exe)?)(?=\s)""", re.I)
+
+
+def _explorer_argument(argument: str) -> str:
+    """An argument for the Windows Explorer, which opens no path with ``/``.
+
+    A ``/`` in front starts an option (``/select,D:/data``); an address of a
+    web page stays as it is.
+    """
+
+    if "://" in argument:
+        return argument
+    return argument[:1] + argument[1:].replace("/", "\\")
+
+
+def _explorer_command(command: str) -> str:
+    match = _EXPLORER.match(command)
+    if match is None or _unquoted_shell_separators(command):
+        return command
+    arguments = re.sub(
+        r'"[^"]*"|[^\s"]+',
+        lambda part: (
+            '"' + _explorer_argument(part[0][1:-1]) + '"'
+            if part[0].startswith('"') else _explorer_argument(part[0])
+        ),
+        command[match.end():],
+    )
+    return match[0] + arguments
+
+
 def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     """Return the save-time warning for direct-execution Shell syntax, if any.
 
@@ -662,7 +718,10 @@ class CodeExecutor:
         """Split one normalized command line the way this platform starts it."""
 
         if self.system == "Windows":
-            return self._split_windows_command_line(command)
+            parts = self._split_windows_command_line(command)
+            if parts and re.split(r"[\\/]", parts[0])[-1].lower() in {"explorer", "explorer.exe"}:
+                parts[1:] = map(_explorer_argument, parts[1:])
+            return parts
         return shlex.split(command, posix=True)
 
     def preview_command(self, command: str, *, shell: bool) -> CommandPreview:
@@ -695,6 +754,11 @@ class CodeExecutor:
         if shell:
             if not command.strip():
                 return CommandPreview("shell", error="命令不能为空")
+            if self.system == "Windows":
+                try:
+                    command = _cmd_text(command)
+                except CodeExecutorError as exc:
+                    return CommandPreview("shell", error=str(exc))
             return CommandPreview("shell", shell_text=command)
         normalized = self._normalize_command_text(command)
         legacy = _LEGACY_MRICROGL_PATTERN.match(normalized)
@@ -808,7 +872,7 @@ class CodeExecutor:
         if isinstance(command, str):
             if not command.strip():
                 raise CodeExecutorError("命令不能为空")
-            return command
+            return _cmd_text(command) if self.system == "Windows" else command
         parts = [str(part) for part in command]
         self._validate_command_parts(parts)
         if self.system == "Windows":

@@ -391,7 +391,7 @@ itksnap -g "${t1}" -s "${seg}"
 | QSIPrep  | 输出目录下 `sub-001.html`     | `firefox --new-window "${qsiprep_dir}/sub-${sub}.html"`  |
 | MRIQC    | 输出目录下 `sub-001_T1w.html` | `firefox --new-window "${mriqc_dir}/${report_name}"`     |
 
-也可以用系统默认浏览器：Linux `xdg-open "…"`，macOS `open "…"`，Windows（Shell）`start "" "…"`。区别是默认浏览器的标签页 EasyQC 关不掉，条目多了会越开越多。
+也可以用系统默认浏览器：Linux `xdg-open "…"`，macOS `open "…"`，Windows `explorer "…"`。区别是默认浏览器的标签页 EasyQC 关不掉，条目多了会越开越多。
 
 报告里的图是相对路径，HTML 文件要和它旁边的 `figures` 文件夹在一起。
 
@@ -480,7 +480,7 @@ apptainer exec -B ${bids_dir}:/data:ro /opt/images/freesurfer.sif freeview -v "/
 
 ## 6.12 按软件查：直接复制的命令
 
-软件里点代码右上角的按钮就能复制，然后粘到模块的命令框，执行方式保持默认的“Shell 执行”就行，除非另有说明。`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
+软件里点代码右上角的按钮就能复制，然后粘到模块的命令框，执行方式保持默认就行，除非另有说明。`${t1}`、`${mask}`、`${seg}` 换成你自己的路径写法，例如 `${subjects_dir}/${subses}/mri/orig/001.mgz`。
 
 **Freeview：一张图**
 

@@ -5,6 +5,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
+from core.code_executor import default_command_mode
 from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import ModuleCommandGroupsEditor
 from gui_qt.theme import apply_easyqc_theme
@@ -115,7 +116,7 @@ def test_delete_last_group_focuses_add_and_retranslation_preserves_input(qtbot, 
     assert editor.cards == []
     dialog.code_edit.setPlainText("viewer {image}")
     dialog.apply()
-    assert editor.groups() == (("viewer {image}", "shell"),)
+    assert editor.groups() == (("viewer {image}", default_command_mode()),)
     assert editor.cards[0].debug_button.hasFocus()
     qtbot.mouseClick(editor.add_button, Qt.LeftButton)
     editor.debug_window().apply()

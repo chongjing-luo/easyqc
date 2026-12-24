@@ -923,6 +923,18 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.mode.script": {"zh_CN": "临时脚本", "en": "Temporary script"},
     "debug.script.language": {"zh_CN": "语言", "en": "Language"},
     "debug.script.program": {"zh_CN": "用这个程序运行", "en": "Run with"},
+    "debug.script.backslash": {
+        "zh_CN": "{names}：{language} 不把它读成文件夹或文件名，因为 \\ 和后面的字符合成了特殊字符。路径请写 /，Windows 上也可以。",
+        "en": "{names}: {language} does not read this as a folder or file name, because \\ and the character "
+        "after it make a special character. Write paths with /, on Windows too.",
+    },
+    "debug.script.backslash_at": {"zh_CN": "第 {line} 行 {written}", "en": "line {line} {written}"},
+    "debug.script.backslash_join": {"zh_CN": "、", "en": ", "},
+    "debug.script.use_slashes": {"zh_CN": "改成 /", "en": "Change to /"},
+    "debug.script.use_slashes_hint": {
+        "zh_CN": "把这些路径里的 \\ 都改成 /，其他内容不动，例如 D:\\data\\anat 改成 D:/data/anat",
+        "en": "Change every \\ in these paths to / and nothing else, e.g. D:\\data\\anat becomes D:/data/anat",
+    },
     "debug.script.run_with": {
         "zh_CN": "{language} 脚本，用 {program} 运行",
         "en": "{language} script, run with {program}",

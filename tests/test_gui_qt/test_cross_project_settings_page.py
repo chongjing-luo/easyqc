@@ -6,6 +6,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from core.code_executor import default_command_mode
 from core.template_service import TemplateService
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 from gui_qt.i18n import LanguageController
@@ -229,7 +230,7 @@ def test_cross_project_page_module_editor_preserves_hidden_payload(
     page.module_editor.clear()
     assert page.module_editor.score_table.rowCount() == 1
     assert page.module_editor.score_table.height() < two_rows_height
-    assert page.module_editor.command_editor.cards[0].values()[1] == "shell"
+    assert page.module_editor.command_editor.cards[0].values()[1] == default_command_mode()
     page.module_editor.load_module(module)
     page.module_editor.module_label.setText("Edited label")
     card = page.module_editor.command_editor.cards[0]
@@ -798,7 +799,7 @@ def test_debug_apply_and_save_creates_a_new_template(qtbot, tmp_path) -> None:
 
     assert [record.module.name for record in templates.modules().records] == ["AnatQC"]
     assert module_command_groups(templates.modules().records[0].module) == [
-        ("viewer {image}", "shell")
+        ("viewer {image}", default_command_mode())
     ]
     assert editor.command_editor.debug_window() is None
     assert results == [QDialog.DialogCode.Accepted]

@@ -118,7 +118,7 @@ This module opens the T1 images of a BIDS folder one by one and rates their qual
 
    `{name}` and `${name}` mean the same. “Expanded command” shows the command with the values of an item. Choose “Run”; when the image opens, the command is right. Then choose “Apply and save module”.
 
-   Without a viewer, practise with a program of your system: `xdg-open "{bids_dir}/{relative_parent}"` on Linux, `open "{bids_dir}/{relative_parent}"` on macOS, `explorer "{bids_dir}\{relative_parent}"` on Windows.
+   Without a viewer, practise with a program of your system: `xdg-open "{bids_dir}/{relative_parent}"` on Linux, `open "{bids_dir}/{relative_parent}"` on macOS, `explorer "{bids_dir}/{relative_parent}"` on Windows.
 5. **Rate.** Choose “Start QC” in the row `T1`. With a single rating item you can rate by keyboard: 1, 2 and 3 stand for the three options, and Ctrl+Enter saves and goes on.
 
 ## 2.4 What next

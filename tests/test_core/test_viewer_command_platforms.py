@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -131,6 +132,52 @@ def test_paths_with_spaces_reach_the_viewer_unchanged(viewer, mode) -> None:
         assert _received(viewer) == [viewer["image"], "--view", "axial"]
     finally:
         executor.close_current_processes()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_command_over_several_lines_runs_whole(viewer, mode) -> None:
+    executor = CodeExecutor()
+    try:
+        _start(
+            executor,
+            '"{python}" "{script}" "{out}" ok \\\n  "{image}" \\\n  --view axial',
+            viewer,
+            mode,
+        )
+        assert _received(viewer) == [viewer["image"], "--view", "axial"]
+    finally:
+        executor.close_current_processes()
+
+
+# "/" is right everywhere; a backslash only where folders are written with it.
+@pytest.mark.parametrize("separator", ["/", pytest.param(
+    "\\", marks=pytest.mark.skipif(os.name != "nt", reason="a path with backslashes, Windows only")
+)])
+def test_a_script_opens_the_file_its_path_names(viewer, separator) -> None:
+    image = Path(viewer["image"]).with_name("001.nii")
+    image.write_bytes(b"image")
+    values = {**viewer, "folder": str(image.parent), "name": image.name}
+    template = (
+        'SCRIPT "{python}"\n'
+        "import json, os\n"
+        f'image = "{{folder}}{separator}{{name}}"\n'
+        'with open("{out}", "w", encoding="utf-8") as handle:\n'
+        "    json.dump([os.path.isfile(image)], handle)\n"
+    )
+    executor = CodeExecutor()
+    try:
+        _start(executor, template, values, "direct")
+        assert _received(values) == [True]
+    finally:
+        executor.close_current_processes()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="how cmd.exe reads lines")
+def test_cmd_runs_only_the_first_line() -> None:
+    """Why EasyQC refuses several lines there instead of handing them over."""
+
+    done = subprocess.run("echo one\necho two", shell=True, capture_output=True, text=True, timeout=60)
+    assert done.stdout.split() == ["one"]
 
 
 @pytest.mark.parametrize("mode", MODES)

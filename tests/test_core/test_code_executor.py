@@ -17,6 +17,7 @@ from core.code_executor import (
     TaskkillRefusedError,
     TaskkillTreeStopper,
     TaskkillUnavailableError,
+    default_command_mode,
     split_multicmd_template,
     viewer_startup_window,
 )
@@ -332,6 +333,48 @@ def test_split_command_windows_preserves_quoted_paths_and_unicode() -> None:
         "C:\\Program Files\\MRIcroGL\\MRIcroGL.EXE",
         "D:\\研究数据\\质控记录 01.nii.gz",
     ]
+
+
+@pytest.mark.parametrize(("command", "started"), [
+    ('wb_view \\\n  "D:/a b/x.nii" \\\n  -zoom 2\n', 'wb_view   "D:/a b/x.nii"   -zoom 2'),
+    ("make x && \\\r\n view x", "make x &&  view x"),
+    ("view ^\nx", "view x"),
+    ('explorer "D:\\ISYB/sub-001/anat"', 'explorer "D:\\ISYB\\sub-001\\anat"'),
+    ('explorer.exe /select,"D:/a b/c.nii"', 'explorer.exe /select,"D:\\a b\\c.nii"'),
+    ("C:/Windows/explorer D:/a", "C:/Windows/explorer D:\\a"),
+    ("explorer https://example.org/a/b", "explorer https://example.org/a/b"),
+    ("viewer D:/a/b", "viewer D:/a/b"),
+])
+def test_a_shell_command_is_put_into_the_form_cmd_takes(command, started) -> None:
+    executor = CodeExecutor(system="Windows")
+
+    assert executor.preview_command(command, shell=True).shell_text == started
+    assert executor._command_for_subprocess(command, shell_enabled=True) == started
+    # Nothing of this elsewhere: /bin/sh reads the lines itself.
+    other = CodeExecutor(system="Linux")
+    assert other._command_for_subprocess(command, shell_enabled=True) == command
+
+
+@pytest.mark.parametrize("command", ["view a\nview b", "dir D:\\data\\\nview b"])
+def test_lines_cmd_would_drop_are_refused_on_windows(command) -> None:
+    executor = CodeExecutor(system="Windows")
+
+    assert "只执行第一行" in executor.preview_command(command, shell=True).error
+    with pytest.raises(CodeExecutorError, match="只执行第一行"):
+        executor.start_command(command, shell=True)
+
+
+def test_split_command_windows_gives_explorer_backslashes() -> None:
+    executor = CodeExecutor(system="Windows")
+
+    assert executor.split_command('explorer "D:\\ISYB/sub 1/anat"') == ["explorer", "D:\\ISYB\\sub 1\\anat"]
+    assert executor.split_command("viewer D:/a") == ["viewer", "D:/a"]
+    assert CodeExecutor(system="Linux").split_command("explorer /a/b") == ["explorer", "/a/b"]
+
+
+@pytest.mark.parametrize(("system", "mode"), [("Linux", "shell"), ("Darwin", "shell"), ("Windows", "direct")])
+def test_the_mode_of_a_new_command_follows_the_system(system, mode) -> None:
+    assert default_command_mode(system) == mode
 
 
 def test_split_command_windows_accepts_com_suffix() -> None:

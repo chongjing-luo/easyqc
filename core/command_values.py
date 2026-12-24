@@ -16,6 +16,11 @@ Left alone on purpose:
   the commands and may hold several words, options or ``$HOME``. Only inside a
   string of a script are they escaped too: ``"C:\\new"`` would otherwise mean
   a line break in Python and R.
+* **The text of a script.** ``"{dir}\\anat"`` holds the character ``\\a`` in
+  Python and R, not a folder. :func:`script_path_problems` finds such paths and
+  :func:`with_forward_slashes` mends them; neither happens by itself, as ``\\n``
+  may well be a line break. Only a backslash right before a placeholder is
+  certainly a backslash, and is written as one.
 * **Spaces and wildcards** in a list value. A column may hold several options
   or a pattern such as ``run-*.nii.gz``; quote the placeholder to keep a value
   with spaces together: ``"{path}"``.
@@ -28,7 +33,8 @@ string every form is, and none in a comment.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from core.script_command import MATLAB, PYTHON, R
@@ -388,8 +394,8 @@ def _escape_python(scanner: _PythonScanner, value: str, is_data: bool) -> str:
             value.replace("\\", "\\\\").replace(quote, "\\" + quote)
             .replace("\n", "\\n").replace("\r", "\\r")
         )
-        if scanner.escaped and text.startswith("\\"):
-            text = text[1:]
+        if scanner.escaped:
+            text = "\\" + text  # "D:\\{sub}": not \\001, but a backslash and 001
     return text.replace("{", "{{").replace("}", "}}") if "f" in scanner.prefix else text
 
 
@@ -530,7 +536,7 @@ def _escape_r(scanner: _RScanner, value: str, is_data: bool) -> str:
     )
     if not scanner.quote:
         return f'"{text}"'
-    return text[1:] if scanner.escaped and text.startswith("\\") else text
+    return "\\" + text if scanner.escaped else text  # as in _escape_python
 
 
 _CODE_LANGUAGES = {
@@ -610,6 +616,102 @@ def fill_script(
     )
 
 
+@dataclass(frozen=True)
+class ScriptPathProblem:
+    """A folder or file name that the backslash before it turns into another text."""
+
+    line: int
+    written: str  # ``\\anat``
+
+
+def script_path_problems(
+    template: str, variables: Mapping[str, Any], language: str = PYTHON,
+) -> list[ScriptPathProblem]:
+    """The names in paths of a script that its language does not read as written."""
+
+    return [
+        ScriptPathProblem(
+            template.count("\n", 0, position) + 1,
+            re.compile(r"\\[\w.-]+").match(template, position)[0],
+        )
+        for position, broken in _path_backslashes(template, variables, language)
+        if broken
+    ]
+
+
+def with_forward_slashes(
+    template: str, variables: Mapping[str, Any], language: str = PYTHON,
+) -> str:
+    """The script with ``/`` in the paths :func:`script_path_problems` is about.
+
+    Python, R and the viewers take ``/`` on Windows as well.
+    """
+
+    characters = list(template)
+    for position, _broken in _path_backslashes(template, variables, language):
+        characters[position] = "/"
+    return "".join(characters)
+
+
+def _path_backslashes(
+    template: str, variables: Mapping[str, Any], language: str,
+) -> Iterator[tuple[int, bool]]:
+    """The single backslashes of every path with a broken name in it.
+
+    Each with whether the name after it is broken. MATLAB reads a path in a
+    string as it is written.
+    """
+
+    if language not in {PYTHON, R}:
+        return
+    # Python keeps a backslash before any other letter, R refuses it.
+    escapes = r"[abfvnrtxuUN0-7]" if language == PYTHON else r"\w"
+    broken = re.compile(rf"\\(?![nrt](?!\w)){escapes}")
+    paths: dict[tuple[int, int], list[int]] = {}
+    for position, start, end in _escaping_backslashes(template, language):
+        paths.setdefault((start, end), []).append(position)
+    for (start, end), positions in paths.items():
+        if not _is_path(template[start:end], variables):
+            continue
+        found = [(position, bool(broken.match(template, position))) for position in positions]
+        if any(is_broken for _position, is_broken in found):
+            for position, is_broken in found:
+                if is_broken or not re.compile(r"\\[nrt](?!\w)").match(template, position):
+                    yield position, is_broken
+
+
+def _escaping_backslashes(template: str, language: str) -> Iterator[tuple[int, int, int]]:
+    """Every backslash in a string that is not doubled and not before a quote.
+
+    With the start and the end of the string, or of its line in a longer one.
+    """
+
+    scanner = _PythonScanner() if language == PYTHON else _RScanner()
+    position = 0
+    for match in re.finditer(r"\\", template):
+        scanner.read(template[position : match.start()])
+        position = match.start()
+        raw = "r" in scanner.prefix if isinstance(scanner, _PythonScanner) else scanner.raw
+        if not scanner.quote or scanner.comment or scanner.escaped or raw:
+            continue
+        if template[position + 1 : position + 2] in {"\\", "'", '"', "\n", ""}:
+            continue
+        quote = scanner.quote[0]
+        start = max(template.rfind(quote, 0, position), template.rfind("\n", 0, position)) + 1
+        rest = re.compile(rf"(?:\\.|[^\\\n{quote}])*").match(template, position)
+        yield position, start, rest.end()
+
+
+def _is_path(text: str, variables: Mapping[str, Any]) -> bool:
+    """Whether a string of a script looks like a path rather than a sentence."""
+
+    filled = PLACEHOLDER.sub(lambda match: str(variables.get(_name(match), match[0])), text)
+    return bool(
+        re.match(r"[A-Za-z]:[\\/]|[\\/~]", filled)
+        or re.search(r"\\[abfv]\w|\\\$?\{\w+\}|\.[A-Za-z]\w{1,3}$", text)
+    )
+
+
 def script_names(template: str, language: str = PYTHON) -> set[str]:
     """The names a script uses as placeholders, known or not."""
 
@@ -631,9 +733,12 @@ def script_names(template: str, language: str = PYTHON) -> set[str]:
 
 __all__ = [
     "PLACEHOLDER",
+    "ScriptPathProblem",
     "ScriptValueError",
     "fill_direct",
     "fill_script",
     "fill_shell",
     "script_names",
+    "script_path_problems",
+    "with_forward_slashes",
 ]

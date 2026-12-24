@@ -104,7 +104,8 @@ easyqc ISYB reconstruction rater1 001_anat01        # 安装包
 | | Linux | macOS | Windows |
 |---|---|---|---|
 | Shell 方式使用 | `/bin/sh` | `/bin/sh` | `cmd.exe` |
-| 路径写法 | `/data/ISYB` | `/Volumes/data/ISYB`、`/Users/…` | `D:\ISYB` |
+| 数据在哪里（常量的值） | `/data/ISYB` | `/Volumes/data/ISYB`、`/Users/…` | `D:\ISYB` |
+| 命令里的路径 | 写 `/` | 写 `/` | 也写 `/` |
 | 环境变量写法（Shell 方式） | `$HOME` | `$HOME` | `%USERPROFILE%` |
 | 用默认程序打开文件或文件夹 | `xdg-open 路径` | `open 路径` | `explorer 路径` |
 | 程序装在 `.app` 里 | — | 写到里面的程序本身：`/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL` | — |
@@ -112,6 +113,8 @@ easyqc ISYB reconstruction rater1 001_anat01        # 安装包
 | EasyQC 从哪里读环境变量 | `~/.bashrc`、`~/.profile` 等，由你的 shell 决定 | `~/.zshrc`、`~/.zprofile` 等 | 系统和用户环境变量 |
 | 快捷键 | Ctrl | Cmd | Ctrl |
 | Freeview | 有 | 有 | 官方没有 Windows 版，在 WSL 或 Linux 上用 |
+
+在 Windows 上写命令和脚本要注意的地方，见 [5.6 节](05-modules.md#在-windows-上写命令)。
 
 因此，要在几个系统之间共用的模块，把**程序路径和数据根目录都设成常量**：换电脑时只改常量，命令不动（[3.6 节](03-projects-constants.md)）。
 
