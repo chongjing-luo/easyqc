@@ -1333,29 +1333,20 @@ def test_a_new_group_gets_the_mode_of_the_system_and_stored_groups_keep_theirs(
     assert editor.groups() == (("viewer {path}", other),)
 
 
-def test_a_backslash_path_in_a_script_is_pointed_out_and_changed(qtbot, tmp_path):
-    body = 'import gl\ngl.loadimage("{viewer_dir}\\sub-{site}\\anat\\T1.nii")\nprint("{site}\\n")'
-    dialog = _dialog(qtbot, tmp_path, code=f"SCRIPT python3\n{body}")
-    dialog.show()
-    dialog.refresh_result()
-    assert dialog.path_row.isVisible()
-    assert "第 2 行 \\anat" in dialog.path_label.text() and "\\n" not in dialog.path_label.text()
-    assert dialog.path_label.text() in dialog.result_edit.toPlainText()
-    assert dialog.run_button.isEnabled()  # pointed out, not refused
-    dialog.focus_group(ALL_GROUPS)
-    assert not dialog.path_row.isVisible()
-    assert "第 2 行 \\anat" in dialog.result_edit.toPlainText()
-
-    dialog.focus_group(1)
-    dialog.path_button.click()
-    fixed = body.replace("\\sub", "/sub").replace("\\anat", "/anat").replace("\\T1", "/T1")
-    assert dialog.code_edit.toPlainText() == fixed
-    assert not dialog.path_row.isVisible()
-    assert dialog.is_dirty()
-    dialog.code_edit.undo()
-    assert dialog.code_edit.toPlainText() == body
-    # A command that is not a script has no such paths.
-    choose_mode(dialog, "shell")
-    dialog.code_edit.setPlainText('viewer "{path}\\anat"')
-    dialog.refresh_result()
-    assert not dialog.path_row.isVisible()
+def test_the_window_says_how_a_path_is_written_on_windows(qtbot, tmp_path, monkeypatch):
+    body = 'import gl\ngl.loadimage("{viewer_dir}\\anat\\T1.nii")'
+    for system in ("Linux", "Windows"):
+        monkeypatch.setattr("core.code_executor.platform.system", lambda system=system: system)
+        dialog = _dialog(qtbot, tmp_path, code=f"SCRIPT python3\n{body}")
+        dialog.show()
+        for language, path in (
+            ("python", 'r"D:\\data\\T1.nii.gz"'), ("r", '"D:/data/T1.nii.gz"'), ("matlab", "'D:\\data\\T1.nii.gz'"),
+        ):
+            dialog.language_combo.setCurrentIndex(dialog.language_combo.findData(language))
+            assert (path in dialog.mode_hint.text()) == (system == "Windows")
+        assert ("\\" in dialog.code_edit.placeholderText()) == (system == "Windows")
+        # What is written stays as it is.
+        assert dialog.code_edit.toPlainText() == body
+        choose_mode(dialog, "shell")
+        assert (".bat" in dialog.mode_hint.text()) == (system == "Windows")
+        dialog.discard()

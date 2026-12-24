@@ -6,7 +6,7 @@ would be run by the Shell, and a harmless one such as ``T1 (1).nii.gz`` or
 ``it's.nii`` would break the command. The functions here follow the quotes of
 the template and escape a list value for the place it lands in:
 
-* :func:`fill_shell`: a command for ``sh`` or ``cmd.exe``;
+* :func:`fill_shell`: a command for ``sh``, or the text of a batch file;
 * :func:`fill_direct`: a command EasyQC splits into arguments itself;
 * :func:`fill_script`: the Python, MATLAB or R text of a script command.
 
@@ -16,11 +16,9 @@ Left alone on purpose:
   the commands and may hold several words, options or ``$HOME``. Only inside a
   string of a script are they escaped too: ``"C:\\new"`` would otherwise mean
   a line break in Python and R.
-* **The text of a script.** ``"{dir}\\anat"`` holds the character ``\\a`` in
-  Python and R, not a folder. :func:`script_path_problems` finds such paths and
-  :func:`with_forward_slashes` mends them; neither happens by itself, as ``\\n``
-  may well be a line break. Only a backslash right before a placeholder is
-  certainly a backslash, and is written as one.
+* **What the user writes.** The text is code of ``sh``, a batch file, Python, R
+  or MATLAB and keeps the rules of that language: ``"D:\\anat"`` is no path in
+  Python, ``r"D:\\anat"`` and ``"D:/anat"`` are.
 * **Spaces and wildcards** in a list value. A column may hold several options
   or a pattern such as ``run-*.nii.gz``; quote the placeholder to keep a value
   with spaces together: ``"{path}"``.
@@ -33,8 +31,7 @@ string every form is, and none in a comment.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 from core.script_command import MATLAB, PYTHON, R
@@ -71,10 +68,12 @@ def _fill(
     variables: Mapping[str, Any],
     data: Collection[str],
     scanner: "_ShellScanner | _SplitScanner | _CmdScanner | _PythonScanner | _CodeScanner",
-    escape: Callable[[str, bool], str],
+    escape: Callable[[str, bool, str], str],
     accept: Callable[[re.Match[str]], bool] = lambda _match: True,
 ) -> str:
     """Replace every known name once; ``escape`` sees where the scanner is.
+
+    It gets the value, whether it is list data, and the character after it.
 
     What ``accept`` refuses there is not a placeholder but part of the text.
 
@@ -95,7 +94,7 @@ def _fill(
         if not accept(match):
             continue
         value, is_data = str(variables[name]), name in data
-        filled = escape(value, is_data)
+        filled = escape(value, is_data, template[match.end() : match.end() + 1])
         result.append(filled)
         if filled == value and not is_data:
             scanner.read(value)
@@ -287,11 +286,11 @@ def _escape_split(scanner: _SplitScanner, value: str) -> str:
     return text[1:] if scanner.escaped and text.startswith("\\") else text
 
 
-# --- cmd.exe ----------------------------------------------------------------
+# --- Batch files ------------------------------------------------------------
 
 
 class _CmdScanner:
-    """Whether a cmd.exe command is inside double quotes."""
+    """Whether the text of a batch file is inside double quotes."""
 
     def __init__(self) -> None:
         self.quoted = False
@@ -310,8 +309,19 @@ class _CmdScanner:
                 self.escaped = True
 
 
+def _before_quote(value: str, following: str) -> str:
+    """A value that may end in ``\\``, in front of a quote: ``"D:\\data\\"``.
+
+    Windows programs read ``\\"`` as a quote that belongs to the argument, and
+    ``\\\\"`` as a backslash and the end of it.
+    """
+
+    ending = len(value) - len(value.rstrip("\\"))
+    return value + "\\" * ending if following == '"' else value
+
+
 def _escape_cmd(scanner: _CmdScanner, value: str) -> str:
-    text = re.sub(r"[\r\n]+", " ", value)
+    text = re.sub(r"[\r\n]+", " ", value).replace("%", "%%")
     if scanner.quoted:
         return text.replace('"', '""')
     text = re.sub(r"[&|<>()^\"]", lambda match: "^" + match.group(), text)
@@ -375,7 +385,12 @@ class ScriptValueError(ValueError):
     """A value that the place it is put in cannot hold."""
 
 
-def _escape_python(scanner: _PythonScanner, value: str, is_data: bool) -> str:
+def _python_string(value: str) -> str:
+    text = value.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + text.replace("\n", "\\n").replace("\r", "\\r") + '"'
+
+
+def _escape_python(scanner: _PythonScanner, value: str, is_data: bool, following: str) -> str:
     if scanner.comment:
         return re.sub(r"[\r\n]+", " ", value)
     if not scanner.quote:
@@ -384,10 +399,14 @@ def _escape_python(scanner: _PythonScanner, value: str, is_data: bool) -> str:
         return value if not is_data or _PLAIN_TOKEN.match(value) else repr(value)
     quote = scanner.quote[0]
     if "r" in scanner.prefix:
-        if quote in value or "\n" in value:
-            raise ScriptValueError(
-                f'值 {value} 里有引号或换行，不能放进 r"…" 字符串；请去掉引号前的 r'
-            )
+        if quote in value or "\n" in value or (value.endswith("\\") and following == quote):
+            if scanner.escaped or "b" in scanner.prefix:
+                raise ScriptValueError(
+                    f'值 {value} 里有引号或换行，不能放进 r"…" 字符串；请去掉引号前的 r'
+                )
+            # A raw string cannot hold it. Python joins strings that stand side
+            # by side: r"D:\\data" "..." r"\\anat".
+            return f"{scanner.quote} {_python_string(value)} {scanner.prefix}{scanner.quote}"
         text = value
     else:
         text = (
@@ -561,12 +580,14 @@ def fill_shell(
         cmd = _CmdScanner()
         return _fill(
             template, variables, data, cmd,
-            lambda value, is_data: _escape_cmd(cmd, value) if is_data else value,
+            lambda value, is_data, following: _before_quote(
+                _escape_cmd(cmd, value) if is_data else value, following
+            ),
         )
     shell = _ShellScanner()
     return _fill(
         template, variables, data, shell,
-        lambda value, is_data: _escape_sh(shell, value) if is_data else value,
+        lambda value, is_data, _following: _escape_sh(shell, value) if is_data else value,
     )
 
 
@@ -579,15 +600,16 @@ def fill_direct(
 ) -> str:
     """A command EasyQC splits itself: only quotes and backslashes matter.
 
-    On Windows a backslash is an ordinary character of a path and a file name
-    cannot hold a double quote, so there is nothing to escape.
+    On Windows a backslash is an ordinary character of a path, unless a quote
+    follows, and a file name cannot hold a double quote.
     """
 
     scanner = _SplitScanner()
     return _fill(
         template, variables, data, scanner,
-        lambda value, is_data: (
-            _escape_split(scanner, value) if is_data and not windows else value
+        lambda value, is_data, following: (
+            _before_quote(value, following) if windows
+            else _escape_split(scanner, value) if is_data else value
         ),
     )
 
@@ -606,109 +628,13 @@ def fill_script(
         code = make()
         return _fill(
             template, variables, data, code,
-            lambda value, is_data: escape(code, value, is_data),
+            lambda value, is_data, _following: escape(code, value, is_data),
             code.accepts,
         )
     scanner = _PythonScanner()
     return _fill(
         template, variables, data, scanner,
-        lambda value, is_data: _escape_python(scanner, value, is_data),
-    )
-
-
-@dataclass(frozen=True)
-class ScriptPathProblem:
-    """A folder or file name that the backslash before it turns into another text."""
-
-    line: int
-    written: str  # ``\\anat``
-
-
-def script_path_problems(
-    template: str, variables: Mapping[str, Any], language: str = PYTHON,
-) -> list[ScriptPathProblem]:
-    """The names in paths of a script that its language does not read as written."""
-
-    return [
-        ScriptPathProblem(
-            template.count("\n", 0, position) + 1,
-            re.compile(r"\\[\w.-]+").match(template, position)[0],
-        )
-        for position, broken in _path_backslashes(template, variables, language)
-        if broken
-    ]
-
-
-def with_forward_slashes(
-    template: str, variables: Mapping[str, Any], language: str = PYTHON,
-) -> str:
-    """The script with ``/`` in the paths :func:`script_path_problems` is about.
-
-    Python, R and the viewers take ``/`` on Windows as well.
-    """
-
-    characters = list(template)
-    for position, _broken in _path_backslashes(template, variables, language):
-        characters[position] = "/"
-    return "".join(characters)
-
-
-def _path_backslashes(
-    template: str, variables: Mapping[str, Any], language: str,
-) -> Iterator[tuple[int, bool]]:
-    """The single backslashes of every path with a broken name in it.
-
-    Each with whether the name after it is broken. MATLAB reads a path in a
-    string as it is written.
-    """
-
-    if language not in {PYTHON, R}:
-        return
-    # Python keeps a backslash before any other letter, R refuses it.
-    escapes = r"[abfvnrtxuUN0-7]" if language == PYTHON else r"\w"
-    broken = re.compile(rf"\\(?![nrt](?!\w)){escapes}")
-    paths: dict[tuple[int, int], list[int]] = {}
-    for position, start, end in _escaping_backslashes(template, language):
-        paths.setdefault((start, end), []).append(position)
-    for (start, end), positions in paths.items():
-        if not _is_path(template[start:end], variables):
-            continue
-        found = [(position, bool(broken.match(template, position))) for position in positions]
-        if any(is_broken for _position, is_broken in found):
-            for position, is_broken in found:
-                if is_broken or not re.compile(r"\\[nrt](?!\w)").match(template, position):
-                    yield position, is_broken
-
-
-def _escaping_backslashes(template: str, language: str) -> Iterator[tuple[int, int, int]]:
-    """Every backslash in a string that is not doubled and not before a quote.
-
-    With the start and the end of the string, or of its line in a longer one.
-    """
-
-    scanner = _PythonScanner() if language == PYTHON else _RScanner()
-    position = 0
-    for match in re.finditer(r"\\", template):
-        scanner.read(template[position : match.start()])
-        position = match.start()
-        raw = "r" in scanner.prefix if isinstance(scanner, _PythonScanner) else scanner.raw
-        if not scanner.quote or scanner.comment or scanner.escaped or raw:
-            continue
-        if template[position + 1 : position + 2] in {"\\", "'", '"', "\n", ""}:
-            continue
-        quote = scanner.quote[0]
-        start = max(template.rfind(quote, 0, position), template.rfind("\n", 0, position)) + 1
-        rest = re.compile(rf"(?:\\.|[^\\\n{quote}])*").match(template, position)
-        yield position, start, rest.end()
-
-
-def _is_path(text: str, variables: Mapping[str, Any]) -> bool:
-    """Whether a string of a script looks like a path rather than a sentence."""
-
-    filled = PLACEHOLDER.sub(lambda match: str(variables.get(_name(match), match[0])), text)
-    return bool(
-        re.match(r"[A-Za-z]:[\\/]|[\\/~]", filled)
-        or re.search(r"\\[abfv]\w|\\\$?\{\w+\}|\.[A-Za-z]\w{1,3}$", text)
+        lambda value, is_data, following: _escape_python(scanner, value, is_data, following),
     )
 
 
@@ -733,12 +659,9 @@ def script_names(template: str, language: str = PYTHON) -> set[str]:
 
 __all__ = [
     "PLACEHOLDER",
-    "ScriptPathProblem",
     "ScriptValueError",
     "fill_direct",
     "fill_script",
     "fill_shell",
     "script_names",
-    "script_path_problems",
-    "with_forward_slashes",
 ]

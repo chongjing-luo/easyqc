@@ -923,18 +923,6 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.mode.script": {"zh_CN": "临时脚本", "en": "Temporary script"},
     "debug.script.language": {"zh_CN": "语言", "en": "Language"},
     "debug.script.program": {"zh_CN": "用这个程序运行", "en": "Run with"},
-    "debug.script.backslash": {
-        "zh_CN": "{names}：{language} 不把它读成文件夹或文件名，因为 \\ 和后面的字符合成了特殊字符。路径请写 /，Windows 上也可以。",
-        "en": "{names}: {language} does not read this as a folder or file name, because \\ and the character "
-        "after it make a special character. Write paths with /, on Windows too.",
-    },
-    "debug.script.backslash_at": {"zh_CN": "第 {line} 行 {written}", "en": "line {line} {written}"},
-    "debug.script.backslash_join": {"zh_CN": "、", "en": ", "},
-    "debug.script.use_slashes": {"zh_CN": "改成 /", "en": "Change to /"},
-    "debug.script.use_slashes_hint": {
-        "zh_CN": "把这些路径里的 \\ 都改成 /，其他内容不动，例如 D:\\data\\anat 改成 D:/data/anat",
-        "en": "Change every \\ in these paths to / and nothing else, e.g. D:\\data\\anat becomes D:/data/anat",
-    },
     "debug.script.run_with": {
         "zh_CN": "{language} 脚本，用 {program} 运行",
         "en": "{language} script, run with {program}",
@@ -977,6 +965,39 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.script.example.r": {
         "zh_CN": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
         "en": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
+    },
+    "debug.script.example_windows.python": {
+        "zh_CN": "import gl\ngl.loadimage(r\"{{subjects_dir}}\\{{sub}}\\mri\\T1.mgz\")",
+        "en": "import gl\ngl.loadimage(r\"{{subjects_dir}}\\{{sub}}\\mri\\T1.mgz\")",
+    },
+    "debug.script.example_windows.matlab": {
+        "zh_CN": "V = niftiread('{{bids_dir}}\\sub-{{sub}}\\anat\\T1w.nii.gz');\nimagesc(V(:,:,round(end/2))); axis image; title('{{sub}}')",
+        "en": "V = niftiread('{{bids_dir}}\\sub-{{sub}}\\anat\\T1w.nii.gz');\nimagesc(V(:,:,round(end/2))); axis image; title('{{sub}}')",
+    },
+    "debug.script.example_windows.r": {
+        "zh_CN": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
+        "en": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
+    },
+    "debug.windows_paths.python": {
+        "zh_CN": "路径写成 r\"D:\\data\\T1.nii.gz\"（引号前有 r）或 \"D:/data/T1.nii.gz\"。",
+        "en": "Write a path as r\"D:\\data\\T1.nii.gz\" (with an r before the quote) or \"D:/data/T1.nii.gz\".",
+    },
+    "debug.windows_paths.r": {
+        "zh_CN": "路径写成 \"D:/data/T1.nii.gz\" 或 r\"(D:\\data\\T1.nii.gz)\"。",
+        "en": "Write a path as \"D:/data/T1.nii.gz\" or r\"(D:\\data\\T1.nii.gz)\".",
+    },
+    "debug.windows_paths.matlab": {
+        "zh_CN": "路径写成 'D:\\data\\T1.nii.gz' 或 'D:/data/T1.nii.gz'。",
+        "en": "Write a path as 'D:\\data\\T1.nii.gz' or 'D:/data/T1.nii.gz'.",
+    },
+    "debug.windows_paths.direct": {
+        "zh_CN": "路径用双引号，例如 \"D:\\data\\T1.nii.gz\"。",
+        "en": "Put a path in double quotes, e.g. \"D:\\data\\T1.nii.gz\".",
+    },
+    "debug.windows_paths.shell": {
+        "zh_CN": "写法和 .bat 批处理文件一样，可以写多行；路径用双引号，例如 \"D:\\data\\T1.nii.gz\"。",
+        "en": "Written as in a .bat batch file, also over several lines; put a path in double quotes, "
+        "e.g. \"D:\\data\\T1.nii.gz\".",
     },
     "debug.overview_heading": {"zh_CN": "{title}（{mode}）", "en": "{title} ({mode})"},
     "debug.run_hint.draft": {

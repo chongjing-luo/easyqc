@@ -10,13 +10,7 @@ import sys
 import pytest
 
 from core.code_executor import CodeExecutor, CodeExecutorError
-from core.command_values import (
-    fill_direct,
-    fill_script,
-    fill_shell,
-    script_path_problems,
-    with_forward_slashes,
-)
+from core.command_values import fill_direct, fill_script, fill_shell
 from core.qc_workflow_service import render_viewer_commands
 from models.qcmodule import QCModule
 
@@ -146,10 +140,10 @@ def test_a_script_escapes_constants_in_strings_and_leaves_them_in_code():
     assert fill_script("load({v})", {"v": "a b); quit("}, {"v"}) == "load('a b); quit(')"
 
 
-def test_a_raw_string_that_cannot_hold_the_value_is_refused():
+def test_a_raw_string_with_a_backslash_before_such_a_value_is_refused():
     with pytest.raises(CodeExecutorError, match="去掉引号前的 r"):
         CodeExecutor().render_command_plan(
-            'SCRIPT viewer\nload(r"{v}")', {"v": 'a"b'}, data={"v"}
+            'SCRIPT viewer\nload(r"D:\{v}")', {"v": 'a"b'}, data={"v"}
         )
 
 
@@ -161,69 +155,60 @@ def test_a_module_escapes_list_columns_but_not_constants(mode):
     })
     rendered = render_viewer_commands(
         module, {"easyqcid": "a", "file": "it's.nii"}, {"viewer": "view -x 1"},
-        code_executor=CodeExecutor(),
+        code_executor=CodeExecutor(system="Linux"),
     )
     assert rendered.commands[0] == "view -x 1 it\\'s.nii"
 
 
-WINDOWS = {"dir": "D:\\ISYB", "sub": "001", "name": "nii"}
-BROKEN_PATHS = {
-    r"{dir}\sub-{sub}\anat\T1.nii.gz": "D:/ISYB/sub-001/anat/T1.nii.gz",
-    r"{dir}\{sub}\func\rest.nii.gz": "D:/ISYB/001/func/rest.nii.gz",
-    r"{dir}\nii": "D:/ISYB/nii",
-    r"{dir}\mri\001.mgz": "D:/ISYB/mri/001.mgz",
-    r"C:\Users\me\{sub}.nii": "C:/Users/me/001.nii",
-    r"C:\new\xcpd\t1\bids": "C:/new/xcpd/t1/bids",
-    r"data\volumes\{sub}": "data/volumes/001",
-}
-
-
-def _python(script: str, values=WINDOWS) -> str:
+def _python(script: str, values: dict) -> str:
     namespace: dict = {}
-    exec(fill_script(script, values, {"sub", "name"}), namespace)  # noqa: S102 - the point of the test
+    exec(fill_script(script, values, {"name"}), namespace)  # noqa: S102 - the point of the test
     return namespace["path"]
 
 
-@pytest.mark.parametrize("path", BROKEN_PATHS)
-@pytest.mark.parametrize("quote", ['"', "'", '"""'])
-def test_a_path_python_would_misread_is_found_and_mended(path, quote):
-    script = f"path = 1\npath = {quote}{path}{quote}"
-    problems = script_path_problems(script, WINDOWS)
-    assert problems and {problem.line for problem in problems} == {2}
-    assert all(problem.written in path for problem in problems)
-    fixed = with_forward_slashes(script, WINDOWS)
-    assert not script_path_problems(fixed, WINDOWS)
-    assert _python(fixed).replace("\\", "/") == BROKEN_PATHS[path]
-
-
-@pytest.mark.parametrize("script", [
-    'path = "{dir}/sub-{sub}/anat"',
-    'path = r"{dir}\\anat"',
-    'path = "{dir}\\\\anat"',
-    'path = "{sub}\\nFD (mm)\\tmean"',  # a title, not a path
-    'path = "{sub} \\u4e2d"',
-    'path = "say \\"{sub}\\""',
-    'path = 1  # "{dir}\\anat"',
+# However a Windows path is written in Python, the value arrives as it is.
+@pytest.mark.parametrize("name", ["001", "nii", "it's", 'a"b', "D:\\data\\", "two\nlines", "{x}", "头动 大"])
+@pytest.mark.parametrize(("written", "expected"), [
+    ('"D:/ISYB/{name}"', "D:/ISYB/{}"),
+    ('r"D:\\ISYB\\anat {name}"', "D:\\ISYB\\anat {}"),
+    ("r'{name}\\anat'", "{}\\anat"),
+    ('r"""{name}"""', "{}"),
+    ('rf"{{name}}"', "{}"),
+    ('"D:\\\\ISYB\\\\{name}"', "D:\\ISYB\\{}"),
 ])
-def test_other_backslashes_are_left_alone(script):
-    assert script_path_problems(script, WINDOWS) == []
-    assert with_forward_slashes(script, WINDOWS) == script
+def test_a_value_arrives_in_every_way_to_write_a_windows_path(name, written, expected):
+    written = written.replace("{{name}}", "{name}")
+    assert _python(f"path = {written}", {"name": name}) == expected.format(name)
 
 
-def test_line_ends_stay_when_a_path_beside_them_is_mended():
-    script = 'print("{dir}\\anat\\n")\nprint("{sub}\\nmean")'
-    assert with_forward_slashes(script, WINDOWS) == 'print("{dir}/anat\\n")\nprint("{sub}\\nmean")'
+def test_the_text_of_a_script_is_never_changed():
+    """``"\\anat"`` is what Python says it is, not what it may be meant as."""
+
+    script = 'path = "D:\\anat"'
+    assert fill_script(script, {"name": "x"}, {"name"}) == script
 
 
-def test_r_refuses_more_backslashes_and_matlab_none():
-    script = 'x <- "{dir}\\sub-{sub}\\mri"'
-    assert [problem.written for problem in script_path_problems(script, WINDOWS, "r")] == ["\\sub-", "\\mri"]
-    assert with_forward_slashes(script, WINDOWS, "r") == 'x <- "{dir}/sub-{sub}/mri"'
-    assert script_path_problems("x = '{dir}\\anat';", WINDOWS, "matlab") == []
+@pytest.mark.parametrize(("value", "filled"), [
+    ("100%", 'view "100%%"'),
+    ("D:\\data\\", 'view "D:\\data\\\\"'),
+    ("a & b", 'view "a & b"'),
+])
+def test_a_value_in_a_batch_file(value, filled):
+    assert fill_shell('view "{v}"', {"v": value}, {"v"}, windows=True) == filled
+
+
+def test_windows_keeps_the_quote_after_a_folder():
+    """A program reads ``D:\\data\\"`` as a quote inside the argument."""
+
+    executor = CodeExecutor(system="Windows")
+    for data in (set(), {"dir"}):
+        text, _commands = executor.render_command_plan('view "{dir}" -x', {"dir": "D:\\data\\"}, data=data)
+        assert executor.split_command(text) == ["view", "D:\\data\\", "-x"]
 
 
 @pytest.mark.parametrize("name", ["001", "nii", "anat", "Users", "", 'a"b', "x\\y"])
 @pytest.mark.parametrize("prefix", ["", "f"])
 def test_a_backslash_right_before_a_value_stays_a_backslash(name, prefix):
-    assert _python(f'path = {prefix}"{{dir}}\\{{name}}"', {"dir": "D:\\ISYB", "name": name}) == f"D:\\ISYB\\{name}"
+    values = {"dir": "D:\\ISYB", "name": name}
+    assert _python(f'path = {prefix}"{{dir}}\\{{name}}"', values) == f"D:\\ISYB\\{name}"
     assert fill_script('"D:\\{name}"', {"name": "001"}, {"name"}, "r") == '"D:\\\\001"'

@@ -121,8 +121,9 @@ def test_shell_mode_controls_raw_string_and_subprocess_flag(monkeypatch) -> None
         return __import__("subprocess").CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr("core.code_executor.subprocess.run", fake_run)
-    direct = CodeExecutor(shell_enabled=False)
-    shell = CodeExecutor(shell_enabled=True)
+    # On Windows the text goes into a batch file, see below.
+    direct = CodeExecutor(shell_enabled=False, system="Linux")
+    shell = CodeExecutor(shell_enabled=True, system="Linux")
     command = 'viewer "image one.nii.gz" | postprocess'
 
     direct.run_command(command)
@@ -335,33 +336,29 @@ def test_split_command_windows_preserves_quoted_paths_and_unicode() -> None:
     ]
 
 
-@pytest.mark.parametrize(("command", "started"), [
-    ('wb_view \\\n  "D:/a b/x.nii" \\\n  -zoom 2\n', 'wb_view   "D:/a b/x.nii"   -zoom 2'),
-    ("make x && \\\r\n view x", "make x &&  view x"),
-    ("view ^\nx", "view x"),
+@pytest.mark.parametrize(("command", "text"), [
+    ("view a ^\n  -x\nset N=%PATH%\nview b", "view a ^\n  -x\nset N=%PATH%\nview b"),
     ('explorer "D:\\ISYB/sub-001/anat"', 'explorer "D:\\ISYB\\sub-001\\anat"'),
     ('explorer.exe /select,"D:/a b/c.nii"', 'explorer.exe /select,"D:\\a b\\c.nii"'),
-    ("C:/Windows/explorer D:/a", "C:/Windows/explorer D:\\a"),
+    ("C:/Windows/explorer D:/a\nviewer D:/a", "C:/Windows/explorer D:\\a\nviewer D:/a"),
     ("explorer https://example.org/a/b", "explorer https://example.org/a/b"),
-    ("viewer D:/a/b", "viewer D:/a/b"),
 ])
-def test_a_shell_command_is_put_into_the_form_cmd_takes(command, started) -> None:
+def test_a_shell_command_on_windows_is_a_batch_file(command, text) -> None:
     executor = CodeExecutor(system="Windows")
 
-    assert executor.preview_command(command, shell=True).shell_text == started
-    assert executor._command_for_subprocess(command, shell_enabled=True) == started
-    # Nothing of this elsewhere: /bin/sh reads the lines itself.
+    assert executor.preview_command(command, shell=True).shell_text == text
+    started = executor._command_for_subprocess(command, shell_enabled=True)
+    (batch_file,) = executor._consume_pending_temp_files()
+    try:
+        assert started.endswith(f'65001 > nul & "{batch_file}"')
+        lines = batch_file.read_bytes().decode("utf-8").split("\r\n")
+        assert lines == ["@echo off", *text.split("\n"), ""]
+    finally:
+        batch_file.unlink()
+    # /bin/sh takes the text itself.
     other = CodeExecutor(system="Linux")
     assert other._command_for_subprocess(command, shell_enabled=True) == command
-
-
-@pytest.mark.parametrize("command", ["view a\nview b", "dir D:\\data\\\nview b"])
-def test_lines_cmd_would_drop_are_refused_on_windows(command) -> None:
-    executor = CodeExecutor(system="Windows")
-
-    assert "只执行第一行" in executor.preview_command(command, shell=True).error
-    with pytest.raises(CodeExecutorError, match="只执行第一行"):
-        executor.start_command(command, shell=True)
+    assert other._consume_pending_temp_files() == []
 
 
 def test_split_command_windows_gives_explorer_backslashes() -> None:

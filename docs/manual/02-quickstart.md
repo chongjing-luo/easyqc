@@ -151,7 +151,7 @@ subses           来自名单，每行不同：001、002、003 ……
    |---|---|
    | Linux | `xdg-open "{bids_dir}/{relative_parent}"` |
    | macOS | `open "{bids_dir}/{relative_parent}"` |
-   | Windows | `explorer "{bids_dir}/{relative_parent}"` |
+   | Windows | `explorer "{bids_dir}\{relative_parent}"` |
 
 4. 点“运行”。图像打开，说明命令正确。
 5. 点“应用并保存模块”。

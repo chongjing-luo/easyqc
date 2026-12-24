@@ -15,7 +15,6 @@ from __future__ import annotations
 import ctypes
 import json
 import os
-import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -136,11 +135,13 @@ def test_paths_with_spaces_reach_the_viewer_unchanged(viewer, mode) -> None:
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_command_over_several_lines_runs_whole(viewer, mode) -> None:
+    # In a batch file a line that goes on ends with ^.
+    goes_on = "^" if mode == "shell" and os.name == "nt" else "\\"
     executor = CodeExecutor()
     try:
         _start(
             executor,
-            '"{python}" "{script}" "{out}" ok \\\n  "{image}" \\\n  --view axial',
+            f'"{{python}}" "{{script}}" "{{out}}" ok {goes_on}\n  "{{image}}" {goes_on}\n  --view axial',
             viewer,
             mode,
         )
@@ -149,18 +150,51 @@ def test_a_command_over_several_lines_runs_whole(viewer, mode) -> None:
         executor.close_current_processes()
 
 
-# "/" is right everywhere; a backslash only where folders are written with it.
-@pytest.mark.parametrize("separator", ["/", pytest.param(
-    "\\", marks=pytest.mark.skipif(os.name != "nt", reason="a path with backslashes, Windows only")
-)])
-def test_a_script_opens_the_file_its_path_names(viewer, separator) -> None:
+def test_every_line_of_a_shell_command_runs(viewer) -> None:
+    executor = CodeExecutor()
+    try:
+        _start(
+            executor,
+            'cd "{folder}"\n"{python}" -c "print(1)"\n"{python}" "{script}" "{out}" ok "{image}"',
+            {**viewer, "folder": str(Path(viewer["image"]).parent)},
+            "shell",
+        )
+        assert _received(viewer) == [viewer["image"]]
+    finally:
+        executor.close_current_processes()
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("value", ["100%", "头动 大", "it's (1) & more", "folder" + os.sep])
+def test_a_list_value_reaches_the_viewer_unchanged(viewer, mode, value) -> None:
+    executor = CodeExecutor()
+    template = '"{python}" "{script}" "{out}" ok "{value}" --view axial'
+    try:
+        _text, commands = executor.render_command_plan(template, {**viewer, "value": value}, data={"value"})
+        executor.start_commands(commands, shell=mode == "shell")
+        assert _received(viewer) == [value, "--view", "axial"]
+    finally:
+        executor.close_current_processes()
+
+
+# The ways a path is written in Python; with backslashes only on Windows.
+WINDOWS_PATH = pytest.mark.skipif(os.name != "nt", reason="a path with backslashes")
+
+
+@pytest.mark.parametrize("path", [
+    '"{folder}/{name}"',
+    'r"{folder}/{name}"',
+    pytest.param('r"{folder}\\{name}"', marks=WINDOWS_PATH),
+    pytest.param('"{folder}\\\\{name}"', marks=WINDOWS_PATH),
+])
+def test_a_script_opens_the_file_its_path_names(viewer, path) -> None:
     image = Path(viewer["image"]).with_name("001.nii")
     image.write_bytes(b"image")
     values = {**viewer, "folder": str(image.parent), "name": image.name}
     template = (
         'SCRIPT "{python}"\n'
         "import json, os\n"
-        f'image = "{{folder}}{separator}{{name}}"\n'
+        f"image = {path}\n"
         'with open("{out}", "w", encoding="utf-8") as handle:\n'
         "    json.dump([os.path.isfile(image)], handle)\n"
     )
@@ -170,14 +204,6 @@ def test_a_script_opens_the_file_its_path_names(viewer, separator) -> None:
         assert _received(values) == [True]
     finally:
         executor.close_current_processes()
-
-
-@pytest.mark.skipif(os.name != "nt", reason="how cmd.exe reads lines")
-def test_cmd_runs_only_the_first_line() -> None:
-    """Why EasyQC refuses several lines there instead of handing them over."""
-
-    done = subprocess.run("echo one\necho two", shell=True, capture_output=True, text=True, timeout=60)
-    assert done.stdout.split() == ["one"]
 
 
 @pytest.mark.parametrize("mode", MODES)

@@ -9,7 +9,6 @@ import signal
 import sys
 import threading
 import time
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -207,10 +206,7 @@ def test_python_run_stops_when_cancelled() -> None:
 
 
 def test_shell_lines_use_placeholders_and_environment() -> None:
-    # One line, joined the way each Shell joins commands: cmd.exe runs only the
-    # first line of a multi-line command.
-    joiner = " & " if os.name == "nt" else "; "
-    code = f"echo {{FIRST}}{joiner}echo {_env_ref('SECOND')}"
+    code = f"echo {{FIRST}}\necho {_env_ref('SECOND')}"
     result = run_list_generator(
         ListGeneratorScript("shell", code),
         {"FIRST": "sub-01", "SECOND": "sub-02"},
@@ -221,7 +217,6 @@ def test_shell_lines_use_placeholders_and_environment() -> None:
     assert result.frame.to_dict("list") == {"subject": ["sub-01", "sub-02"]}
 
 
-@POSIX
 def test_shell_runs_multi_line_code() -> None:
     result = run_list_generator(
         ListGeneratorScript("shell", "echo sub-01\necho sub-02"),
@@ -232,21 +227,19 @@ def test_shell_runs_multi_line_code() -> None:
     assert result.frame.to_dict("list") == {"subject": ["sub-01", "sub-02"]}
 
 
-def test_shell_refuses_multi_line_code_on_windows(monkeypatch) -> None:
-    """cmd.exe runs the first line of a multi-line command and drops the rest,
-    so on Windows the run refuses instead of returning part of the lines."""
-
-    monkeypatch.setattr("core.list_generator.os", SimpleNamespace(name="nt"))
-
-    result = run_list_generator(
-        ListGeneratorScript("shell", "echo sub-01\necho sub-02"),
-        {},
-        single_column="subject",
+@pytest.mark.skipif(os.name != "nt", reason="a batch file")
+def test_the_batch_example_of_the_manual(tmp_path) -> None:
+    for name in ("001", "sub 02"):
+        (tmp_path / name).mkdir()
+    code = (
+        "echo easyqcid,subses\n"
+        """for /f "delims=" %%i in ('dir /b /ad "{ccs_dir}"') do echo %%i_anat01,%%i"""
     )
-
-    assert not result.ok
-    assert result.frame is None
-    assert "cmd.exe 只执行多行代码的第一行" in result.error
+    result = run_list_generator(ListGeneratorScript("shell", code), {"ccs_dir": str(tmp_path)})
+    assert result.ok, result.error
+    assert result.frame.to_dict("list") == {
+        "easyqcid": ["001_anat01", "sub 02_anat01"], "subses": ["001", "sub 02"],
+    }
 
 
 @POSIX

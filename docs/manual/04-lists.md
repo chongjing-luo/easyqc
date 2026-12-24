@@ -93,11 +93,18 @@ df = pd.DataFrame(rows)
 print(len(df), "行")
 ```
 
-**Shell**：打印的内容就是名单。第一行有逗号或制表符时按表格读取，否则每行一个值。常量写 `{ccs_dir}`，也可以用同名环境变量 `$ccs_dir`（Windows 为 `%ccs_dir%`）：
+**Shell**：打印的内容就是名单。第一行有逗号或制表符时按表格读取，否则每行一个值。常量写 `{ccs_dir}`，也可以用同名环境变量 `$ccs_dir`：
 
 ```bash
 echo easyqcid,subses
 ls {ccs_dir} | while read s; do echo "${s}_anat01,$s"; done
+```
+
+Windows 上按批处理文件（`.bat`）运行，可以写多行，环境变量写 `%ccs_dir%`，循环写 `for %%i`：
+
+```bat
+echo easyqcid,subses
+for /f "delims=" %%i in ('dir /b /ad "{ccs_dir}"') do echo %%i_anat01,%%i
 ```
 
 代码框下方是运行输出：打印的内容和报错。出错或点“停止运行”时原来的草稿不变；Shell 代码超过 5 分钟自动停止。代码长时点“大窗口编辑”。

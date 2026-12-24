@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from core.batch_file import CREATION_FLAGS, write_batch_file
 from core.command_output import (
     CommandOutputBatch,
     CommandOutputEvent,
@@ -297,27 +298,10 @@ def _separator_runtime_warning_line(command: str) -> str | None:
 def default_command_mode(system: str | None = None) -> str:
     """How a new command group runs: "shell", but "direct" on Windows.
 
-    cmd.exe reads neither ``\\`` at a line's end nor single quotes, and EasyQC
-    cannot tell there whether a viewer that a Shell started has ended.
+    EasyQC cannot tell there whether a viewer that a Shell started has ended.
     """
 
     return "direct" if (system or platform.system()) == "Windows" else "shell"
-
-
-def _cmd_text(command: str) -> str:
-    """A Shell command as cmd.exe can run it: in one line.
-
-    cmd.exe runs the first line and drops the others without a word. Lines
-    that belong together (`` \\`` or ``^`` at the end) are joined, others refused.
-    """
-
-    text = re.sub(r"(?<=\s)\\\r?\n|\^\r?\n", "", command).strip()
-    if "\n" in text:
-        raise CodeExecutorError(
-            "Windows 的 cmd.exe 只执行第一行，后面的行不会运行；"
-            "请用 && 连成一行，或把每行放进单独的命令组"
-        )
-    return _explorer_command(text)
 
 
 _EXPLORER = re.compile(r"""\s*(?:"[^"]*\bexplorer(?:\.exe)?"|(?:\S*[\\/])?explorer(?:\.exe)?)(?=\s)""", re.I)
@@ -333,6 +317,16 @@ def _explorer_argument(argument: str) -> str:
     if "://" in argument:
         return argument
     return argument[:1] + argument[1:].replace("/", "\\")
+
+
+def _with_explorer_paths(text: str) -> str:
+    """The lines of a batch file with paths Explorer can open.
+
+    List columns hold ``sub-001/anat`` on every system, as projects move
+    between them; the Explorer is the program that does not take it.
+    """
+
+    return "\n".join(_explorer_command(line) for line in text.splitlines())
 
 
 def _explorer_command(command: str) -> str:
@@ -755,10 +749,7 @@ class CodeExecutor:
             if not command.strip():
                 return CommandPreview("shell", error="命令不能为空")
             if self.system == "Windows":
-                try:
-                    command = _cmd_text(command)
-                except CodeExecutorError as exc:
-                    return CommandPreview("shell", error=str(exc))
+                command = _with_explorer_paths(command)
             return CommandPreview("shell", shell_text=command)
         normalized = self._normalize_command_text(command)
         legacy = _LEGACY_MRICROGL_PATTERN.match(normalized)
@@ -872,7 +863,10 @@ class CodeExecutor:
         if isinstance(command, str):
             if not command.strip():
                 raise CodeExecutorError("命令不能为空")
-            return _cmd_text(command) if self.system == "Windows" else command
+            if self.system == "Windows":
+                command, batch_file = write_batch_file(_with_explorer_paths(command))
+                self._pending_temp_files.append(batch_file)
+            return command
         parts = [str(part) for part in command]
         self._validate_command_parts(parts)
         if self.system == "Windows":
@@ -1080,20 +1074,23 @@ class CodeExecutor:
             command,
             shell_enabled=shell_enabled,
         )
-        command_label = self._command_label(args)
+        effective_shell = shell_enabled and not script_carrier
+        command_label = self._command_label(command if effective_shell else args)
         temp_files = self._consume_pending_temp_files()
+        options = {"creationflags": CREATION_FLAGS} if effective_shell and self.system == "Windows" else {}
         try:
             return subprocess.run(
                 args,
                 cwd=cwd,
                 env=external_command_environment(system=self.system),
-                shell=shell_enabled and not script_carrier,
+                shell=effective_shell,
                 check=False,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 capture_output=True,
                 timeout=self.timeout if timeout is None else timeout,
+                **options,
             )
         except OSError as exc:
             log_error(
@@ -1165,7 +1162,7 @@ class CodeExecutor:
             command,
             shell_enabled=shell_enabled,
         )
-        command_label = self._command_label(args)
+        command_label = self._command_label(command if effective_shell else args)
         temp_files = self._consume_pending_temp_files()
         child_environment = external_command_environment(system=self.system)
         journal = self._output_journal()
@@ -1194,7 +1191,10 @@ class CodeExecutor:
         }
 
         if self.system == "Windows":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            popen_kwargs["creationflags"] = (
+                CREATION_FLAGS if effective_shell
+                else getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
         else:
             popen_kwargs["start_new_session"] = True
 
