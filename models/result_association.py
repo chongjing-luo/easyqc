@@ -139,6 +139,9 @@ class ResultAssociationRule:
     one of them) or ``{index}`` (the rank of that combination among those the
     rule matches). Which rows match is checked against the table by Core.
 
+    A rule with ``enabled`` false is kept with all its settings but makes no
+    columns, and what it reads need not exist.
+
     ``discriminator`` is kept as a tuple, ``()`` for none. A text (a rule
     saved with one column) is that one column; :meth:`to_dict` writes a list,
     or ``null`` for none.
@@ -159,6 +162,7 @@ class ResultAssociationRule:
     ignore_case: bool = True
     discriminator: str | list[str] | tuple[str, ...] | None = None
     output_suffix: str | None = None
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         for label in ("rule_id", "name"):
@@ -178,7 +182,7 @@ class ResultAssociationRule:
                 raise ValueError(f"新列名重复: {output!r}")
             outputs.add(output)
         object.__setattr__(self, "fields", fields)
-        for label in ("trim", "ignore_case"):
+        for label in ("trim", "ignore_case", "enabled"):
             if not isinstance(getattr(self, label), bool):
                 raise ValueError(f"{label} must be true or false")
         for label in ("source_filter", "target_filter"):
@@ -204,7 +208,7 @@ class ResultAssociationRule:
     def to_dict(self) -> dict[str, Any]:
         """Return a detached settings JSON object without changing this rule."""
 
-        return {
+        payload = {
             "rule_id": self.rule_id,
             "name": self.name,
             "keys": [list(pair) for pair in self.keys],
@@ -216,6 +220,11 @@ class ResultAssociationRule:
             "discriminator": list(self.discriminator) or None,
             "output_suffix": self.output_suffix,
         }
+        if not self.enabled:
+            # Written only when off: EasyQC 1.4.0 refuses a field it does not
+            # know, and still opens every project whose rules are all on.
+            payload["enabled"] = False
+        return payload
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ResultAssociationRule:
@@ -234,7 +243,7 @@ class ResultAssociationRule:
         required = {"rule_id", "name", "keys", "fields"}
         allowed = required | {
             "source_filter", "target_filter", "trim", "ignore_case",
-            "discriminator", "output_suffix",
+            "discriminator", "output_suffix", "enabled",
         }
         if required - payload.keys():
             raise ValueError(f"association rule missing fields: {sorted(required - payload.keys())}")

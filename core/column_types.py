@@ -62,6 +62,7 @@ def score_column_options(
     brought = [
         (output, bool(rule.discriminator), of(source))
         for rule in rules
+        if rule.enabled
         for source, output in rule.fields
     ]
     result: dict[str, tuple[str, ...]] = {}

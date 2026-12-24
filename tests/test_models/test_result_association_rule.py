@@ -40,6 +40,16 @@ def test_rules_without_a_discriminator_are_unchanged():
     }
 
 
+def test_only_a_rule_that_is_off_says_so_in_the_settings():
+    # A version that does not know the field still reads rules that are on.
+    assert _rule().enabled and "enabled" not in _rule().to_dict()
+    off = _rule(enabled=False)
+    assert off.to_dict() == _rule().to_dict() | {"enabled": False}
+    assert ResultAssociationRule.from_dict(json.loads(json.dumps(off.to_dict()))) == off
+    with pytest.raises(ValueError, match="enabled"):
+        _rule(enabled="no")
+
+
 @pytest.mark.parametrize("suffix", ["_{value}", "_{index}", "{value}", "run-{index}"])
 def test_discriminator_and_suffix_survive_a_json_round_trip(suffix):
     rule = _rule(discriminator="run", output_suffix=suffix)

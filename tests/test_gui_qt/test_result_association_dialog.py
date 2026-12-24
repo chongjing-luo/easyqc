@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pandas as pd
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QDialog, QPlainTextEdit, QScrollArea
 
 from core.table_view_service import TableViewService
@@ -190,6 +190,45 @@ def test_add_delete_and_cancel_do_not_mutate_inputs(qtbot):
     dialog.reject()
     assert not requested
     assert rule == _rule()
+
+
+def test_unticking_a_rule_keeps_it_and_applies_without_checking_its_columns(qtbot):
+    on = _rule()
+    # Reads a column that is gone, and names its column like the first rule.
+    broken = _rule(rule_id="old", name="Old", keys=(("site", "site"),))
+    dialog = _dialog(qtbot, (on, broken))
+    requested = _requests(dialog)
+    first, second = dialog.rule_list.item(0), dialog.rule_list.item(1)
+    assert first.checkState() == second.checkState() == Qt.Checked
+    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+    assert not requested and dialog.error_text
+
+    # The box at the left of the name, as a user clicks it.
+    dialog.rule_list.setCurrentRow(1)
+    box = dialog.rule_list.visualItemRect(second)
+    qtbot.mouseClick(
+        dialog.rule_list.viewport(), Qt.LeftButton, pos=QPoint(box.left() + 16, box.center().y()),
+    )
+    assert second.checkState() == Qt.Unchecked
+    assert second.foreground().color() != first.foreground().color()
+    # Typing a name, or switching rules, does not tick it again.
+    dialog.name_edit.setText("Older")
+    dialog.rule_list.setCurrentRow(0)
+    assert second.text() == "Older" and second.checkState() == Qt.Unchecked
+    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+    assert requested == [(on, replace(broken, name="Older", enabled=False))]
+
+
+def test_a_saved_rule_that_is_off_opens_unticked_and_can_be_ticked(qtbot):
+    dialog = _dialog(qtbot, (_rule(enabled=False),))
+    requested = _requests(dialog)
+    item = dialog.rule_list.item(0)
+    assert item.checkState() == Qt.Unchecked
+    # Its settings are all there to look at and to change.
+    assert dialog.name_edit.text() == "Anatomical QC" and dialog.match_label.text()
+    item.setCheckState(Qt.Checked)
+    qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+    assert requested == [(_rule(),)]
 
 
 def test_switching_rules_retains_even_incomplete_drafts(qtbot):

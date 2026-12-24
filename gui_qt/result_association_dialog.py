@@ -15,9 +15,11 @@ from uuid import uuid4
 
 import pandas as pd
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, Signal, Slot
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QPushButton,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QPushButton,
     QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -26,6 +28,7 @@ from core.result_association import (
     CONFLICT_REPEATED_DISCRIMINATOR, conflict_message, match_association,
 )
 from core.table_view_service import TableViewService
+from gui_qt.field_help import install_item_help
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.i18n import (
     LanguageController, get_or_create_language_controller, list_separator,
@@ -34,6 +37,7 @@ from gui_qt.i18n import (
 from gui_qt.independent_windows import make_independent, show_window
 from gui_qt.theme import (
     DIALOG_MARGINS,
+    PALETTE,
     configure_combo_box_presentation,
     configure_data_grid,
     set_button_role,
@@ -66,6 +70,8 @@ class _RuleDraft:
     # on their new column names (None: the default).
     discriminator: tuple[str, ...] = ()
     output_suffix: str | None = None
+    # Off: kept with its settings, but makes no columns.
+    enabled: bool = True
 
 
 @dataclass
@@ -203,6 +209,7 @@ class ResultAssociationDialog(QDialog):
                 [(source, output, True) for source, output in rule.fields],
                 deepcopy(rule.source_filter), deepcopy(rule.target_filter),
                 rule.trim, rule.ignore_case, rule.discriminator, rule.output_suffix,
+                rule.enabled,
             )
             for rule in rules
         ]
@@ -240,6 +247,15 @@ class ResultAssociationDialog(QDialog):
         self.rule_list.setMinimumWidth(120)
         self.rule_list.setMaximumWidth(220)
         protect_user_text(self.rule_list, "items")
+        install_item_help(
+            self.rule_list,
+            lambda _row, language: language.tr("help.association.enabled"),
+            self.language,
+        )
+        self.rule_list_label = QLabel(self.body)
+        self.rule_list_label.setProperty("role", "secondary")
+        self.rule_list_label.setBuddy(self.rule_list)
+        list_layout.addWidget(self.rule_list_label)
         list_layout.addWidget(self.rule_list, 1)
         self.add_button = QPushButton(self.body)
         self.delete_button = QPushButton(self.body)
@@ -412,6 +428,7 @@ class ResultAssociationDialog(QDialog):
         layout.addWidget(self.button_box)
 
         self.rule_list.currentRowChanged.connect(self._select_rule)
+        self.rule_list.itemChanged.connect(self._rule_item_changed)
         self.add_button.clicked.connect(self._add_rule)
         self.delete_button.clicked.connect(self._delete_rule)
         self.add_key_button.clicked.connect(self._add_key_clicked)
@@ -450,6 +467,7 @@ class ResultAssociationDialog(QDialog):
             "关联列显示来源的原值，只读、实时更新，不复制也不修改评分。"
         ))
         self.empty_label.setText(text("新增规则后配置关联；应用时保存全部规则。"))
+        self.rule_list_label.setText(text("勾选的才应用"))
         for source, label, control in self._form_labels:
             label.setText(text(source))
             if control is not None:
@@ -566,9 +584,26 @@ class ResultAssociationDialog(QDialog):
         with QSignalBlocker(self.rule_list):
             self.rule_list.clear()
             for draft in self._drafts:
-                self.rule_list.addItem(draft.name or _NEW_RULE_NAME)
+                item = QListWidgetItem(draft.name or _NEW_RULE_NAME, self.rule_list)
+                item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if draft.enabled else Qt.Unchecked)
+                self._show_rule_state(item)
             self.rule_list.setCurrentRow(row)
         self._load_rule(row)
+
+    @staticmethod
+    def _show_rule_state(item: QListWidgetItem) -> None:
+        """The name of a rule that is off is grey."""
+
+        applied = item.checkState() == Qt.Checked
+        item.setForeground(QColor(PALETTE["text" if applied else "text_secondary"]))
+
+    @Slot(QListWidgetItem)
+    def _rule_item_changed(self, item: QListWidgetItem) -> None:
+        # Also sent when a name is typed; the tick is then as it was.
+        self._drafts[self.rule_list.row(item)].enabled = item.checkState() == Qt.Checked
+        with QSignalBlocker(self.rule_list):
+            self._show_rule_state(item)
 
     def _add_rule(self) -> None:
         self._capture_current()
@@ -1016,8 +1051,9 @@ class ResultAssociationDialog(QDialog):
             )
         discriminator = draft.discriminator
         for _column, output in fields:
-            # A discriminated rule shows output + suffix, never the bare name.
-            if not discriminator:
+            # A discriminated rule shows output + suffix, never the bare name;
+            # a rule that is off makes no columns.
+            if not discriminator and draft.enabled:
                 if output in outputs:
                     raise ValueError(
                         text("新列名不能重复，也不能和总表中的列重名：{column}").format(column=output)
@@ -1029,12 +1065,13 @@ class ResultAssociationDialog(QDialog):
                 deepcopy(draft.source_filter), deepcopy(draft.target_filter),
                 draft.trim, draft.ignore_case,
                 discriminator=discriminator, output_suffix=draft.output_suffix,
+                enabled=draft.enabled,
             )
         except ValueError as exc:
             raise ValueError(
                 text("关联“{name}”无效：{reason}").format(name=name, reason=str(exc))
             ) from exc
-        if rule.discriminator:
+        if rule.discriminator and rule.enabled:
             # Output + suffix: the names actually made must be unique as well.
             for column in match_association(self._table, rule).output_columns:
                 if column in outputs:
@@ -1053,6 +1090,8 @@ class ResultAssociationDialog(QDialog):
             rules = [self._rule_from_draft(draft, outputs) for draft in self._drafts]
             # One source per target: catch many-to-one before saving.
             for rule in rules:
+                if not rule.enabled:
+                    continue
                 match = match_association(self._table, rule)
                 if match.conflict is not None:
                     raise ValueError(conflict_message(match.conflict))

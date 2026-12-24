@@ -1593,12 +1593,15 @@ class ConfigurationService:
         Result columns (``Module.rater.field``) come from ratings, not the
         list, so only the list columns a rule reads must stay. A column that
         is not in the present list either (a project cloned without its list)
-        is not lost by this write and does not stop it.
+        is not lost by this write and does not stop it. A rule that is off
+        protects nothing.
         """
         from core.result_association import missing_list_columns
 
         columns = set(frame.columns)
         for rule in self.result_associations():
+            if not rule.enabled:
+                continue
             missing = set(missing_list_columns(rule, columns))
             if missing:
                 missing &= set(self._subjects_snapshot().dataframe.columns)

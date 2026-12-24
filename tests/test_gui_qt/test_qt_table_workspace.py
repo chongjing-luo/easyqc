@@ -3498,3 +3498,67 @@ def test_a_query_nobody_cancels_answers_what_the_query_found():
     assert isinstance(answer, _BackgroundQuery)
     assert answer.result.source_positions.tolist() == [0, 1]
     assert answer.blank_columns == frozenset({"score2"})
+
+
+def _drag_header(qtbot, workspace: QtTableWorkspace, column: str, x: int) -> None:
+    header = workspace.table_view.horizontalHeader()
+    section = [str(name) for name in workspace.table_model.column_names()].index(column)
+    start = QPoint(
+        header.sectionViewportPosition(section) + header.sectionSize(section) // 2, 10,
+    )
+    port = header.viewport()
+    qtbot.mousePress(port, Qt.LeftButton, pos=start)
+    for step in (0.3, 0.7, 1.0):
+        qtbot.mouseMove(port, QPoint(round(start.x() + (x - start.x()) * step), 10))
+    qtbot.mouseRelease(port, Qt.LeftButton, pos=QPoint(x, 10))
+    qtbot.wait(20)
+
+
+def test_dragging_a_header_changes_the_order_and_a_click_still_sorts(qtbot):
+    workspace = QtTableWorkspace(_source().assign(notes="n"))
+    qtbot.addWidget(workspace)
+    workspace.resize(900, 400)
+    workspace.show()
+    columns = workspace.applied_state.columns
+    assert workspace.apply_column_state(replace(columns, hidden=("age",)))
+    changes = []
+    workspace.viewChanged.connect(lambda: changes.append(workspace.applied_state.columns.order))
+    header = workspace.table_view.horizontalHeader()
+
+    _drag_header(qtbot, workspace, "passed", 2)
+    # Pinned easyqcid stays in front; hidden "age" keeps its place.
+    assert workspace.applied_state.columns.order == ("easyqcid", "passed", "site", "age", "notes")
+    assert changes == [workspace.applied_state.columns.order]
+    # The table was drawn again in that order; the header holds none of its own.
+    names = [str(name) for name in workspace.table_model.column_names()]
+    assert names == ["easyqcid", "passed", "site", "notes"]
+    assert [header.visualIndex(section) for section in range(header.count())] == [0, 1, 2, 3]
+
+    _drag_header(qtbot, workspace, "passed", header.viewport().width() - 3)
+    assert workspace.applied_state.columns.order == ("easyqcid", "site", "age", "notes", "passed")
+
+    section = names.index("site") - 1
+    qtbot.mouseClick(
+        header.viewport(), Qt.LeftButton,
+        pos=QPoint(header.sectionViewportPosition(section) + 12, 10),
+    )
+    assert [rule.column for rule in workspace.applied_state.sort_rules] == ["site"]
+
+
+def test_a_filter_that_no_longer_works_is_removed_with_a_message(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    state = workspace.applied_state
+    kept = replace(
+        state,
+        columns=replace(state.columns, order=("easyqcid", "passed", "age", "site")),
+    ).with_filter(FilterExpression(groups=(FilterGroup("g", "all", (
+        FilterCondition("", "formula", "VALUE([site]) > 1", "c"),
+    )),)))
+    workspace.replace_service(
+        TableViewService(_source()), preserve_state=False, preferred_state=kept,
+    )
+    assert "原来的筛选和排序用不了" in workspace.error_text
+    assert workspace.filter_count == 0 and workspace.result.matched_total == 5
+    # The columns are as they were set.
+    assert workspace.applied_state.columns.order == ("easyqcid", "passed", "age", "site")

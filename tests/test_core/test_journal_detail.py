@@ -272,6 +272,15 @@ def test_result_associations_are_recorded(setup):
     assert changed.text.splitlines() == [
         "Changed rule “Copy site”", "Ignore spaces around the matched values: yes → no",
     ]
+    service.save_result_associations([{**rule, "trim": False, "enabled": False}], notify=False)
+    off = _last(setup)
+    assert (off.title, off.text) == ("Turned off Copy site", "Turned off rule “Copy site”")
+    service.save_result_associations([rule], notify=False)
+    on = _last(setup)
+    assert on.title == "Turned on Copy site"
+    assert on.text.splitlines() == [
+        "Turned on rule “Copy site”", "Ignore spaces around the matched values: no → yes",
+    ]
     service.save_result_associations([], notify=False)
     deleted = _last(setup)
     assert deleted.title == "Deleted Copy site"

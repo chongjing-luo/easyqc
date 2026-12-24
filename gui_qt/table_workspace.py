@@ -208,6 +208,8 @@ COLUMN_FIT_FRAME_BUDGET_MS = 16
 class QtTableWorkspace(QWidget):
     """Coordinate typed view state, continuous-scroll rendering and identity-safe actions."""
 
+    # The person changed the columns, the filter or the sorting.
+    viewChanged = Signal()
     exportProgress = Signal(int, int, int)
     deriveBusyChanged = Signal(bool)
     mutationBusyChanged = Signal(bool)
@@ -764,6 +766,10 @@ class QtTableWorkspace(QWidget):
         self.find_edit.returnPressed.connect(lambda: self.find_identity_exact(self.find_edit.text()))
         self.table_view.horizontalHeader().sectionClicked.connect(self._header_clicked)
         self.pinned_view.horizontalHeader().sectionClicked.connect(self._header_clicked)
+        # Dragging a header changes the order; pinned columns stay in front.
+        self._header_restoring = False
+        self.table_view.horizontalHeader().setSectionsMovable(True)
+        self.table_view.horizontalHeader().sectionMoved.connect(self._header_moved)
         self.pinned_view.horizontalHeader().sectionResized.connect(self._pinned_section_resized)
         self.table_view.selectionModel().selectionChanged.connect(self._selection_changed)
         self.table_view.customContextMenuRequested.connect(
@@ -1437,10 +1443,21 @@ class QtTableWorkspace(QWidget):
             if preserve_state or preferred_state is not None
             else self.initial_state
         )
+        kept = {condition.condition_id for condition in candidate.conditions}
+        lost = [
+            self._condition_summary(condition)
+            for condition in source_state.conditions
+            if condition.enabled and condition.condition_id not in kept
+        ] if candidate is not self.initial_state else []
+        # More rows are shown than before: never without saying why.
+        dropped = f"筛选用到的列已经不在表里，去掉了这些条件：{'、'.join(lost)}" if lost else ""
         try:
             next_result = service.apply_state(candidate)
-        except TableViewError:
-            candidate = self.initial_state
+        except TableViewError as exc:
+            # The filter or sorting does not work on this data: say so, and
+            # keep the columns as they were set.
+            dropped = f"原来的筛选和排序用不了，已经去掉：{exc}"
+            candidate = replace(candidate, conditions=(), filter=None, sort_rules=())
             next_result = service.apply_state(candidate)
         self.applied_state = candidate
         self.draft_state = None
@@ -1462,6 +1479,8 @@ class QtTableWorkspace(QWidget):
                 self.selection_outside_view = True
                 self._update_status()
         self._sync_derive_filter_warning()
+        if dropped:
+            self._set_error(dropped)
 
     def open_filter_dialog(self) -> FilterDialog:
         """Open one non-blocking modal draft over the current applied filter."""
@@ -1844,6 +1863,33 @@ class QtTableWorkspace(QWidget):
         if 0 <= section < len(columns):
             additive = bool(Qt.KeyboardModifier.ShiftModifier & QApplication.keyboardModifiers())
             self.cycle_header_sort(str(columns[section]), additive=additive)
+
+    @Slot(int, int, int)
+    def _header_moved(self, _logical: int, old: int, new: int) -> None:
+        if not self._header_restoring:
+            # Qt is still handling the release: change the table afterwards.
+            QTimer.singleShot(0, self, lambda: self._finish_header_move(old, new))
+
+    def _finish_header_move(self, old: int, new: int) -> None:
+        """Put the header back and store the order: the view keeps none itself."""
+
+        self._header_restoring = True
+        try:
+            self.table_view.horizontalHeader().moveSection(new, old)
+        finally:
+            self._header_restoring = False
+        shown = [str(column) for column in self.table_model.column_names()]
+        column = shown.pop(old)
+        shown.insert(new, column)
+        columns = self.applied_state.columns
+        order = [name for name in columns.order if name != column]
+        # Beside its new neighbour: columns that are not shown stay in place.
+        if new + 1 < len(shown):
+            place = order.index(shown[new + 1])
+        else:
+            place = order.index(shown[new - 1]) + 1
+        order.insert(max(place, len(columns.pinned)), column)
+        self.apply_column_state(replace(columns, order=tuple(order)))
 
     def apply_column_state(self, columns: ColumnViewState) -> bool:
         current_widths = dict(
@@ -2631,6 +2677,7 @@ class QtTableWorkspace(QWidget):
             )
         self._render_result(keep_scroll=not reset_page)
         self._sync_derive_filter_warning()
+        self.viewChanged.emit()
 
     @Slot(int, object)
     def _accept_background_result(self, revision: int, result: object) -> None:

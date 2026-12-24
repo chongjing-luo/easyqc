@@ -1842,6 +1842,13 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": '从「设置 › 质控模块模板」选择一个模板，新建模块。',
         "en": 'Creates a module from one of the templates under Settings › QC module templates.',
     },
+    "help.association.enabled": {
+        "zh_CN": "取消勾选后，这条关联的设置都保留，但不再带过来它的列；重新勾选就恢复。"
+        "模块的命令或筛选用到这些列时，会提示缺少列。例如先停用 anat，换另一条试试，不必删掉重设。",
+        "en": "Untick a rule to keep all its settings without bringing its columns over; tick it again to "
+        "bring them back. Module commands or filters that use these columns then report them as missing. "
+        "For example, turn anat off to try another rule, instead of deleting it and setting it up again.",
+    },
     "help.module.commands": {
         "zh_CN": "切换到一个条目时运行的命令，用来打开它的图像。几个命令组分别启动，不互相等待；"
         "要先后运行的命令写在同一组里，例如先生成 scene 文件，再用 wb_view 打开它。",
@@ -2228,6 +2235,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     'help.sort.add': {
         "zh_CN": '再加一个排序条件。排在上面的先比，相同时再按下一个比，例如先按 site，再按 fd_mean。',
         "en": 'Adds another sort key. Upper keys are compared first and the next one breaks ties, e.g. site first, then fd_mean.',
+    },
+    'help.columns.front': {
+        "zh_CN": '把选中的列移到最前面，紧跟在固定列之后。按住 Ctrl 或 Shift 可以选几列，例如搜索 anat，选中搜到的列，再点一次。',
+        "en": 'Moves the selected columns to the front, right after the pinned ones. Hold Ctrl or Shift to select several, e.g. search for anat, select the columns found and click once.',
     },
     'help.columns.pin': {
         "zh_CN": '把选中的列固定在表格最左边，左右滚动时一直看得到，例如 easyqcid 和 site。',
@@ -2913,6 +2924,7 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "关联规则": "Association rules",
     "添加规则": "Add rule",
     "删除规则": "Delete rule",
+    "勾选的才应用": "Only ticked rules apply",
     "关联名称": "Association name",
     "来源模块": "Source module",
     "来源评分者": "Source rater",
@@ -2964,8 +2976,8 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
         "Supports arithmetic, comparisons, abs, round, isna, notna, fillna, "
         "contains, startswith, endswith and isin. Python code and SQL are not supported."
     ),
-    "勾选要显示的列；固定列始终位于表格最前面。": (
-        "Select columns to show. Pinned columns always stay at the start of the table."
+    "勾选要显示的列，拖动改变顺序；固定列始终在最前面。": (
+        "Tick the columns to show and drag them into order. Pinned columns always come first."
     ),
     "从上到下依次应用排序规则。": "Sort rules are applied from top to bottom.",
     "排序优先级": "Sort priority",
@@ -4046,6 +4058,8 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "每行一个值": "One value per line",
     "固定所选列": "Pin selected column",
     "取消固定所选列": "Unpin selected column",
+    "移到最前": "Move to front",
+    "把所选列移到最前面": "Move selected columns to the front",
     "上移所选列": "Move selected column up",
     "下移所选列": "Move selected column down",
     "添加排序规则": "Add sort rule",

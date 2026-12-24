@@ -1,5 +1,6 @@
 """Synthetic project integration for RI-13; never opens real viewers."""
 from copy import deepcopy
+from dataclasses import replace
 
 import pandas as pd
 import pytest
@@ -503,7 +504,7 @@ def test_a_clone_opens_whatever_the_link_columns_and_can_be_repaired(tmp_path, m
         return
     assert warned == [{"name": "Rest scores", "columns": "kind, subses"}]
     assert "关联“Rest scores”这次没有生成新列：结果关联用到的列不在总表中：kind, subses" in notices
-    assert "修改或删除" in notices
+    assert "或取消勾选" in notices
     assert snapshot.association_columns == ()
 
     # Another list without those columns can be imported; the link stays idle.
@@ -532,6 +533,92 @@ def test_deleting_the_unusable_link_clears_the_notice(tmp_path):
     assert snapshot.load_warnings == () and snapshot.association_rules == ()
 
 
+def test_a_link_turned_off_keeps_its_settings_and_makes_no_columns(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    rule = config.result_associations()[0]
+    config.save_result_associations([replace(rule, enabled=False)], notify=False)
+    snapshot = services.project_context_service.load_project("Synthetic")
+    assert snapshot.association_rules == (replace(rule, enabled=False),)
+    assert snapshot.association_columns == () and not snapshot.association_sources["S01_anat"]
+    for table in (snapshot.table_view_service, snapshot.long_results_table_view_service):
+        assert "linked.rest" not in _frame(table)
+    frame, columns, _revision = services.project_context_service.python_master_source()
+    assert "linked.rest" not in frame and "linked.rest" not in columns
+
+    config.save_result_associations(
+        [replace(rule, enabled=True) for rule in snapshot.association_rules], notify=False,
+    )
+    snapshot = services.project_context_service.load_project("Synthetic")
+    assert _frame(snapshot.table_view_service).loc[0, "linked.rest"] == "Good"
+
+
+def test_a_module_reading_a_link_turned_off_says_which_column_is_missing(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    rule = config.result_associations()[0]
+    context = services.project_context_service.load_project("Synthetic")
+    config.save_module_filter(
+        "RestQC", _filter_expression("linked.rest", "==", "Good"),
+        filter_subjects=context.module_table, notify=False,
+    )
+    config.save_result_associations([replace(rule, enabled=False)], notify=False)
+    context = services.project_context_service.load_project("Synthetic")
+    with pytest.raises(ProjectContextError, match="列不存在: linked.rest"):
+        services.project_context_service.create_qc_workflow(
+            context, module_name="RestQC", initial_easyqcid="S01_anat",
+        )
+    config.save_result_associations([rule], notify=False)
+    context = services.project_context_service.load_project("Synthetic")
+    assert services.project_context_service.create_qc_workflow(
+        context, module_name="RestQC", initial_easyqcid="S01_anat",
+    ).current_easyqcid == "S01_anat"
+
+
+def test_a_link_turned_off_does_not_hold_on_to_list_columns(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    with pytest.raises(ValueError, match="请先修改结果关联"):
+        config.delete_subject_columns(("subses",), notify=False)
+    off = replace(
+        config.result_associations()[0], enabled=False,
+        fields=(("RestQC.rater1.score1", "linked_rest"),),
+    )
+    config.save_result_associations([off], notify=False)
+    config.delete_subject_columns(("subses",), notify=False)
+    # A list column may even take the name of what the link would make.
+    config.replace_subjects(config.subjects().assign(linked_rest="own"), notify=False)
+    snapshot = services.project_context_service.load_project("Synthetic")
+    assert snapshot.load_warnings == ()
+    assert _frame(snapshot.table_view_service)["linked_rest"].tolist() == ["own"] * 3
+    # It can stay saved as it is, but not be turned on without its columns.
+    config.save_result_associations([off], notify=False)
+    with pytest.raises(ValueError, match="subses"):
+        config.save_result_associations([replace(off, enabled=True)], notify=False)
+
+
+def test_two_links_may_share_a_column_name_while_one_is_off(tmp_path):
+    services = _project(tmp_path)
+    config = services.configuration_service
+    config.save_result_associations([_rule()], notify=False)
+    first = config.result_associations()[0]
+    second = replace(
+        first, rule_id="second", name="Second run",
+        source_filter=filter_expression_to_json_object(
+            _filter_expression("easyqcid", "==", "S01_rest02")
+        ),
+    )
+    with pytest.raises(ValueError, match="新列名重复"):
+        config.save_result_associations([first, second], notify=False)
+    for on, off, value in ((first, second, "Good"), (second, first, "Poor")):
+        config.save_result_associations([on, replace(off, enabled=False)], notify=False)
+        snapshot = services.project_context_service.load_project("Synthetic")
+        assert _frame(snapshot.table_view_service).loc[0, "linked.rest"] == value
+
+
 def test_one_unusable_link_leaves_the_others_working(tmp_path):
     services = _project(tmp_path)
     config = services.configuration_service
@@ -557,3 +644,75 @@ def test_a_list_column_named_like_a_link_output_does_not_stop_opening(tmp_path):
     snapshot = services.project_context_service.load_project("Synthetic")
     assert "重名" in snapshot.load_warnings[0]
     assert _frame(snapshot.table_view_service)["linked.rest"].tolist() == ["own"] * 3
+
+
+def _derive(services, name, formula, **options):
+    from models.derived_formula import DerivedColumnFormula
+
+    return services.project_context_service.derive_rating_aware_subject_column(
+        DerivedColumnFormula(name, formula),
+        expected_context_revision=services.project_context_service.snapshot().context_revision,
+        notify=False, **options,
+    )
+
+
+def _anat_to_rest_rule():
+    # The structural score on every functional row of the same scan.
+    return dict(rule_id="anat_to_rest", name="Anat scores", source_module="RestQC",
+                source_rater="rater1", source_key="subses", target_key="subses",
+                fields=[["score1", "anat_score"]],
+                source_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "anat")),
+                target_filter=filter_expression_to_json_object(_filter_expression("kind", "==", "func")))
+
+
+def test_formula_combines_an_associated_column_with_the_rows_own_rating(tmp_path):
+    services = _project(tmp_path)
+    services.configuration_service.save_result_associations([_anat_to_rest_rule()], notify=False)
+    formula = ('=IF(ISBLANK([anat_score]), BLANK(), '
+               'IF([anat_score] = "Fair" AND [RestQC.rater1.score1] = "Good", "include", "exclude"))')
+
+    preview = services.project_context_service.rating_aware_preview_frame(None)
+    assert preview.set_index("easyqcid").loc["S01_rest01", "anat_score"] == "Fair"
+
+    assert _derive(services, "decision", formula) == "decision"
+
+    subjects = services.configuration_service.subjects().set_index("easyqcid")
+    assert subjects.loc["S01_rest01", "decision"] == "include"
+    assert subjects.loc["S01_rest02", "decision"] == "exclude"
+    assert pd.isna(subjects.loc["S01_anat", "decision"])
+    # Only the new column is saved; the associated one stays computed.
+    assert "anat_score" not in subjects.columns
+
+
+def test_formula_on_filtered_rows_reads_associated_columns(tmp_path):
+    services = _project(tmp_path)
+    services.configuration_service.save_result_associations([_anat_to_rest_rule()], notify=False)
+
+    _derive(services, "copy", "=[anat_score]", rows=("S01_rest02",))
+
+    subjects = services.configuration_service.subjects().set_index("easyqcid")
+    assert subjects.loc["S01_rest02", "copy"] == "Fair"
+    assert pd.isna(subjects.loc["S01_rest01", "copy"])
+
+
+def test_a_new_column_cannot_take_the_name_of_an_associated_column(tmp_path):
+    from core.configuration_service import ConfigurationError
+
+    services = _project(tmp_path)
+    services.configuration_service.save_result_associations([_anat_to_rest_rule()], notify=False)
+    before = services.configuration_service.subjects()
+
+    with pytest.raises(ConfigurationError):
+        _derive(services, "anat_score", '="x"', overwrite=True)
+
+    assert services.configuration_service.subjects().equals(before)
+
+
+def test_python_reads_associated_columns_but_cannot_write_them(tmp_path):
+    services = _project(tmp_path)
+    services.configuration_service.save_result_associations([_anat_to_rest_rule()], notify=False)
+
+    frame, readonly, _ = services.project_context_service.python_master_source()
+
+    assert frame.set_index("easyqcid").loc["S01_rest01", "anat_score"] == "Fair"
+    assert "anat_score" in readonly and "subses" not in readonly

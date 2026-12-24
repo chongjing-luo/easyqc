@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QDialogButtonBox
 
 from gui_qt.columns_dialog import ColumnsDialog
@@ -73,6 +73,67 @@ def test_column_visibility_pin_unpin_and_move_keep_one_leading_block(qtbot):
     passed = _item(editor, "passed")
     passed.setCheckState(Qt.CheckState.Unchecked)
     assert editor.state().hidden == ("passed",)
+
+
+def test_selected_columns_move_to_the_front_together(qtbot):
+    names = ("easyqcid", "site", "age", "sex", "anat_a", "group", "anat_b")
+    state = ColumnViewState(order=names, hidden=("anat_b",), pinned=("easyqcid", "site"))
+    dialog = ColumnsDialog(state, ColumnViewState(order=names, pinned=("easyqcid",)))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    editor = dialog.editor
+    assert not editor.move_front_button.isEnabled()  # easyqcid is selected
+
+    # Search, take all that is found, one click.
+    editor.search_edit.setText("anat")
+    first, second = _item(editor, "anat_a"), _item(editor, "anat_b")
+    view = editor.list_widget
+    for item, key in ((first, Qt.KeyboardModifier.NoModifier), (second, Qt.KeyboardModifier.ControlModifier)):
+        qtbot.mouseClick(
+            view.viewport(), Qt.MouseButton.LeftButton, key,
+            view.visualItemRect(item).center() + QPoint(40, 0),
+        )
+    assert not editor.move_up_button.isEnabled()  # one column at a time
+    qtbot.mouseClick(editor.move_front_button, Qt.MouseButton.LeftButton)
+    assert editor.state().order == (
+        "easyqcid", "site", "anat_a", "anat_b", "age", "sex", "group",
+    )
+    # A hidden column stays hidden, and the choice is still there.
+    assert editor.state().hidden == ("anat_b",)
+    assert {item.text() for item in view.selectedItems()} == {"anat_a", "anat_b"}
+
+
+def _drag_row(qtbot, view, row: int, y: int) -> None:
+    port, start = view.viewport(), view.visualItemRect(view.item(row)).center()
+    qtbot.mousePress(port, Qt.MouseButton.LeftButton, pos=start)
+    for step in (0.5, 1.0):
+        qtbot.mouseMove(port, QPoint(start.x(), round(start.y() + (y - start.y()) * step)))
+    qtbot.mouseRelease(port, Qt.MouseButton.LeftButton, pos=QPoint(start.x(), y))
+    qtbot.wait(10)
+
+
+def test_columns_are_dragged_within_their_own_area(qtbot):
+    names = ("easyqcid", "site", "age", "sex", "group")
+    state = ColumnViewState(order=names, pinned=("easyqcid", "site"))
+    dialog = ColumnsDialog(state, ColumnViewState(order=names, pinned=("easyqcid",)))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    editor, view = dialog.editor, dialog.editor.list_widget
+
+    _drag_row(qtbot, view, 4, view.visualItemRect(view.item(2)).top() + 2)
+    assert editor.state().order == ("easyqcid", "site", "group", "age", "sex")
+    # Above the pinned ones: it stops right after them.
+    _drag_row(qtbot, view, 4, 1)
+    assert editor.state().order == ("easyqcid", "site", "sex", "group", "age")
+    assert editor.state().pinned == ("easyqcid", "site")
+    _drag_row(qtbot, view, 0, view.visualItemRect(view.item(3)).bottom())
+    assert editor.state().order[0] == "easyqcid" and editor.error_text
+
+    # A search hides the columns in between: no dragging then.
+    editor.search_edit.setText("s")
+    before = editor.state()
+    _drag_row(qtbot, view, 2, view.visualItemRect(view.item(1)).top() + 1)
+    assert editor.state() == before
 
 
 def test_easyqcid_controls_cannot_hide_unpin_or_move_identity(qtbot):

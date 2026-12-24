@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import pandas as pd
 from PySide6.QtCore import Qt
@@ -266,8 +266,14 @@ class QtQcResultsPage(QWidget):
         long: TableViewService,
         *,
         preserve_state: bool,
+        states: Mapping[str, TableViewState | None] | None = None,
+        start_mode: str = "wide",
     ) -> None:
-        """Accept one prepared wide/long pair without reading rating files."""
+        """Accept one prepared wide/long pair without reading rating files.
+
+        Without ``preserve_state`` the page starts in ``start_mode``, with the views
+        in ``states`` (the default view where there is none).
+        """
 
         if not isinstance(wide, TableViewService) or not isinstance(
             long,
@@ -290,8 +296,8 @@ class QtQcResultsPage(QWidget):
                 self.table_workspace.capture_state()
             )
         else:
-            self.current_mode = "wide"
-            self._mode_states = {"wide": None, "long": None}
+            self.current_mode = start_mode
+            self._mode_states = {"wide": None, "long": None} | dict(states or {})
 
         cleared = tuple(
             column
@@ -331,6 +337,12 @@ class QtQcResultsPage(QWidget):
             self.table_workspace.derive_status_label.setText(
                 self.language.tr("python.results_cleared", columns=sep.join(cleared))
             )
+
+    def view_states(self) -> dict[str, TableViewState | None]:
+        """The views of both tables now; None for one that was never shown."""
+
+        self._mode_states[self.current_mode] = self.table_workspace.capture_state()
+        return dict(self._mode_states)
 
     def wide_frame(self) -> tuple[pd.DataFrame, int]:
         """Return the whole wide results table and its version (Qt thread)."""

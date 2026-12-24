@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
     QListWidgetItem,
     QPushButton,
     QVBoxLayout,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.field_help import install_field_help
 from gui_qt.i18n import LanguageController, translate_ui_text
+from gui_qt.row_order_list import RowOrderList
 from gui_qt.theme import MessageLabel
 from models.table_view_state import ColumnViewState
 
@@ -52,7 +53,7 @@ class ColumnsPanel(QWidget):
         heading.setProperty("role", "cardTitle")
         layout.addWidget(heading)
         hint = QLabel(
-            "勾选要显示的列；固定列始终位于表格最前面。", self
+            "勾选要显示的列，拖动改变顺序；固定列始终在最前面。", self
         )
         hint.setProperty("role", "secondary")
         hint.setWordWrap(True)
@@ -92,19 +93,24 @@ class ColumnsPanel(QWidget):
         visibility_actions.addWidget(self.deselect_all_button)
         layout.addLayout(visibility_actions)
 
-        self.list_widget = QListWidget(self)
+        self.list_widget = RowOrderList(self)
+        # Several columns at once: for "move to front".
+        self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.list_widget.setObjectName("columnList")
         self.list_widget.setAccessibleName("表格列顺序与可见性")
         self.list_widget.setAlternatingRowColors(True)
         layout.addWidget(self.list_widget, 1)
 
         actions = QHBoxLayout()
+        self.move_front_button = QPushButton("移到最前", self)
+        install_field_help(self.move_front_button, "help.columns.front")
         self.move_up_button = QPushButton("上移", self)
         self.move_down_button = QPushButton("下移", self)
         self.pin_button = QPushButton("固定", self)
         install_field_help(self.pin_button, "help.columns.pin")
         self.unpin_button = QPushButton("取消固定", self)
         for button, name in (
+            (self.move_front_button, "把所选列移到最前面"),
             (self.move_up_button, "上移所选列"),
             (self.move_down_button, "下移所选列"),
             (self.pin_button, "固定所选列"),
@@ -131,6 +137,10 @@ class ColumnsPanel(QWidget):
         )
         self.deselect_all_button.clicked.connect(
             lambda _checked=False: self.set_all_visible(False)
+        )
+        self.list_widget.rowDropped.connect(self._row_dropped)
+        self.move_front_button.clicked.connect(
+            lambda _checked=False: self.move_selected_to_front()
         )
         self.move_up_button.clicked.connect(
             lambda _checked=False: self.move_selected(-1)
@@ -318,6 +328,55 @@ class ColumnsPanel(QWidget):
         self._refresh_controls()
         return True
 
+    def _movable_rows(self, row: int) -> tuple[int, int]:
+        """First and last row a column can move to: its own area, after easyqcid."""
+
+        pinned = self._pinned_count()
+        if bool(self.list_widget.item(row).data(PINNED_ROLE)):
+            return (1 if self._has_identity() else 0), pinned - 1
+        return pinned, self.list_widget.count() - 1
+
+    @Slot(int, int)
+    def _row_dropped(self, old: int, new: int) -> None:
+        if self._is_identity(old):
+            self.set_error("easyqcid 必须保持为第一列")
+            return
+        first, last = self._movable_rows(old)
+        item = self.list_widget.takeItem(old)
+        self.list_widget.insertItem(min(max(new, first), last), item)
+        self.list_widget.setCurrentItem(item)
+        self.set_error("")
+        self._refresh_controls()
+
+    def move_selected_to_front(self) -> bool:
+        """Bring the selected columns, in their present order, before the others.
+
+        Pinned columns come right after easyqcid, the others right after the
+        pinned ones.
+        """
+
+        rows = [
+            index.row() for index in self.list_widget.selectedIndexes()
+            if not self._is_identity(index.row())
+        ]
+        if not rows:
+            return False
+        items = []
+        for row in sorted(rows, reverse=True):
+            first, _last = self._movable_rows(row)
+            items.append((first, self.list_widget.item(row)))
+        # The last one first: each is put before the one moved before it.
+        for first, item in items:
+            self.list_widget.takeItem(self.list_widget.row(item))
+            self.list_widget.insertItem(first, item)
+        self.list_widget.clearSelection()
+        for _first, item in items:
+            item.setSelected(True)
+        self.list_widget.scrollToItem(items[-1][1])
+        self.set_error("")
+        self._refresh_search(self.search_edit.text())
+        return True
+
     def pin_selected(self) -> bool:
         row = self.list_widget.currentRow()
         if row < 0 or bool(self.list_widget.item(row).data(PINNED_ROLE)):
@@ -354,14 +413,16 @@ class ColumnsPanel(QWidget):
         self._refresh_controls()
         return True
 
+    def _is_identity(self, row: int) -> bool:
+        return self.list_widget.item(row).data(COLUMN_ROLE) == "easyqcid"
+
     def _has_identity(self) -> bool:
-        return bool(
-            self.list_widget.count()
-            and self.list_widget.item(0).data(COLUMN_ROLE) == "easyqcid"
-        )
+        return bool(self.list_widget.count() and self._is_identity(0))
 
     def _refresh_search(self, query: str) -> None:
         needle = str(query).strip().casefold()
+        # Between two found columns there may be others that are not listed.
+        self.list_widget.rows_draggable = not needle
         for row in range(self.list_widget.count()):
             item = self.list_widget.item(row)
             item.setHidden(needle not in str(item.data(COLUMN_ROLE)).casefold())
@@ -369,7 +430,9 @@ class ColumnsPanel(QWidget):
 
     def _refresh_controls(self) -> None:
         row = self.list_widget.currentRow()
-        if row < 0:
+        chosen = [index.row() for index in self.list_widget.selectedIndexes()]
+        self.move_front_button.setEnabled(any(not self._is_identity(index) for index in chosen))
+        if row < 0 or len(chosen) > 1:
             for button in (
                 self.move_up_button,
                 self.move_down_button,

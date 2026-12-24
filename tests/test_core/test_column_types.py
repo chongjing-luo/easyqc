@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pandas as pd
 import pytest
 
@@ -53,6 +55,9 @@ def test_a_score_brought_over_by_an_association_keeps_its_type(discriminator, co
     )
 
     options = score_column_options([column, "anat_sub", "other"], [_module("recon", "0,1,2")], [rule])
+    # The name means nothing special while the rule is off.
+    off = replace(rule, enabled=False)
+    assert score_column_options([column], [_module("recon", "0,1,2")], [off]) == {}
 
     assert options == {column: ("0", "1", "2")}
 

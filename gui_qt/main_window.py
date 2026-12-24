@@ -72,6 +72,7 @@ from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.qc_results_page import QtQcResultsPage
 from gui_qt.qc_workspace import QtQcControllerWindow, QtQcWorkspace
 from gui_qt.rating_history_dialog import QtRatingHistoryDialog
+from gui_qt.table_view_memory import QC_LIST, RESULTS, SavedTableView, TableViewMemory
 from gui_qt.table_workspace import QtTableWorkspace
 from gui_qt.task_runner import RevisionedTaskController
 from gui_qt.theme import (
@@ -172,6 +173,7 @@ class QtMainWindow(QMainWindow):
         self.services = services
         self.language = language or get_or_create_language_controller()
         self.settings = settings if settings is not None else QSettings()
+        self.table_view_memory = TableViewMemory(self.settings)
         self.journal_window: QtJournalWindow | None = None
         self.manual_window: QtManualWindow | None = None
         stored_author = self.settings.value(JOURNAL_AUTHOR_KEY, "")
@@ -683,6 +685,9 @@ class QtMainWindow(QMainWindow):
             parent=self.workspace_stack,
         )
         self.results_workspace = self.results_page.table_workspace
+        self.table_workspace.viewChanged.connect(self._remember_table_views)
+        self.results_workspace.viewChanged.connect(self._remember_table_views)
+        self.results_page.mode_action.triggered.connect(self._remember_table_views)
         if not self._injected_preview:
             self.table_workspace.export_recorder = self._recorder_for_export(
                 lambda: "QC list"
@@ -1504,6 +1509,51 @@ class QtMainWindow(QMainWindow):
         if queued is not None:
             self.start_qc_module(queued[0], **queued[1])
 
+    @Slot()
+    def _remember_table_views(self) -> None:
+        """Keep how this person set the tables of the open project."""
+
+        if self._injected_preview or not self.current_context.has_project:
+            return
+        project, memory = self.current_context.project_path, self.table_view_memory
+        memory.save(project, QC_LIST, SavedTableView(
+            self.table_workspace.capture_state(), self.table_workspace.hide_empty_columns,
+        ))
+        hide_empty = self.results_workspace.hide_empty_columns
+        for mode, state in self.results_page.view_states().items():
+            if state is not None:
+                memory.save(project, RESULTS[mode], SavedTableView(state, hide_empty))
+        memory.save_results_mode(project, self.results_page.current_mode)
+
+    def _show_tables(self, snapshot: ProjectContextSnapshot, *, keep_views: bool) -> None:
+        """Fill both tables: with the views they have, or with the remembered ones."""
+
+        tables = (snapshot.table_view_service, snapshot.long_results_table_view_service)
+        if keep_views:
+            self.table_workspace.replace_service(tables[0], preserve_state=True)
+            self.results_page.replace_services(*tables, preserve_state=True)
+            return
+        project, memory = snapshot.project_path, self.table_view_memory
+        known = snapshot.has_project
+        view = memory.load(project, QC_LIST) if known else None
+        self.table_workspace.hide_empty_columns = view is None or view.hide_empty
+        self.table_workspace.replace_service(
+            tables[0], preserve_state=False, preferred_state=view and view.state,
+        )
+        views = {
+            mode: memory.load(project, table) if known else None
+            for mode, table in RESULTS.items()
+        }
+        self.results_workspace.hide_empty_columns = all(
+            view is None or view.hide_empty for view in views.values()
+        )
+        self.results_page.replace_services(
+            *tables,
+            preserve_state=False,
+            states={mode: view and view.state for mode, view in views.items()},
+            start_mode=memory.results_mode(project) if known else "wide",
+        )
+
     def _apply_context(
         self,
         snapshot: ProjectContextSnapshot,
@@ -1521,16 +1571,9 @@ class QtMainWindow(QMainWindow):
             self._close_shared_debug_dialogs()
         if not same_project:
             self._close_project_windows()
+        self._remember_table_views()
         self.current_context = snapshot
-        self.table_workspace.replace_service(
-            snapshot.table_view_service,
-            preserve_state=bool(preserve_qc and same_project),
-        )
-        self.results_page.replace_services(
-            snapshot.table_view_service,
-            snapshot.long_results_table_view_service,
-            preserve_state=bool(preserve_qc and same_project),
-        )
+        self._show_tables(snapshot, keep_views=bool(preserve_qc and same_project))
         self.table_workspace.on_open_qc = (
             lambda identity, context_revision=snapshot.context_revision: self._open_table_qc(
                 identity,
@@ -2486,9 +2529,10 @@ class QtMainWindow(QMainWindow):
         snapshot = self.current_context
         save_state = {"expected": self.services.configuration_service.capture_settings_state()}
         # The results table the rules read: list + result columns, without
-        # the link outputs themselves.
-        outputs = [output for rule in snapshot.association_rules for _source, output in rule.fields]
-        table = snapshot.table_view_service.source_frame().drop(columns=outputs, errors="ignore")
+        # the columns the links made (a name plus a suffix with a discriminator).
+        table = snapshot.table_view_service.source_frame().drop(
+            columns=list(snapshot.association_columns)
+        )
         dialog = ResultAssociationDialog(
             table, snapshot.association_rules, parent=self, language=self.language,
         )
@@ -2884,6 +2928,7 @@ class QtMainWindow(QMainWindow):
             self.manual_window.shutdown()
             self.manual_window = None
         self.page_detacher.dock_all()
+        self._remember_table_views()
         self._unsubscribe_events()
         if self.services.journal_service.on_auto_error == self._journal_auto_failed:
             self.services.journal_service.on_auto_error = None

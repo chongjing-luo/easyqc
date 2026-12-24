@@ -15,12 +15,13 @@ from gui_qt.theme import PALETTE
 
 
 class RowOrderList(QListWidget):
-    """Single-selection list with rows that can be dragged."""
+    """A list whose rows can be dragged one at a time, unless ``rows_draggable`` is off."""
 
     rowDropped = Signal(int, int)  # old row, new row
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.rows_draggable = True
         self._pressed_row = -1
         self._pressed_at = QPoint()
         self._mouse = QPoint()
@@ -40,7 +41,8 @@ class RowOrderList(QListWidget):
             self._pressed_at = event.position().toPoint()
             row = self.indexAt(self._pressed_at).row()
             # A question asked while the row was selected may have kept another one.
-            self._pressed_row = row if QApplication.activeModalWidget() is None else -1
+            if self.rows_draggable and QApplication.activeModalWidget() is None:
+                self._pressed_row = row
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt virtual API
         if not event.buttons() & Qt.LeftButton or self._pressed_row < 0:

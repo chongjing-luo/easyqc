@@ -374,7 +374,7 @@ class ProjectContextService:
             if unusable:
                 association_warnings.extend(unusable)
                 association_warnings.append(
-                    "可以在质控总名单或质控结果的“结果关联”里修改或删除这些关联"
+                    "可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选"
                 )
             # What went wrong with the data since the rules were saved (a
             # target row now matching several sources, generated names that
@@ -602,7 +602,8 @@ class ProjectContextService:
         """Persist one master column derived from the current rating results.
 
         Purpose: extend the master list with a snapshot column whose EasyQC
-        Formula may reference rating result columns (``module.rater.…``).
+        Formula may reference rating result columns (``module.rater.…``) and
+        associated columns.
         Input: DerivedColumnFormula plus the context revision the caller
         previewed against; the evaluation frame is rebuilt from current
         subjects and ratings inside Core, never trusted from the GUI.
@@ -630,8 +631,7 @@ class ProjectContextService:
         if project is None:
             raise ProjectContextError("未打开项目,无法按结果派生名单列")
         subjects = self.configuration_service.subjects()
-        loaded = self._load_rating_state(project, subjects)
-        aggregated = self._professional_table_source(subjects, loaded.qctable)
+        aggregated = self._derive_table(project, subjects)
         return self.configuration_service.derive_subject_column_from_results(
             request,
             aggregated,
@@ -640,20 +640,42 @@ class ProjectContextService:
             rows=rows,
         )
 
+    def _derive_table(self, project: Project, subjects: pd.DataFrame) -> pd.DataFrame:
+        """The list, its rating results and its associated columns, now.
+
+        The same columns the results table shows, so a formula can use what
+        the user sees. An associated column named like a list column or a
+        constant is left out here too.
+        """
+
+        loaded = self._load_rating_state(project, subjects)
+        table = self._professional_table_source(subjects, loaded.qctable)
+        settings = self.configuration_service.project_service.settings
+        rules = parse_association_rules(settings.get("result_associations", []))
+        if not rules:
+            return table
+        projection, _ = project_usable_associations(table, tuple(loaded.ratings), rules)
+        values = projection.columns.set_index("easyqcid")
+        taken = {*map(str, table.columns), *settings.get("constants", {})}
+        for column in values.columns:
+            if str(column) not in taken:
+                table[column] = table["easyqcid"].map(values[column])
+        return table
+
     def python_master_source(
         self,
     ) -> tuple[pd.DataFrame, frozenset[str], str | None]:
-        """Return master list plus read-only rating columns for a Python run.
+        """Return master list plus read-only result columns for a Python run.
 
-        Output: the full frame, the rating result column names (read-only for
-        the script) and the master-list revision a later write must match.
+        Output: the full frame, the names of the rating result and associated
+        columns (read-only for the script) and the master-list revision a
+        later write must match.
         """
         project = self.configuration_service.current_project
         if project is None:
             raise ProjectContextError("未打开项目，无法运行 Python")
         subjects, revision = self.configuration_service.python_session_source()
-        loaded = self._load_rating_state(project, subjects)
-        frame = self._professional_table_source(subjects, loaded.qctable)
+        frame = self._derive_table(project, subjects)
         subject_columns = {str(column) for column in subjects.columns}
         readonly = frozenset(
             str(column) for column in frame.columns if str(column) not in subject_columns
@@ -661,7 +683,9 @@ class ProjectContextService:
         return frame, readonly, revision
 
     def rating_aware_preview_frame(self, limit: int | None = 10) -> pd.DataFrame:
-        """Return master plus rating result columns (``limit`` rows; None: all).
+        """Return the columns a formula may use (``limit`` rows; None: all).
+
+        List, rating result and associated columns, as the write reads them.
 
         Dialog preview source only: commits re-validate against the live
         context revision, so this frame is never an input of record.
@@ -671,8 +695,7 @@ class ProjectContextService:
         if project is None:
             frame = subjects
         else:
-            loaded = self._load_rating_state(project, subjects)
-            frame = self._professional_table_source(subjects, loaded.qctable)
+            frame = self._derive_table(project, subjects)
         if limit is not None:
             frame = frame.head(max(int(limit), 0))
         return frame.copy(deep=True)

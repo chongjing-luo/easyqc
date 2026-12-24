@@ -861,13 +861,13 @@ def test_messages_shown_together_are_translated_one_line_at_a_time(tmp_path):
     controller = LanguageController(settings=_settings(tmp_path / "stacked.ini"))
     controller.set_language("en")
     line = "关联“{}”这次没有生成新列：结果关联用到的列不在总表中：kind, ses"
-    hint = "可以在质控总名单或质控结果的“结果关联”里修改或删除这些关联"
+    hint = "可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选"
     text = controller.translate_source("\n".join((line.format("A"), line.format("B"), hint)))
     lines = text.split("\n")
     assert len(lines) == 3
     assert lines[0].startswith("Link “A” made no new columns") and lines[0].endswith("kind, ses")
     assert lines[1].startswith("Link “B” made no new columns")
-    assert lines[2].startswith("You can change or delete these links")
+    assert lines[2].startswith("You can change these links, or untick them")
 
 
 def test_a_windows_text_stands_in_for_one_with_the_same_fields():

@@ -176,7 +176,8 @@ def _validate_rules(rules: Sequence[ResultAssociationRule]) -> None:
         if rule.rule_id in identifiers:
             raise ValueError(f"duplicate association rule_id: {rule.rule_id!r}")
         identifiers.add(rule.rule_id)
-        for _, output in rule.fields:
+        # A rule that is off makes no columns: another may use its names.
+        for _, output in rule.fields if rule.enabled else ():
             # A discriminated rule shows output + suffix, never the bare name.
             if not rule.discriminator and output in outputs:
                 raise ValueError(f"新列名重复: {output!r}")
@@ -791,7 +792,8 @@ def project_associations(
     type; blank stays blank); with none it is empty. A target row matching
     several sources is left empty and reported in ``conflicts``; with
     ``strict`` (used when saving) it raises ValueError instead. Rules read
-    only the table, never another rule's output.
+    only the table, never another rule's output. Rules that are off are
+    skipped: no columns, and no check of the columns they read.
 
     A rule with one or more discriminator columns gives every source row
     matched to a target row its own columns (output name + suffix); only
@@ -802,6 +804,8 @@ def project_associations(
     name that is already a column of the table.
     """
 
+    _validate_rules(rules)
+    rules = tuple(rule for rule in rules if rule.enabled)
     table = _prepare_table(table, rules)
     rating_index: set[tuple[str, str, str]] = set()
     for rating in ratings:

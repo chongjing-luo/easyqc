@@ -525,6 +525,8 @@ class ProjectCloneService:
                     )
         if options.copy_other_settings:
             for rule in _association_rules(summary.other_settings):
+                if not rule.enabled:
+                    continue
                 missing = missing_list_columns(rule, available_columns | {"easyqcid"})
                 if missing:
                     warnings.append(

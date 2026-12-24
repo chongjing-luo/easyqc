@@ -347,11 +347,15 @@ def association_change_lines(
             _names, body = change_lines(
                 association_items(old[rule_id]), association_items(new[rule_id])
             )
-            if not body:
+            if old[rule_id].enabled != new[rule_id].enabled:
+                word = "Turned on" if new[rule_id].enabled else "Turned off"
+            elif not body:
                 continue
-        name = (new.get(rule_id) or old[rule_id]).name
-        summary.append(f"{word} {name}")
-        lines.extend([f"{word} rule “{name}”", *body])
+        rule = new.get(rule_id) or old[rule_id]
+        if word in ("Added", "Deleted") and not rule.enabled:
+            body.append("Applied: no")
+        summary.append(f"{word} {rule.name}")
+        lines.extend([f"{word} rule “{rule.name}”", *body])
     return summary, lines
 
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 
 EXACT: dict[str, str] = {
     # core/project_context_service.py: shown after the result links left out
-    '可以在质控总名单或质控结果的“结果关联”里修改或删除这些关联': 'You can change or delete these links under “Result associations” in the Master QC list or QC results',
+    '可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选': 'You can change these links, or untick them, under “Result associations” in the Master QC list or QC results',
     # core/configuration_service.py, gui_qt/derived_column_dialog.py
     '不能把评分者分配写进 easyqcid': 'The rater assignment cannot be written into easyqcid',
     # core/python_table_session.py
@@ -1021,6 +1021,10 @@ PATTERNS: tuple[tuple[str, str], ...] = (
         '关联“{name}”：{count} 个目标行对上了多个来源（{examples}）。不设区分列时，一个目标行只能对上一个来源；选一个区分列把这些来源分开（每个来源一组新列），或用来源筛选只留一个',
         'Link “{name}”: {count} target rows match more than one source ({examples}). Without a discriminator column a target row takes one source only: pick a discriminator column to tell these sources apart (each source gets its own new columns), or keep only one with the source filter',
     ),
+    # gui_qt/table_workspace.py: conditions on columns that are gone
+    ('筛选用到的列已经不在表里，去掉了这些条件：{items_list}', 'Columns used by the filter are no longer in the table; these conditions were removed: {items_list}'),
+    # gui_qt/table_workspace.py: a kept filter or sorting that fails on the present data
+    ('原来的筛选和排序用不了，已经去掉：{msg_reason}', 'The earlier filter and sorting cannot be used any more and were removed: {msg_reason}'),
     # core/result_association.py: a refresh leaves out a rule whose names clash
     ('关联“{name}”这次没有生成新列：{msg_reason}', 'Link “{name}” made no new columns this time: {msg_reason}'),
     # core/project_context_service.py: a rule's conflict found while reading the project

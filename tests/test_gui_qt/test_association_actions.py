@@ -1,4 +1,6 @@
 """Actual Qt integration of association controls and explicit viewer actions."""
+from PySide6.QtCore import Qt
+
 from core.command_output import CommandOutputBatch, CommandOutputStatus
 from core.qc_workflow_service import QcWorkflowService
 from tests.test_gui_qt.test_qt_product_shell import _window
@@ -142,6 +144,38 @@ def test_association_entrypoints_exist_and_dialog_applies_rules(qtbot, tmp_path)
     qtbot.waitUntil(lambda: not window.context_task_controller.busy)
     assert services.configuration_service.result_associations()[0].name == "Related"
     assert "linked.score" in {p.name for p in window.current_context.table_view_service.profiles}
+
+
+def test_a_link_is_turned_off_and_on_again_from_its_window(qtbot, tmp_path):
+    from models.result_association import ResultAssociationRule
+
+    window, services = _window(qtbot, tmp_path)
+    # Its column is a name plus a suffix, made from the data.
+    rule = ResultAssociationRule(
+        "example", "Related", (("study", "study"),), (("image", "from"),),
+        discriminator="site",
+    )
+    config = services.configuration_service
+    config.replace_subjects(config.subjects().assign(study="one"), notify=False)
+    config.save_result_associations([rule], notify=False)
+    window.refresh_context()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy)
+    made = window.current_context.association_columns
+    assert sorted(made) == ["from_A", "from_B", "from_C"]
+
+    for state, expected in ((Qt.Unchecked, ()), (Qt.Checked, made)):
+        window.association_action.trigger()
+        dialog = window.association_dialog
+        assert not set(made) & set(dialog._columns)
+        dialog.rule_list.item(0).setCheckState(state)
+        qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
+        qtbot.waitUntil(lambda: not window.context_task_controller.busy)
+        assert window.association_dialog is None, dialog.error_text
+        assert window.current_context.association_columns == expected
+        shown = {p.name for p in window.current_context.table_view_service.profiles}
+        assert set(made) & shown == set(expected)
+        stored = config.result_associations()[0]
+        assert (stored.name, stored.enabled) == ("Related", bool(expected))
 
 
 def test_stale_command_action_never_dispatches(qtbot, tmp_path, monkeypatch):
