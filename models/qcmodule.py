@@ -420,6 +420,8 @@ class QCModule:
     showing: bool = True
     select_filter: str | None = None
     qc_filter: dict[str, Any] | None = None
+    # 质控顺序（core.module_order）；None 为名单本身的顺序。
+    qc_order: dict[str, Any] | None = None
     button: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -453,6 +455,7 @@ class QCModule:
             showing=_parse_bool_value(data.get("showing", True)),
             select_filter=data.get("select_filter"),
             qc_filter=deepcopy(data.get("qc_filter")),
+            qc_order=deepcopy(data.get("qc_order")),
             button=data.get("button", {}),
         )
 
@@ -476,7 +479,9 @@ class QCModule:
             "notes": self.notes,
             "button": self.button,
         }
-        # 没填软件版本时不写这个键：文件与旧格式一样。
+        # 没设顺序、没填软件版本时不写这些键：文件与旧格式一样。
+        if self.qc_order is not None:
+            payload["qc_order"] = deepcopy(self.qc_order)
         if self.software:
             payload["software"] = software_to_list(self.software)
         # 单组命令仍落在 code/interper（旧格式字节级同构）；仅多组才写新键。

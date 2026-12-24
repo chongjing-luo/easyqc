@@ -58,7 +58,7 @@ def test_prepared_workspace_and_dialog_reuse_exact_service_and_state(qtbot) -> N
     dialog = ReadOnlyTablePreviewDialog(
         service,
         state,
-        "筛选质控名单：Module_User_Text",
+        "模块质控名单：Module_User_Text",
     )
     qtbot.addWidget(dialog)
     assert dialog.table_workspace.service is service
@@ -113,13 +113,13 @@ def test_preview_title_switches_language_without_translating_module_name(qtbot) 
     dialog = ReadOnlyTablePreviewDialog(
         service,
         service.default_state(page_size=25),
-        "筛选质控名单：Module_User_Text",
+        "模块质控名单：Module_User_Text",
         language=language,
     )
     qtbot.addWidget(dialog)
 
-    assert dialog.windowTitle() == "筛选质控名单：Module_User_Text"
+    assert dialog.windowTitle() == "模块质控名单：Module_User_Text"
     language.set_language("en")
-    assert dialog.windowTitle() == "Filtered QC list — Module_User_Text"
+    assert dialog.windowTitle() == "QC list of the module — Module_User_Text"
     language.set_language("zh_CN")
-    assert dialog.windowTitle() == "筛选质控名单：Module_User_Text"
+    assert dialog.windowTitle() == "模块质控名单：Module_User_Text"

@@ -58,6 +58,7 @@ from core.module_filter import (
     normalize_module_filter,
     resolve_module_filter_identities,
 )
+from core.module_order import ORDER_RANDOM, ModuleOrder, module_order
 from core.project_context_service import module_variable_table
 from core.module_repository import ModuleRecord
 from core.project_clone_service import ProjectCloneError, ProjectCloneService
@@ -80,6 +81,7 @@ from gui_qt.module_command_editor import (
     command_groups,
     confirm_command_group_syntax,
 )
+from gui_qt.module_order_dialog import ModuleOrderDialog
 from gui_qt.module_score_table import (
     default_score_row,
     move_score_row,
@@ -95,6 +97,11 @@ from gui_qt.module_tag_editor import (
 )
 from gui_qt.qc_list_import_page import QtQcListImportPage
 from gui_qt.read_only_table_preview_dialog import ReadOnlyTablePreviewDialog
+from gui_qt.row_order_header import RowOrderHeader
+from gui_qt.row_order_list import RowOrderList
+from gui_qt.table_clipboard import (
+    create_copy_menu, install_table_copy_shortcut, prepare_cell_context_selection,
+)
 from gui_qt.task_runner import RevisionedTaskController
 from gui_qt.template_copy_dialogs import (
     ConstantTemplateCopyDialog,
@@ -130,10 +137,19 @@ class _PreparedModuleListPreview:
     expression: FilterExpression
     matched_total: int | None
     compatibility_error: str = ""
+    order: ModuleOrder = ModuleOrder()
+    # Not empty: the order cannot be used (a column that is gone, for example).
+    order_error: str = ""
+    # A random order cannot be a sort rule: these are the entries, in that order.
+    shuffled: TableViewService | None = None
 
-    def initial_state(self, *, filtered: bool) -> TableViewState:
-        state = self.service.default_state(page_size=200)
-        return state.with_filter(self.expression) if filtered else state
+    def preview(self) -> tuple[TableViewService, TableViewState]:
+        """The list as QC goes through it."""
+
+        if self.shuffled is not None:
+            return self.shuffled, self.shuffled.default_state(page_size=200)
+        state = self.service.default_state(page_size=200).with_filter(self.expression)
+        return self.service, state.with_sort_rules(self.order.sort_rules)
 
 
 def _module_identity_text(label: str, name: str, rater: str | None) -> str:
@@ -275,6 +291,7 @@ class QtProjectConfigWorkspace(QWidget):
             FilterDialog | None,
         ] | None = None
         self._module_filter_dialog: FilterDialog | None = None
+        self._module_order_dialog: ModuleOrderDialog | None = None
         self._io_revision = 0
         self._pending_io: tuple[int, str] | None = None
         self.io_task_controller = RevisionedTaskController(self)
@@ -600,7 +617,9 @@ class QtProjectConfigWorkspace(QWidget):
             (self.set_module_filter_button, "help.module.filter"),
             (self.module_filter_summary, "help.module.filter"),
             (self.clear_module_filter_button, "help.module.clear_filter"),
-            (self.view_master_list_button, "help.module.view_master"),
+            (self.set_module_order_button, "help.module.order"),
+            (self.module_order_summary, "help.module.order"),
+            (self.module_list.viewport(), "help.module.drag"),
             (self.view_filtered_list_button, "help.module.view_filtered"),
             (self.score_section_label, "help.module.scores"),
             (self.score_table.horizontalHeader().viewport(), "help.module.scores"),
@@ -665,6 +684,9 @@ class QtProjectConfigWorkspace(QWidget):
         self.constants_table.setObjectName("constantsTable")
         self.constants_table.setAccessibleName("项目常量")
         self.constants_table.setHorizontalHeaderLabels(["常量名", "值", "操作", "实际值"])
+        self.constants_row_header = RowOrderHeader(self.constants_table)
+        self.constants_table.setVerticalHeader(self.constants_row_header)
+        self.constants_row_header.rowDropped.connect(self._move_constant_row)
         configure_data_grid(self.constants_table, row_height=36)
         constants_header = self.constants_table.horizontalHeader()
         constants_header.setStretchLastSection(False)
@@ -676,8 +698,18 @@ class QtProjectConfigWorkspace(QWidget):
         constants_header.setSectionResizeMode(3, QHeaderView.Stretch)
         constants_header.moveSection(3, 2)
         self.constants_table.setColumnHidden(3, True)
-        self.constants_table.setSelectionBehavior(QTableWidget.SelectRows)
+        # Single cells, so that a name or a value can be copied on its own.
+        self.constants_table.setSelectionBehavior(QTableWidget.SelectItems)
+        self.constants_table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.constants_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self._constants_copy_shortcut = install_table_copy_shortcut(
+            self.constants_table, (self.constants_table,)
+        )
+        self.active_constants_context_menu: QMenu | None = None
+        self.constants_table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.constants_table.customContextMenuRequested.connect(
+            self._show_constants_context_menu
+        )
         layout.addWidget(self.constants_table, 1)
         self.constants_empty_state = EmptyStateOverlay(
             self.constants_table,
@@ -754,7 +786,8 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_from_template_action.setEnabled(self.templates is not None)
         module_header_layout.addWidget(self.module_list_toolbar)
         left.addWidget(self.module_list_header)
-        self.module_list = QListWidget(left_panel)
+        self.module_list = RowOrderList(left_panel)
+        self.module_list.rowDropped.connect(self._move_module_row)
         self.module_list.setObjectName("moduleList")
         self.module_list.setAccessibleName("质控模块列表")
         protect_user_text(self.module_list, "items")
@@ -867,23 +900,26 @@ class QtProjectConfigWorkspace(QWidget):
             "清除筛选",
             self.module_filter_section,
         )
-        self.view_master_list_button = QPushButton(
-            "查看总名单",
-            self.module_filter_section,
-        )
         self.view_filtered_list_button = QPushButton(
-            "查看筛选名单",
+            "查看名单",
             self.module_filter_section,
         )
         self.set_module_filter_button.setAccessibleName("设置质控名单筛选")
         self.clear_module_filter_button.setAccessibleName("清除质控名单筛选")
-        self.view_master_list_button.setAccessibleName("查看总名单")
-        self.view_filtered_list_button.setAccessibleName("查看筛选名单")
+        self.view_filtered_list_button.setAccessibleName("查看名单")
         filter_row.addWidget(self.set_module_filter_button)
         filter_row.addWidget(self.clear_module_filter_button)
-        filter_row.addWidget(self.view_master_list_button)
-        filter_row.addWidget(self.view_filtered_list_button)
         filter_layout.addLayout(filter_row)
+        order_row = QHBoxLayout()
+        self.module_order_summary = QLabel("", self.module_filter_section)
+        self.module_order_summary.setObjectName("moduleOrderSummary")
+        self.module_order_summary.setWordWrap(True)
+        protect_user_text(self.module_order_summary, "text")
+        self.set_module_order_button = QPushButton(self.module_filter_section)
+        order_row.addWidget(self.module_order_summary, 1)
+        order_row.addWidget(self.set_module_order_button)
+        order_row.addWidget(self.view_filtered_list_button)
+        filter_layout.addLayout(order_row)
         self.module_filter_error_label = QLabel("", self.module_filter_section)
         self.module_filter_error_label.setObjectName("moduleFilterError")
         self.module_filter_error_label.setProperty("role", "error")
@@ -1072,11 +1108,9 @@ class QtProjectConfigWorkspace(QWidget):
         self.clear_module_filter_button.clicked.connect(
             self._clear_module_filter
         )
-        self.view_master_list_button.clicked.connect(
-            lambda: self._open_module_list_preview(False)
-        )
+        self.set_module_order_button.clicked.connect(self._open_module_order_dialog)
         self.view_filtered_list_button.clicked.connect(
-            lambda: self._open_module_list_preview(True)
+            lambda: self._open_module_list_preview()
         )
         self._update_module_filter_action_state()
 
@@ -1251,6 +1285,7 @@ class QtProjectConfigWorkspace(QWidget):
         self.constants_hint_label.setText(self.language.tr("page.constants.hint"))
         self._show_actual_values()
         self._fit_constant_actions()
+        self._show_module_order()
         self.module_rater_title.setText(self.language.tr("cross.rater"))
         self.tag_editor.retranslate_ui()
         self.command_editor.retranslate_ui()
@@ -1352,6 +1387,10 @@ class QtProjectConfigWorkspace(QWidget):
             value_item.setToolTip(str(value))
             self.constants_table.setItem(row, 0, name_item)
             self.constants_table.setItem(row, 1, value_item)
+            # Holds buttons, no text: never part of what is selected and copied.
+            actions_item = QTableWidgetItem()
+            actions_item.setFlags(Qt.ItemIsEnabled)
+            self.constants_table.setItem(row, 2, actions_item)
             actions = QWidget(self.constants_table)
             action_layout = QHBoxLayout(actions)
             action_layout.setContentsMargins(0, 0, 0, 0)
@@ -1386,6 +1425,17 @@ class QtProjectConfigWorkspace(QWidget):
         self._show_actual_values()
         self._fit_constant_actions()
         self._filter_constants(self.constant_search.text())
+
+    @Slot(object)
+    def _show_constants_context_menu(self, position: object) -> None:
+        table = self.constants_table
+        prepare_cell_context_selection(table, table.indexAt(position))
+        if self.active_constants_context_menu is not None:
+            self.active_constants_context_menu.close()
+            self.active_constants_context_menu.deleteLater()
+        menu = create_copy_menu((table,), table, language=self.language)
+        self.active_constants_context_menu = menu
+        menu.popup(table.viewport().mapToGlobal(position))
 
     def _show_actual_values(self) -> None:
         """Fill the column with the worked-out values, or what looks wrong.
@@ -1737,18 +1787,22 @@ class QtProjectConfigWorkspace(QWidget):
         idle = not self.module_filter_task_controller.busy
         selected = self._selected_module_name is not None
         prepared = self._module_list_preview
-        master_preview_ready = bool(
+        preview_ready = bool(
             idle
             and selected
             and prepared is not None
             and prepared.revision == self._module_filter_revision
             and prepared.module_name == self._selected_module_name
         )
-        self.view_master_list_button.setEnabled(master_preview_ready)
         self.view_filtered_list_button.setEnabled(
-            master_preview_ready
+            preview_ready
             and not prepared.compatibility_error
+            and not prepared.order_error
         )
+        self.set_module_order_button.setEnabled(
+            preview_ready and not prepared.compatibility_error
+        )
+        self._show_module_order()
         if not selected:
             self.set_module_filter_button.setEnabled(idle)
             self.clear_module_filter_button.setEnabled(idle)
@@ -1775,7 +1829,7 @@ class QtProjectConfigWorkspace(QWidget):
         if busy:
             self.set_module_filter_button.setEnabled(False)
             self.clear_module_filter_button.setEnabled(False)
-            self.view_master_list_button.setEnabled(False)
+            self.set_module_order_button.setEnabled(False)
             self.view_filtered_list_button.setEnabled(False)
             return
         self._update_module_filter_action_state()
@@ -1806,6 +1860,8 @@ class QtProjectConfigWorkspace(QWidget):
             and self._module_filter_dialog.isVisible()
         ):
             self._module_filter_dialog.reject()
+        if self._module_order_dialog is not None:
+            self._module_order_dialog.reject()
         self._module_filter_revision += 1
         revision = self._module_filter_revision
         payload = deepcopy(module.to_legacy_dict())
@@ -1841,13 +1897,27 @@ class QtProjectConfigWorkspace(QWidget):
                 page_size=max(1, table_view.source_total)
             ).with_filter(expression)
             result = table_view.apply_state(state)
-            return _PreparedModuleListPreview(
+            prepared = _PreparedModuleListPreview(
                 revision=revision,
                 module_name=module_name,
                 service=table_view,
                 expression=expression,
                 matched_total=result.matched_total,
             )
+            try:
+                order = module_order(payload)
+                prepared = replace(prepared, order=order)
+                table_view.validate_state(state.with_sort_rules(order.sort_rules))
+                if order.mode == ORDER_RANDOM:
+                    identities = resolve_module_filter_identities(subjects, expression, order)
+                    rows = pd.Index(subjects["easyqcid"].astype(str).str.strip())
+                    return replace(
+                        prepared,
+                        shuffled=TableViewService(subjects.iloc[rows.get_indexer(identities)]),
+                    )
+            except (TypeError, ValueError) as exc:
+                return replace(prepared, order_error=str(exc))
+            return prepared
 
         self.module_filter_task_controller.submit(revision, prepare_filter)
 
@@ -1905,7 +1975,7 @@ class QtProjectConfigWorkspace(QWidget):
                     result.expression,
                     int(result.matched_total),
                 )
-                self._set_module_filter_error("")
+                self._set_module_filter_error(result.order_error)
             self._update_module_filter_action_state()
             return
 
@@ -1951,7 +2021,10 @@ class QtProjectConfigWorkspace(QWidget):
             self._set_module_filter_error("")
             self._set_error("")
         self.configuration.publish_modules_changed()
-        if self._selected_module_name != module_name:
+        prepared = self._module_list_preview
+        if self._selected_module_name != module_name or (
+            prepared is not None and prepared.shuffled is not None
+        ):
             self._reload_selected_module_filter_preview()
         else:
             self._update_module_filter_action_state()
@@ -2019,33 +2092,25 @@ class QtProjectConfigWorkspace(QWidget):
         if dialog in self._module_list_preview_dialogs:
             self._module_list_preview_dialogs.remove(dialog)
 
-    def _open_module_list_preview(
-        self,
-        filtered: bool,
-    ) -> ReadOnlyTablePreviewDialog | None:
+    def _open_module_list_preview(self) -> ReadOnlyTablePreviewDialog | None:
         """Open the current revision's prepared module-list snapshot."""
 
-        if type(filtered) is not bool:
-            raise TypeError("filtered must be bool")
         prepared = self._module_list_preview
         if (
             self.module_filter_task_controller.busy
             or prepared is None
             or prepared.revision != self._module_filter_revision
             or prepared.module_name != self._selected_module_name
-            or (filtered and prepared.compatibility_error)
+            or prepared.compatibility_error
+            or prepared.order_error
         ):
             self._set_error("质控名单预览仍在加载或已失效")
             return None
-        title = (
-            f"筛选质控名单：{prepared.module_name}"
-            if filtered
-            else f"质控总名单：{prepared.module_name}"
-        )
+        service, state = prepared.preview()
         dialog = ReadOnlyTablePreviewDialog(
-            prepared.service,
-            prepared.initial_state(filtered=filtered),
-            title,
+            service,
+            state,
+            f"模块质控名单：{prepared.module_name}",
             self,
             language=self.language,
         )
@@ -2056,6 +2121,80 @@ class QtProjectConfigWorkspace(QWidget):
         self._set_error("")
         show_window(dialog)
         return dialog
+
+    def _show_module_order(self) -> None:
+        """Say in one line in which order the module's entries are checked."""
+
+        tr = self.language.tr
+        self.set_module_order_button.setText(tr("order.set"))
+        prepared = self._module_list_preview
+        if self._selected_module_name is None or prepared is None:
+            self.module_order_summary.setText("")
+            return
+        order = prepared.order
+        if order.sort_rules:
+            names = self.language.list_separator().join(
+                rule.label if rule.ascending else tr("order.descending", name=rule.label)
+                for rule in order.sort_rules
+            )
+            text = tr("order.summary.columns", names=names)
+        elif order.mode == ORDER_RANDOM:
+            text = tr("order.summary.random", seed=order.seed)
+        else:
+            text = tr("order.summary.list")
+        self.module_order_summary.setText(text)
+
+    def _open_module_order_dialog(self) -> None:
+        prepared = self._module_list_preview
+        if prepared is None or prepared.module_name != self._selected_module_name:
+            return
+        if self.has_unsaved_module_edits():
+            self._set_error(self.language.tr("order.edits_first"))
+            return
+        if self._module_order_dialog is not None:
+            self._module_order_dialog.reject()
+        dialog = ModuleOrderDialog(
+            tuple(map(str, self._module_filter_subjects.columns)),
+            prepared.order,
+            self.language,
+            self,
+        )
+        name = prepared.module_name
+        dialog.applyRequested.connect(
+            lambda order, target=dialog: self._save_module_order(name, order, target)
+        )
+        dialog.finished.connect(self._module_order_dialog_closed)
+        self._module_order_dialog = dialog
+        self._set_error("")
+        show_window(dialog)
+
+    @Slot()
+    def _module_order_dialog_closed(self) -> None:
+        if self.sender() is self._module_order_dialog:
+            self._module_order_dialog = None
+
+    def _save_module_order(
+        self, module_name: str, order: ModuleOrder, dialog: ModuleOrderDialog
+    ) -> None:
+        if self.module_filter_task_controller.busy or self.io_task_controller.busy:
+            dialog.set_error("项目配置任务仍在运行，请稍后重试")
+            return
+        try:
+            self.configuration.save_module_order(
+                module_name, order, filter_subjects=self._module_filter_subjects
+            )
+        except Exception as exc:
+            dialog.set_error(str(exc))
+            return
+        dialog.accept()
+        self._set_error("")
+        self._reload_selected_module_filter_preview()
+
+    @Slot(int, int)
+    def _move_module_row(self, row: int, target: int) -> None:
+        item = self.module_list.item(row)
+        if item is not None:
+            self.move_module(item.data(Qt.UserRole), target - row)
 
     def _open_module_filter_dialog(self) -> None:
         if not self._module_filter_write_allowed():
@@ -2425,6 +2564,27 @@ class QtProjectConfigWorkspace(QWidget):
                 row,
                 bool(normalized and normalized not in haystack),
             )
+        # Between hidden rows it would be unclear where a row is dropped.
+        self.constants_row_header.set_reorderable(not normalized)
+        install_field_help(
+            self.constants_row_header.viewport(),
+            "help.constant.order_search" if normalized else "help.constant.order",
+            self.language,
+        )
+
+    @Slot(int, int)
+    def _move_constant_row(self, row: int, target: int) -> None:
+        item = self.constants_table.item(row, 0)
+        if item is None:
+            return
+        try:
+            self.configuration.move_constant(item.text(), target)
+        except Exception as exc:
+            self._set_constant_error(str(exc))
+            return
+        self._set_constant_error("")
+        self._refresh_constants()
+        self.constants_table.selectRow(target)
 
     def _edit_constant_name(self, name: str) -> None:
         for row in range(self.constants_table.rowCount()):
@@ -3230,12 +3390,14 @@ class QtProjectConfigWorkspace(QWidget):
             self.constant_template_dialog,
             self.module_template_dialog,
             self._module_filter_dialog,
+            self._module_order_dialog,
         ):
             if dialog is not None and dialog.isVisible():
                 dialog.reject()
         self.constant_template_dialog = None
         self.module_template_dialog = None
         self._module_filter_dialog = None
+        self._module_order_dialog = None
         for dialog in tuple(self._module_list_preview_dialogs):
             dialog.close()
         self._module_list_preview_dialogs.clear()

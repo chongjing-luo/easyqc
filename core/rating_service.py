@@ -1354,10 +1354,10 @@ class RatingService:
         flattened: dict[str, Any] = {}
 
         for key, value in data.items():
-            # The viewer commands and how they were run stay in the rating
+            # The viewer commands, how they were run and the order of the list stay in the rating
             # files; the results table lists ratings.
             if key not in (
-                "scores", "tags", "code_exe", "commands",
+                "scores", "tags", "code_exe", "commands", "qc_order",
                 "software", "viewer_record", "easyqc_version", HISTORY_KEY,
             ):
                 flattened[key] = value

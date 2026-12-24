@@ -86,7 +86,7 @@ def test_grouped_warnings_collapse_repeated_kinds(qtbot, tmp_path):
     )
     assert lines == [
         "2 个常量指向的路径在本机不存在：a, b",
-        "模块 M 的质控名单筛选引用了新项目中不存在的列：site",
+        "模块 M 的质控名单筛选或排序引用了新项目中不存在的列：site",
     ]
 
 

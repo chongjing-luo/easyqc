@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 
 from core.custom_functions import custom_function_registry
 from core.formula_parser import FormulaError, FormulaParser
+from core.module_order import ORDER_RANDOM, module_order
 from models.qcmodule import QCModule, ordered_command_groups
 from models.result_association import ResultAssociationRule
 from models.table_view_state import (
@@ -235,7 +236,7 @@ def _filter_item_text(expression: FilterExpression | None) -> str:
 # bookkeeping or belongs to a rating.
 _MODULE_SKIPPED = frozenset({
     "name", "label", "rater", "scores", "tags", "code", "interper", "commands",
-    "software", "qc_filter", "time", "easyqcid", "value", "code_exe",
+    "software", "qc_filter", "qc_order", "time", "easyqcid", "value", "code_exe",
 })
 _MODULE_OTHER_NAMES = {
     "control": "Close running viewers before opening the next",
@@ -245,6 +246,18 @@ _MODULE_OTHER_NAMES = {
     "button": "Button style",
     "showing": "Shown",
 }
+
+
+def _order_text(payload: Mapping[str, Any]) -> str:
+    order = module_order(payload)
+    if order.mode == ORDER_RANDOM:
+        return f"random (seed {order.seed})"
+    keys = [
+        f"{rule.formula or f'[{rule.column}]'} {'ascending' if rule.ascending else 'descending'}"
+        for rule in order.sort_rules
+    ]
+    formulas = [rule.formula for rule in order.sort_rules if rule.formula]
+    return "\n".join([", ".join(keys), *function_lines(*formulas)]) if keys else ""
 
 
 def module_items(payload: Mapping[str, Any]) -> list[Item]:
@@ -276,6 +289,7 @@ def module_items(payload: Mapping[str, Any]) -> list[Item]:
             Item(f"software.{number}", f"Command {number} software", names(software))
         )
     items.append(Item("filter", "QC list filter", _filter_item_text(_stored_filter(module.qc_filter))))
+    items.append(Item("order", "QC order", _order_text(payload)))
     # Whatever else a module has, now or in a later format, is not left out.
     defaults = QCModule(name=module.name, label=module.label).to_legacy_dict()
     stored = module.to_legacy_dict()

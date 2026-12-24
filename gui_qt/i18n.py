@@ -223,8 +223,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "{count} constants point to paths that do not exist on this computer: {names}",
     },
     "clone.issue.filter_columns_missing_many": {
-        "zh_CN": "{count} 个模块的质控名单筛选引用了新项目中不存在的列：{items}",
-        "en": "The list filters of {count} modules use columns missing in the new project: {items}",
+        "zh_CN": "{count} 个模块的质控名单筛选或排序引用了新项目中不存在的列：{items}",
+        "en": "The list filters or orders of {count} modules use columns missing in the new project: {items}",
     },
     "clone.issue.disk_space": {
         "zh_CN": "磁盘空间不足：需要约 {required}，可用 {available}",
@@ -232,8 +232,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "clone.issue.failed": {"zh_CN": "复制失败：{error}", "en": "Clone failed: {error}"},
     "clone.issue.filter_columns_missing": {
-        "zh_CN": "模块 {module} 的质控名单筛选引用了新项目中不存在的列：{columns}",
-        "en": "The list filter of module {module} uses columns missing in the new project: {columns}",
+        "zh_CN": "模块 {module} 的质控名单筛选或排序引用了新项目中不存在的列：{columns}",
+        "en": "The list filter or order of module {module} uses columns missing in the new project: {columns}",
     },
     "clone.issue.association_columns_missing": {
         "zh_CN": "结果关联“{name}”用到了新项目中不存在的列：{columns}。新项目可以打开，但这条关联不生效；名单有了这些列就会恢复",
@@ -1627,6 +1627,15 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": '常量的值，通常是数据根目录或程序路径。例如 DATA_ROOT 设为 /data/study 时，命令 freeview {{DATA_ROOT}}/{{easyqcid}}/T1.nii.gz 会展开为 freeview /data/study/sub-01/T1.nii.gz。',
         "en": "The constant's value, usually a data root folder or a program path. For example, with DATA_ROOT set to /data/study, the command freeview {{DATA_ROOT}}/{{easyqcid}}/T1.nii.gz expands to freeview /data/study/sub-01/T1.nii.gz.",
     },
+    "help.constant.order": {
+        "zh_CN": "按住行号上下拖动，调整常量的顺序。例如把 data_dir 拖到第一行。只影响显示的先后，不影响常量的值。",
+        "en": "Drag a row number up or down to change the order of the constants. For example, drag data_dir "
+        "to the first row. Only the order shown changes, not the values.",
+    },
+    "help.constant.order_search": {
+        "zh_CN": "清空搜索框后可以拖动行号调整顺序。",
+        "en": "Clear the search box to change the order by dragging the row numbers.",
+    },
     "help.constant.template": {
         "zh_CN": '从「设置 › 常量模板」选已保存的常量加入本项目，适合多个项目共用的路径。',
         "en": 'Adds constants saved under Settings › Constant templates to this project; useful for paths shared by several projects.',
@@ -1651,13 +1660,51 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": '去掉筛选，检查质控总名单的全部条目。',
         "en": 'Removes the filter, so the module checks every entry of the master QC list.',
     },
-    "help.module.view_master": {
-        "zh_CN": '在单独窗口查看质控总名单的全部条目。',
-        "en": 'Shows every entry of the master QC list in a separate window.',
-    },
     "help.module.view_filtered": {
-        "zh_CN": '在单独窗口查看按筛选得到的本模块质控名单。',
-        "en": "Shows this module's QC list, as selected by the filter, in a separate window.",
+        "zh_CN": '在单独窗口查看本模块的质控名单：筛选出的条目，按质控时的顺序排列。',
+        "en": "Shows this module's QC list in a separate window: the entries selected by the filter, in the order of the QC.",
+    },
+    "help.module.order": {
+        "zh_CN": '质控时条目的先后。可以按名单的顺序、随机排列，或按某几列排序，例如先按 site，再按 age。',
+        "en": 'The order in which the entries are checked: as in the list, random, or sorted by columns, e.g. by site, then by age.',
+    },
+    "help.module.drag": {
+        "zh_CN": '按住一行上下拖动，调整模块的顺序。',
+        "en": 'Drag a row up or down to change the order of the modules.',
+    },
+    "order.title": {"zh_CN": "质控顺序", "en": "QC order"},
+    "order.mode.list": {"zh_CN": "按名单的顺序", "en": "As in the list"},
+    "order.hint.list": {
+        "zh_CN": "和质控总名单里的先后一样。",
+        "en": "The same order as in the master QC list.",
+    },
+    "order.mode.random": {"zh_CN": "随机排序", "en": "Random"},
+    "order.hint.random": {
+        "zh_CN": "打乱一次后就固定下来：重新打开、换电脑、换质控员，顺序都一样。以后名单加了条目，会插在随机的位置，原有条目的先后不变。",
+        "en": "Shuffled once, then fixed: the same after reopening, on another computer and for every rater. "
+        "Entries added to the list later go to random places; the others keep their order.",
+    },
+    "order.mode.columns": {"zh_CN": "按列排序", "en": "Sort by columns"},
+    "order.hint.columns": {
+        "zh_CN": "每次启动质控时，按当时名单里的值排序。空值排在最后。",
+        "en": "Sorted by the values in the list each time QC starts. Empty values come last.",
+    },
+    "order.seed": {"zh_CN": "顺序编号：{seed}", "en": "Order number: {seed}"},
+    "order.reshuffle": {"zh_CN": "重新打乱", "en": "Shuffle again"},
+    "order.apply": {"zh_CN": "应用", "en": "Apply"},
+    "order.cancel": {"zh_CN": "取消", "en": "Cancel"},
+    "order.columns_gone": {
+        "zh_CN": "名单里已经没有这些排序列，请重新选择：{names}",
+        "en": "The list no longer has these sort columns; choose again: {names}",
+    },
+    "order.set": {"zh_CN": "设置顺序", "en": "Set order"},
+    "order.summary.list": {"zh_CN": "顺序：按名单", "en": "Order: as in the list"},
+    "order.summary.random": {"zh_CN": "顺序：随机（编号 {seed}）", "en": "Order: random (number {seed})"},
+    "order.summary.columns": {"zh_CN": "顺序：按 {names} 排序", "en": "Order: sorted by {names}"},
+    "order.descending": {"zh_CN": "{name}（降序）", "en": "{name} (descending)"},
+    "order.edits_first": {
+        "zh_CN": "请先保存或放弃当前模块更改，再设置质控顺序",
+        "en": "Save or discard the changes to this module before setting the QC order",
     },
     "help.module.scores": {
         "zh_CN": '每行一个评分项：左边是名称，中间是可选的分值。分值可以写成范围 1-5、最大值 5（等于 1 到 5），这两种是数值，可以比大小；也可以写用英文逗号分隔的选项，例如 Poor,Fair,Good，这种是类别。右边显示类型。质控时每个评分项是一排按钮。',
@@ -2275,10 +2322,12 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "page.constants.hint": {
         "zh_CN": "命令和代码里写 ${{常量名}} 就能用，例如 ${{bids_dir}}；换电脑时只改这里。"
-        "常量的值里也能用别的常量，例如 {{data_dir}}/BIDS；{{project_dir}} 是这个项目所在的文件夹。",
+        "常量的值里也能用别的常量，例如 {{data_dir}}/BIDS；{{project_dir}} 是这个项目所在的文件夹。"
+        "拖动行号可以排序。",
         "en": "Use them in commands and code as ${{NAME}}, for example ${{bids_dir}}; "
         "on another computer only these need changing. A value can use other constants, "
-        "for example {{data_dir}}/BIDS; {{project_dir}} is the folder of this project.",
+        "for example {{data_dir}}/BIDS; {{project_dir}} is the folder of this project. "
+        "Drag the row numbers to reorder.",
     },
     "nav.cross_project": {
         "zh_CN": "跨项目设置",
@@ -2744,8 +2793,10 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     "只读名单；筛选和排序作用于完整结果。": (
         "Read-only list. Filters and sorting apply to the complete result."
     ),
-    "查看总名单": "View master list",
-    "查看筛选名单": "View filtered list",
+    "查看名单": "View list",
+    "按列排序至少要有一条排序规则": "Sorting by columns needs at least one sort rule",
+    "随机顺序的编号必须是非负整数": "The number of a random order must be a whole number, 0 or more",
+    "模块里保存的质控顺序无法读取": "The QC order stored in the module cannot be read",
     "写入前会校验 easyqcid、重复行和字段冲突；失败不会修改原名单。": (
         "Before writing, EasyQC validates easyqcid, duplicate rows and field "
         "conflicts. A failure leaves the original list unchanged."
@@ -3992,12 +4043,8 @@ _SOURCE_PATTERNS = (
         "the project.\n{detail}",
     ),
     (
-        re.compile(r"^质控总名单：(?P<module>.*)$"),
-        "Master QC list — {module}",
-    ),
-    (
-        re.compile(r"^筛选质控名单：(?P<module>.*)$"),
-        "Filtered QC list — {module}",
+        re.compile(r"^模块质控名单：(?P<module>.*)$"),
+        "QC list of the module — {module}",
     ),
     (
         re.compile(r"^示例：(?P<value>.*)$"),

@@ -1273,6 +1273,8 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('模块筛选没有匹配的条目: {name}', 'The module filter matches no entries: {name}'),
     ('这一条不在模块的质控名单里: {identity}', 'This entry is not in the QC list of the module: {identity}'),
     ("质控模块 '{name}' 的筛选无效: {msg_exc}", "The filter of QC module '{name}' is not valid: {msg_exc}"),
+    ("质控模块 '{name}' 的筛选或排序无效: {msg_exc}", "The filter or order of QC module '{name}' is not valid: {msg_exc}"),
+    ('不支持的质控顺序: {name}', 'Unsupported QC order: {name}'),
     ('常量与名单中的列重名，命令不知道用哪一个: {items}', 'Constants have the names of list columns, so the command cannot tell which to use: {items}'),
     ('质控名单有重复的 easyqcid: {items}', 'The QC list has duplicate easyqcid values: {items}'),
     ('质控名单有只差大小写的 easyqcid: {items}', 'The QC list has easyqcid values that differ only in letter case: {items}'),

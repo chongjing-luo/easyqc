@@ -113,6 +113,12 @@ def _visible_selection(views: Sequence[QTableView]):
             column = header.logicalIndex(visual)
             if not view.isColumnHidden(column) and column not in columns:
                 columns.append(column)
+    # A column of buttons cannot be selected, but a range that spans it counts it.
+    if model.rowCount():
+        columns = [
+            column for column in columns
+            if model.flags(model.index(0, column)) & Qt.ItemIsSelectable
+        ]
     header = views[0].verticalHeader()
     rows = [header.logicalIndex(visual) for visual in range(header.count())]
     # One bit per model row for each view, set where the view shows the row.
@@ -135,6 +141,8 @@ def selected_cells_tsv(views: Sequence[QTableView]) -> str:
 
     Embedded tabs/newlines are quoted as TSV. Hidden cells and unselected values
     are never read; invalid cross-model view groups fail with ValueError.
+    One cell on its own is copied as it reads: a path with quotes in it is not
+    quoted again, unless a tab or a line break would split it.
     """
     model, rows, columns, selected = _visible_selection(views)
     if not selected:
@@ -145,6 +153,11 @@ def selected_cells_tsv(views: Sequence[QTableView]) -> str:
     column_positions = [position for position, column in enumerate(columns) if column in selected_columns]
     rows = rows[min(row_positions):max(row_positions) + 1]
     columns = columns[min(column_positions):max(column_positions) + 1]
+    if len(selected) == 1:
+        value = model.data(model.index(rows[0], columns[0]), Qt.DisplayRole)
+        text = "" if value is None else str(value)
+        if not any(mark in text for mark in "\t\r\n"):
+            return text
     output = io.StringIO(newline="")
     # CRLF makes csv quote both kinds of embedded line break. Join the encoded
     # records ourselves so the clipboard still has predictable LF row endings.

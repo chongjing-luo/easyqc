@@ -158,19 +158,14 @@ def test_translation_formatting_is_strict_and_keeps_business_identifiers(tmp_pat
         ("筛选组", "Filter group"),
         ("配置任务失败", "Configuration task failed"),
         ("正在取消导出…", "Cancelling export…"),
-        ("查看总名单", "View master list"),
-        ("查看筛选名单", "View filtered list"),
+        ("查看名单", "View list"),
         ("切换为长表", "Switch to long view"),
         ("切换为宽表", "Switch to wide view"),
         ("将质控结果切换为长表", "Switch QC results to long view"),
         ("将质控结果切换为宽表", "Switch QC results to wide view"),
         (
-            "质控总名单：Module_User_Text",
-            "Master QC list — Module_User_Text",
-        ),
-        (
-            "筛选质控名单：Module_User_Text",
-            "Filtered QC list — Module_User_Text",
+            "模块质控名单：Module_User_Text",
+            "QC list of the module — Module_User_Text",
         ),
         (
             "列名 'visit age' 包含空格或标点，不能直接用于表达式",

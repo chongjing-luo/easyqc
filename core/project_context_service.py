@@ -20,6 +20,7 @@ from core.configuration_service import ConfigurationError, ConfigurationService
 from core.constant_values import PROJECT_DIR, find_circle, resolve_constants
 from core.event_bus import EventBus
 from core.module_progress import ModuleProgress, module_progress
+from core.module_order import module_order
 from core.module_filter import (
     normalize_module_filter,
     resolve_module_filter_identities,
@@ -1199,14 +1200,15 @@ class ProjectContextService:
                 f"质控模块不存在: {module_name}"
             )
         try:
-            expression = normalize_module_filter(module.to_legacy_dict())
+            payload = module.to_legacy_dict()
             return resolve_module_filter_identities(
                 snapshot.module_table,
-                expression,
+                normalize_module_filter(payload),
+                module_order(payload),
             )
         except (TypeError, ValueError) as exc:
             raise ProjectContextError(
-                f"质控模块 '{module_name}' 的筛选无效: {exc}"
+                f"质控模块 '{module_name}' 的筛选或排序无效: {exc}"
             ) from exc
 
     @classmethod

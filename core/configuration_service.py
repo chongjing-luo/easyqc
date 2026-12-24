@@ -39,7 +39,8 @@ from core.list_generator import (
     templates_from_list,
     upsert_template,
 )
-from core.module_filter import resolve_module_filter_identities
+from core.module_filter import normalize_module_filter, resolve_module_filter_identities
+from core.module_order import ModuleOrder
 from core.module_progress import ModuleProgress
 from core.project_service import (
     ProjectDiskStateConflictError,
@@ -1841,6 +1842,30 @@ class ConfigurationService:
         else:
             self.add_constant(normalized, value)
 
+    def move_constant(self, name: str, position: int) -> bool:
+        """Put one constant at ``position`` (0 is first); ``False`` if it is there.
+
+        Only the order on the page and in menus changes, never a value, so
+        nothing else has to be read again and the work journal has no entry.
+        """
+
+        expected, candidate = self._settings_candidate_with_state()
+        constants = candidate.setdefault("constants", {})
+        if name not in constants:
+            raise ConfigurationError(f"常量不存在: {name}")
+        items = list(constants.items())
+        index = list(constants).index(name)
+        target = max(0, min(len(items) - 1, int(position)))
+        if target == index:
+            return False
+        items.insert(target, items.pop(index))
+        constants.clear()
+        constants.update(items)
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved"
+        )
+        return True
+
     def delete_constant(self, name: str) -> bool:
         expected, candidate = self._settings_candidate_with_state()
         constants = candidate.setdefault("constants", {})
@@ -2162,6 +2187,54 @@ class ConfigurationService:
                 matches=len(identities),
             )
         return identities
+
+    def save_module_order(
+        self,
+        module_name: str,
+        order: ModuleOrder,
+        *,
+        filter_subjects: pd.DataFrame | None = None,
+    ) -> int:
+        """Save the order of one module's QC list; the number of its entries.
+
+        The list is worked out first, so an order that cannot be used (a column
+        that is gone, a formula that fails) is refused. ``filter_subjects`` is
+        the same table as in :meth:`save_module_filter`.
+        """
+
+        if not isinstance(order, ModuleOrder):
+            raise TypeError("save_module_order requires a ModuleOrder")
+        expected, candidate = self._settings_candidate_with_state()
+        selected = next(
+            (
+                payload
+                for payload in (candidate.get("qcmodule") or {}).values()
+                if isinstance(payload, dict) and payload.get("name") == module_name
+            ),
+            None,
+        )
+        if selected is None:
+            raise ConfigurationError(f"质控模块不存在: {module_name}")
+        try:
+            identities = resolve_module_filter_identities(
+                self.subjects() if filter_subjects is None else filter_subjects,
+                normalize_module_filter(selected),
+                order,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(str(exc)) from exc
+        before = deepcopy(selected)
+        stored = order.to_json_object()
+        if stored is None:
+            selected.pop("qc_order", None)
+        else:
+            selected["qc_order"] = stored
+        if selected == before:
+            return len(identities)
+        self._commit_settings_candidate(candidate, expected)
+        if self.journal is not None:
+            self.journal.record_module_change(self.current_project, before, selected)
+        return len(identities)
 
     def remove_module(self, name: str) -> None:
         expected = self.capture_settings_state()

@@ -18,7 +18,7 @@ from core.configuration_service import (
 from core.event_bus import EventType
 from core.list_generator import ListGeneratorScript
 from core.module_filter import resolve_module_filter_identities
-from core.project_service import ProjectService
+from core.project_service import ProjectDiskStateConflictError, ProjectService
 from core.table_service import TableService, TableStateConflictError
 from core.table_type_metadata import leading_zero_text_columns
 from core.table_view_service import TableViewService
@@ -390,6 +390,40 @@ def test_additive_write_after_heal_still_rejects_external_duplicate(
     with pytest.raises(ConfigurationError, match="模块已存在: Dup"):
         service.add_module("Dup", "Duplicated")
     assert [m.name for m in service.modules()].count("Dup") == 1
+
+
+def test_moving_a_constant_changes_only_the_order(tmp_path) -> None:
+    service, _ = _service(tmp_path)
+    for name in ("a", "b", "c", "d"):
+        service.add_constant(name, f"/{name}")
+    service.update_constant("b", "b", "{d}/b")
+    values = service.constant_values()
+
+    assert service.move_constant("d", 0)
+    assert list(service.constants()) == ["d", "a", "b", "c"]
+    assert service.move_constant("d", 2)
+    assert service.move_constant("a", 99)
+    assert list(service.constants()) == ["b", "d", "c", "a"]
+    assert not service.move_constant("b", 0)
+    assert service.constant_values() == values
+
+    # Another start of EasyQC reads the same order; renaming keeps it.
+    assert list(_external_service(tmp_path).constants()) == ["b", "d", "c", "a"]
+    service.update_constant("d", "z", "/d")
+    assert list(service.constants()) == ["b", "z", "c", "a"]
+    with pytest.raises(ConfigurationError, match="gone"):
+        service.move_constant("gone", 0)
+
+
+def test_moving_a_constant_never_overwrites_a_change_made_elsewhere(tmp_path) -> None:
+    service, _ = _service(tmp_path)
+    service.add_constant("a", "/a")
+    service.add_constant("b", "/b")
+    _external_service(tmp_path).update_constant("a", "a", "/changed")
+
+    with pytest.raises(ProjectDiskStateConflictError):
+        service.move_constant("b", 0)
+    assert _external_service(tmp_path).constants() == {"a": "/changed", "b": "/b"}
 
 
 def test_add_constant_after_heal_still_rejects_external_duplicate(

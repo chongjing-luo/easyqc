@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from core.constant_values import resolve_constants
 from core.journal_service import JournalService
+from core.module_order import module_order
 from core.module_repository import ModuleRecord, ModuleRepository
 from core.project_service import ProjectService
 from core.result_association import missing_list_columns, parse_association_rules
@@ -270,14 +271,19 @@ def _companion_files(table_dir: Path, file_name: str) -> tuple[Path, ...]:
 
 
 def _filter_columns(module: Mapping[str, Any]) -> tuple[str, ...]:
+    """Columns the module's list is chosen and sorted by."""
+
+    try:
+        columns = list(module_order(module).columns() or ())
+    except ValueError:
+        columns = []
     payload = module.get("qc_filter")
     if payload is None:
-        return ()
+        return tuple(columns)
     try:
         expression = filter_expression_from_json_object(payload)
     except Exception:
-        return ()
-    columns: list[str] = []
+        return tuple(columns)
     for group in expression.groups:
         if not isinstance(group, FilterGroup):
             continue
@@ -654,6 +660,7 @@ class ProjectCloneService:
             if not options.keep_module_filters:
                 module["qc_filter"] = None
                 module["select_filter"] = None
+                module.pop("qc_order", None)
             modules[str(position)] = module
         repository = ModuleRepository(staging / "modules", scope="project")
         published = repository.initialize_settings(modules)
