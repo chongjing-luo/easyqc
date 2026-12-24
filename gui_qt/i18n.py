@@ -1282,14 +1282,6 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Write a Python, MATLAB or R script. It is saved as a temporary file and opened with the program "
         "you name, without a Shell, e.g. a Python script run by MRIcroGL.",
     },
-    "cross.command_groups_hint": {
-        "zh_CN": "每组独立选择执行方式，未知占位符保持原样。各组独立启动；有先后依赖或共享临时变量的命令请放在同一个 Shell 组。点「调试」编辑命令，可选一个条目查看展开后的命令，或试运行一次。",
-        "en": "Choose an execution mode for each group. Unknown placeholders are preserved. Groups launch independently; keep dependent commands or shared Shell variables in the same Shell group. Click Debug to edit a command, see it expanded for a list entry, or try running it.",
-    },
-    "cross.command_groups_hint.windows": {
-        "zh_CN": "每组独立选择执行方式，未知占位符保持原样。各组独立启动；有先后依赖或共享临时变量的命令请放在同一个批处理组。点「调试」编辑命令，可选一个条目查看展开后的命令，或试运行一次。",
-        "en": "Choose an execution mode for each group. Unknown placeholders are preserved. Groups launch independently; keep dependent commands or shared variables in the same batch group. Click Debug to edit a command, see it expanded for a list entry, or try running it.",
-    },
     "cross.remove_command_group": {
         "zh_CN": "删除命令组",
         "en": "Remove command group",
@@ -1849,6 +1841,13 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "help.module.from_template": {
         "zh_CN": '从「设置 › 质控模块模板」选择一个模板，新建模块。',
         "en": 'Creates a module from one of the templates under Settings › QC module templates.',
+    },
+    "help.module.commands": {
+        "zh_CN": "切换到一个条目时运行的命令，用来打开它的图像。几个命令组分别启动，不互相等待；"
+        "要先后运行的命令写在同一组里，例如先生成 scene 文件，再用 wb_view 打开它。",
+        "en": "The commands that run when you go to an item, to open its images. Several command groups start "
+        "separately and do not wait for each other; put commands that depend on each other in one group, for "
+        "example one that writes a scene file and wb_view that opens it.",
     },
     "help.module.start": {
         "zh_CN": '用这个模块开始质控：打开质控窗口，并打开当前条目的图（第一次是第一条，之后从上次停下的地方继续）。',

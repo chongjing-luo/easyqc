@@ -624,6 +624,7 @@ class QtProjectConfigWorkspace(QWidget):
             (self.score_section_label, "help.module.scores"),
             (self.score_table.horizontalHeader().viewport(), "help.module.scores"),
             (self.tag_editor.add_button, "help.module.add_tag"),
+            (self.module_viewer_title, "help.module.commands"),
             (self.save_module_template_button, "help.module.save_template"),
             (self.save_module_as_new_button, "help.module.save_as_new"),
             (self.import_module_button, "help.module.import"),
@@ -1003,13 +1004,6 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_viewer_title.setObjectName("moduleViewerTitle")
         self.module_viewer_title.setProperty("role", "sectionTitle")
         viewer_layout.addWidget(self.module_viewer_title)
-        self.module_command_hint = QLabel(
-            self.language.tr("cross.command_groups_hint"),
-            self.module_viewer_section,
-        )
-        self.module_command_hint.setWordWrap(True)
-        self.module_command_hint.setProperty("role", "secondary")
-        viewer_layout.addWidget(self.module_command_hint)
         self.command_editor = ModuleCommandGroupsEditor(
             self.language,
             self.module_viewer_section,
@@ -1294,9 +1288,6 @@ class QtProjectConfigWorkspace(QWidget):
         self.module_rater_title.setText(self.language.tr("cross.rater"))
         self.tag_editor.retranslate_ui()
         self.command_editor.retranslate_ui()
-        self.module_command_hint.setText(
-            self.language.tr("cross.command_groups_hint")
-        )
         self._sync_module_toolbar_minimum()
         sync_score_table_height(self.score_table)
         self._update_score_move_actions()

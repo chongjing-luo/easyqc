@@ -33,6 +33,7 @@ from gui_qt.command_debug_dialog import (
     DraftRunner,
     QtCommandDebugDialog,
 )
+from gui_qt.field_help import install_field_help
 from gui_qt.i18n import LanguageController, protect_user_text
 from gui_qt.theme import CONTROL_HEIGHT, CONTROL_SPACING, code_font, set_button_role
 from gui_qt.software_versions import SoftwareLibrary, software_text
@@ -360,6 +361,7 @@ class ModuleCommandGroupsEditor(QWidget):
         self.add_button = QPushButton(self)
         set_button_role(self.add_button, "secondary")
         self.add_button.clicked.connect(self.open_new_group_debug)
+        install_field_help(self.add_button, "help.module.commands", language)
         layout.addWidget(self.add_button)
 
         self.language.languageChanged.connect(self.retranslate_ui)

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -291,6 +291,76 @@ class SharedRunner:
         """Programs started here belong to the shared executor and stay."""
 
 
+class _WrappingFrame(QFrame):
+    """A pane of the splitter with texts that wrap.
+
+    The splitter keeps a pane's least height but does not ask how much its
+    wrapped texts need at this width; without that the widgets would overlap.
+    """
+
+    def event(self, event: QEvent) -> bool:
+        handled = super().event(event)
+        if event.type() in {QEvent.Type.Resize, QEvent.Type.LayoutRequest}:
+            self.setMinimumHeight(self.layout().minimumHeightForWidth(self.width()))
+        return handled
+
+
+class _VariablesTable(QTableWidget):
+    """Name, value and origin. Every column can be dragged; together they fill the table."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(0, 3, parent)
+        self._fitting = False
+        self._dragged = False
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setMinimumSectionSize(48)
+        header.sectionResized.connect(self._section_resized)
+
+    def fit_columns(self) -> None:
+        """Name and origin as wide as their contents, until someone drags a column."""
+
+        name, origin = self.columnWidth(0), self.columnWidth(2)
+        if not self._dragged:
+            self._fitting = True
+            try:
+                self.resizeColumnToContents(0)
+                self.resizeColumnToContents(2)
+            finally:
+                self._fitting = False
+            name = min(self.columnWidth(0), int(self.viewport().width() * 0.45))
+            origin = self.columnWidth(2)
+        self._set_widths(name, origin)
+
+    def _set_widths(self, name: int, origin: int) -> None:
+        """The value gets the width that name and origin leave, and at least a little."""
+
+        least = self.horizontalHeader().minimumSectionSize()
+        width = max(self.viewport().width(), 3 * least)
+        origin = max(least, min(origin, width - 2 * least))
+        name = max(least, min(name, width - origin - least))
+        self._fitting = True
+        try:
+            for column, size in enumerate((name, width - name - origin, origin)):
+                self.setColumnWidth(column, size)
+        finally:
+            self._fitting = False
+
+    @Slot(int, int, int)
+    def _section_resized(self, column: int, _old: int, new: int) -> None:
+        if self._fitting:
+            return
+        self._dragged = True
+        name, origin = self.columnWidth(0), self.columnWidth(2)
+        if column == 1:  # its right edge is the left one of the origin
+            origin = self.viewport().width() - name - new
+        self._set_widths(name, origin)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self.fit_columns()
+
+
 class _CommandEditor(QPlainTextEdit):
     """Tells when text was pasted: it may be a whole stored script."""
 
@@ -482,7 +552,7 @@ class QtCommandDebugDialog(QDialog):
         self.variables_title = QLabel("", self.entry_frame)
         self.variables_title.setProperty("role", "sectionTitle")
         entry_layout.addWidget(self.variables_title, 1, 1)
-        self.variables_table = QTableWidget(0, 3, self.entry_frame)
+        self.variables_table = _VariablesTable(self.entry_frame)
         configure_data_grid(self.variables_table, row_height=30)
         self.variables_table.setObjectName("commandDebugVariables")
         self.variables_table.verticalHeader().hide()
@@ -490,20 +560,16 @@ class QtCommandDebugDialog(QDialog):
         self.variables_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.variables_table.setWordWrap(False)
         self.variables_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        header = self.variables_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         entry_layout.addWidget(self.variables_table, 2, 1)
         for box in (self.entry_stack, self.variables_table):
             box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-            box.setMinimumHeight(96)
+            box.setMinimumHeight(66)  # the header and one variable
         entry_layout.setColumnStretch(0, 2)
         entry_layout.setColumnStretch(1, 3)
         entry_layout.setRowStretch(2, 1)
 
         # Command: group tabs, execution mode, one editor per group.
-        self.command_frame = QFrame(splitter)
+        self.command_frame = _WrappingFrame(splitter)
         command_layout = QVBoxLayout(self.command_frame)
         command_layout.setContentsMargins(0, 0, 0, 0)
         command_layout.setSpacing(6)
@@ -554,7 +620,9 @@ class QtCommandDebugDialog(QDialog):
         self.all_view = self._new_editor(read_only=True)
         self.all_view.setObjectName("commandDebugAllGroups")
         self.code_stack.addWidget(self.all_view)
-        self.code_stack.setMinimumHeight(160)
+        # Small enough for a small window (a screenshot, a laptop); the stretch
+        # below gives it the room there is.
+        self.code_stack.setMinimumHeight(44)
         command_layout.addWidget(self.code_stack, 1)
         self.software_selector = SoftwareVersionSelector(
             self.language, self._software_library, self.command_frame
@@ -563,7 +631,7 @@ class QtCommandDebugDialog(QDialog):
         command_layout.addWidget(self.software_selector)
 
         # Result: status line, then the expanded command and the run output.
-        self.result_frame = QFrame(splitter)
+        self.result_frame = _WrappingFrame(splitter)
         result_layout = QVBoxLayout(self.result_frame)
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_layout.setSpacing(6)
@@ -589,14 +657,14 @@ class QtCommandDebugDialog(QDialog):
         self.output_stack.addWidget(self.output_placeholder)
         self.result_tabs.addTab(self.result_edit, "")
         self.result_tabs.addTab(self.output_stack, "")
-        self.result_tabs.setMinimumHeight(90)
+        self.result_tabs.setMinimumHeight(70)
         result_layout.addWidget(self.result_tabs, 1)
 
         splitter.addWidget(self.entry_frame)
         splitter.addWidget(self.command_frame)
         splitter.addWidget(self.result_frame)
         # The command is what is worked on: it gets most of the height.
-        splitter.setSizes([200, 330, 190])
+        splitter.setSizes([180, 400, 160])
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
         splitter.setStretchFactor(2, 1)
@@ -1305,6 +1373,7 @@ class QtCommandDebugDialog(QDialog):
                 if name in used:
                     cell.setFont(bold)
                 self.variables_table.setItem(row, column, cell)
+        self.variables_table.fit_columns()
 
     def _show_status(self, kind: str, text: str) -> None:
         if kind == "error":
@@ -1599,6 +1668,7 @@ class QtCommandDebugDialog(QDialog):
         self.variables_table.setHorizontalHeaderLabels(
             [tr("debug.column.name"), tr("debug.column.value"), tr("debug.column.origin")]
         )
+        self.variables_table.fit_columns()
         self.mode_label.setText(tr("debug.mode"))
         self.mode_combo.setAccessibleName(tr("debug.mode"))
         for index, mode in enumerate(_MODES):

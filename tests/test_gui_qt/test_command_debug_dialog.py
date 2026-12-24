@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 import shiboken6
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
+from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QWidget
 
 from core.code_executor import CodeExecutor, CodeExecutorError
 from core.command_output import CommandOutputBatch, CommandOutputStatus
@@ -1290,6 +1290,74 @@ def test_entries_and_variables_line_up_and_the_command_gets_the_most_room(qtbot,
     choose_mode(dialog, "direct")
     QApplication.processEvents()
     assert entries.height() == dialog.variables_table.height()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en"])
+@pytest.mark.parametrize("mode", ["shell", "script"])
+def test_the_window_shrinks_with_all_its_boxes_and_nothing_overlaps(qtbot, tmp_path, language, mode):
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}\n" * 20, interper="shell")
+    dialog.language.set_language(language)
+    choose_mode(dialog, mode)
+    dialog.show()
+    boxes = (dialog.entry_stack, dialog.code_stack, dialog.result_tabs)
+    dialog.resize(1040, 820)
+    QApplication.processEvents()
+    before = [box.height() for box in boxes]
+    dialog.resize(1040, 560)
+    QApplication.processEvents()
+    assert dialog.height() == 560
+    assert all(box.height() < height for box, height in zip(boxes, before))
+
+    dialog.resize(1, 1)  # as small as it gets
+    for _ in range(3):
+        QApplication.processEvents()
+    for frame in (dialog.command_frame, dialog.result_frame):
+        shown = sorted(
+            (
+                child.geometry() for child in frame.children()
+                if isinstance(child, QWidget) and child.isVisible()
+            ),
+            key=lambda area: area.top(),
+        )
+        assert all(upper.bottom() < lower.top() for upper, lower in zip(shown, shown[1:]))
+
+
+def test_the_columns_of_the_variables_can_be_dragged_and_stay_so(qtbot, tmp_path):
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}")
+    dialog.show()
+    QApplication.processEvents()
+    table, header = dialog.variables_table, dialog.variables_table.horizontalHeader()
+
+    def widths():
+        QApplication.processEvents()
+        return [table.columnWidth(column) for column in range(3)]
+
+    def drag(column, by):
+        """Take the edge right of ``column`` with the mouse."""
+
+        x = header.sectionViewportPosition(column) + header.sectionSize(column) - 1
+        start, end = QPoint(x, header.height() // 2), QPoint(x + by, header.height() // 2)
+        qtbot.mousePress(header.viewport(), Qt.LeftButton, pos=start)
+        for step in range(1, 5):
+            qtbot.mouseMove(header.viewport(), start + (end - start) * step / 4)
+        qtbot.mouseRelease(header.viewport(), Qt.LeftButton, pos=end)
+
+    name, value, origin = widths()
+    assert name + value + origin == table.viewport().width()
+    drag(0, 60)
+    assert widths() == [name + 60, value - 60, origin]
+    drag(1, -40)
+    assert widths() == [name + 60, value - 100, origin + 40]
+    drag(1, 2000)  # never out of sight
+    assert sum(widths()) == table.viewport().width() and min(widths()) == header.minimumSectionSize()
+
+    drag(1, -80)
+    chosen = widths()
+    dialog.entry_list.setCurrentRow(1)
+    assert widths() == chosen
+    dialog.resize(dialog.width() + 300, dialog.height())
+    after = widths()
+    assert (after[0], after[2]) == (chosen[0], chosen[2]) and sum(after) == table.viewport().width()
 
 
 @pytest.mark.parametrize("language", ["zh_CN", "en"])
