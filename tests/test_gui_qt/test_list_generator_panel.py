@@ -6,7 +6,7 @@ import os
 
 import pandas as pd
 import pytest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.configuration_service import ConfigurationService
 from core.list_generator import ListGeneratorScript
@@ -266,7 +266,8 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     editor._fill_templates_menu()
     texts = [action.text() for action in editor.templates_menu.actions()]
     assert "本项目" in texts and "所有项目" in texts
-    assert "folders  ·  Shell" in texts and "one id  ·  Python" in texts
+    shell = get_or_create_language_controller(QApplication.instance()).tr("listgen.language.shell")
+    assert f"folders  ·  {shell}" in texts and "one id  ·  Python" in texts
     monkeypatch.setattr(editor, "_confirm_replace", lambda _name: False)
     folder = configuration.code_templates()[0]
     # Same code as the Shell buffer kept from before: nothing to ask.
@@ -279,7 +280,7 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     monkeypatch.setattr(editor, "_confirm_replace", lambda _name: True)
     assert editor.load_template(folder)
     assert editor.code() == "ls {ROOT}"
-    assert editor.source_description()[0] == "Shell 代码（模板「folders」）"
+    assert editor.source_description()[0] == f"{shell} 代码（模板「folders」）"
 
     manager = editor.open_templates_dialog()
     panel = manager.panel

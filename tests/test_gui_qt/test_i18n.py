@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import string
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ from gui_qt.derived_column_dialog import DerivedColumnDialog
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.i18n import (
     FALLBACK_LANGUAGE,
+    MESSAGES,
     LanguageController,
     language_for_locale,
     SUPPORTED_LANGUAGES,
@@ -866,3 +868,29 @@ def test_messages_shown_together_are_translated_one_line_at_a_time(tmp_path):
     assert lines[0].startswith("Link “A” made no new columns") and lines[0].endswith("kind, ses")
     assert lines[1].startswith("Link “B” made no new columns")
     assert lines[2].startswith("You can change or delete these links")
+
+
+def test_a_windows_text_stands_in_for_one_with_the_same_fields():
+    """``tr("a.b")`` takes ``a.b.windows`` there, with the values of ``a.b``."""
+
+    def fields(text):
+        return {name for _text, name, _spec, _conversion in string.Formatter().parse(text) if name}
+
+    # Those without such a base are chosen by name (gui_qt/terminal_environment_panel.py).
+    names = [
+        key for key in MESSAGES if key.endswith(".windows") and key.removesuffix(".windows") in MESSAGES
+    ]
+    assert names
+    for name in names:
+        base = MESSAGES[name.removesuffix(".windows")]
+        for language in SUPPORTED_LANGUAGES:
+            assert fields(MESSAGES[name][language]) == fields(base[language]), name
+
+
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
+def test_the_text_of_the_system_is_used(tmp_path, monkeypatch, system):
+    controller = LanguageController(settings=_settings(tmp_path / "system.ini"))
+    monkeypatch.setattr("gui_qt.i18n.platform.system", lambda: system)
+    key = "listgen.language.shell"
+    assert controller.tr(key) == MESSAGES[f"{key}.windows" if system == "Windows" else key]["zh_CN"]
+    assert controller.tr("listgen.language.python") == "Python"

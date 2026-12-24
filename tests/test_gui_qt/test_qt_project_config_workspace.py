@@ -1523,7 +1523,7 @@ def test_module_execution_mode_roundtrips_interper(
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     assert editor.debug_window() is None
     assert editor.cards[0].values() == ("viewer {image} | report", "shell")
-    assert editor.cards[0].mode_label.text() == "Shell"
+    assert editor.cards[0].mode_label.text() == editor.language.tr("cross.command_mode_shell")
     qtbot.mouseClick(workspace.save_module_button, Qt.LeftButton)
 
     stored = next(m for m in config.modules() if m.name == "ShellQC")
@@ -2852,7 +2852,7 @@ def test_importing_a_module_file_keeps_unsaved_module_edits_and_adds_the_row(
 
 _DIRECT_SHELL_WARNING = (
     "直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，"
-    "或切换为 Shell 解释器（该字符放入引号内可作普通字符）"
+    "或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）"
 )
 _DIRECT_SHELL_COMMAND = 'printf "%s\\n" "${easyqcid}"; echo "${site}"'
 

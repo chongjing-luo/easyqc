@@ -884,8 +884,7 @@ class QtCommandDebugDialog(QDialog):
         name = language if scripted else self._modes[key]
         hint = tr(f"debug.script.hint.{name}" if scripted else f"cross.command_{name}_hint")
         self.mode_hint.setText(f"{hint}\n{tr(f'debug.windows_paths.{name}')}" if windows else hint)
-        example = "debug.script.example_windows" if windows else "debug.script.example"
-        self._script_editors[key].setPlaceholderText(tr(f"{example}.{language}"))
+        self._script_editors[key].setPlaceholderText(tr(f"debug.script.example.{language}"))
 
     def _group_edited(self) -> None:
         self._update_tab_titles()

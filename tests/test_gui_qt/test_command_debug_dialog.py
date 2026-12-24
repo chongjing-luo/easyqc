@@ -177,7 +177,7 @@ def test_shell_mode_notes_and_errors(qtbot, tmp_path):
         interper="shell",
     )
     text = dialog.result_edit.toPlainText()
-    assert "整段交给系统 Shell 执行。" in text
+    assert dialog.language.tr("debug.result.shell_note") in text
     # A name the script assigns itself is not reported; a real unknown one is.
     assert "变量 unknown_name 既不是名单列也不是常量" in text
     assert "变量 TMP" not in text
@@ -907,7 +907,8 @@ def test_all_tab_expands_and_runs_every_group_one_tab_only_its_own(
         "命令组 1", "命令组 2", "全部"
     ]
     assert dialog.code_edit is dialog.all_view and dialog.all_view.isReadOnly()
-    assert "# 命令组 2（Shell 执行）" in dialog.all_view.toPlainText()
+    shell = dialog.language.tr("debug.result.mode.shell")
+    assert f"# 命令组 2（{shell}）" in dialog.all_view.toPlainText()
     assert not dialog.mode_combo.isVisible()
     text = dialog.result_edit.toPlainText()
     assert "## 命令组 1" in text and "## 命令组 2" in text
@@ -1350,3 +1351,29 @@ def test_the_window_says_how_a_path_is_written_on_windows(qtbot, tmp_path, monke
         choose_mode(dialog, "shell")
         assert (".bat" in dialog.mode_hint.text()) == (system == "Windows")
         dialog.discard()
+
+
+@pytest.mark.parametrize(("system", "chinese", "english"), [
+    ("Linux", "Shell 执行", "Shell"),
+    ("Darwin", "Shell 执行", "Shell"),
+    ("Windows", "批处理（cmd）", "Batch (cmd)"),
+])
+def test_the_shell_mode_is_called_a_batch_file_on_windows(
+    qtbot, tmp_path, monkeypatch, system, chinese, english,
+):
+    """What runs it there is cmd.exe; "Shell" would make one think of bash."""
+
+    monkeypatch.setattr("core.code_executor.platform.system", lambda: system)
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}", interper="shell")
+    assert dialog.mode_combo.currentText() == chinese
+    assert f"命令 1（{chinese.removesuffix('（cmd）')}）" in dialog.result_edit.toPlainText()
+    dialog.language.set_language("en")
+    assert dialog.mode_combo.currentText() == english
+
+    editor = ModuleCommandGroupsEditor(dialog.language)
+    qtbot.addWidget(editor)
+    editor.set_groups([("viewer {path}", "shell")])
+    assert editor.cards[0].mode_label.text() == english
+    if system == "Windows":
+        shown = (dialog.mode_hint.text(), dialog.result_edit.toPlainText(), editor.cards[0].mode_label.toolTip())
+        assert not [text for text in shown if "Shell" in text]

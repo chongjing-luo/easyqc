@@ -122,6 +122,7 @@ macOS 上 Ctrl 对应 Cmd（按 Qt 的默认行为，未在 macOS 实机核对�
 | 只读 | Read only |
 | 调试 | Debug |
 | 直接执行 / Shell 执行 | Direct / Shell |
+| 批处理（cmd），Windows 上的 Shell 执行 | Batch (cmd) |
 | 重新启动前关闭由 EasyQC 管理的查看器 | Close viewers managed by EasyQC before relaunching |
 | 导入草稿 | Import draft |
 | 预览与整理… | Preview and tidy up… |

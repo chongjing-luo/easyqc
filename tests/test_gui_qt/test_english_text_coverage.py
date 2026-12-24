@@ -158,8 +158,8 @@ EXEMPT: dict[tuple[str, str], str] = {
 # a whole by structured rules in gui_qt/i18n.py (row-error lists, separator
 # lists), which a placeholder sample cannot exercise, so a real one is checked.
 STRUCTURED: dict[tuple[str, str], str] = {
-    ('core/code_executor.py', '直接执行不支持 Shell 分隔符 Value1：多命令请改用 MULTICMD 与 Value1 分隔，或切换为 Shell 解释器（该字符放入引号内可作普通字符）'): (
-        '直接执行不支持 Shell 分隔符 「&」、「换行」：多命令请改用 MULTICMD 与 ;| 分隔，或切换为 Shell 解释器（该字符放入引号内可作普通字符）'
+    ('core/code_executor.py', '直接执行不支持 Shell 分隔符 Value1：多命令请改用 MULTICMD 与 Value1 分隔，或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）'): (
+        '直接执行不支持 Shell 分隔符 「&」、「换行」：多命令请改用 MULTICMD 与 ;| 分隔，或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）'
     ),
     ('core/formula_engine.py', '公式有 Value1 行无法处理（Value1）'): (
         '公式有 2 行无法处理（索引 3: REGEXEXTRACT 未匹配; 索引 7: TEXTBEFORE 未找到分隔符）'

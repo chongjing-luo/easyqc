@@ -2252,7 +2252,7 @@ def test_module_save_allows_shell_separators_after_acknowledgement(tmp_path) -> 
 
 _DIRECT_SHELL_WARNING = (
     "直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，"
-    "或切换为 Shell 解释器（该字符放入引号内可作普通字符）"
+    "或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）"
 )
 
 

@@ -100,7 +100,7 @@ echo easyqcid,subses
 ls {ccs_dir} | while read s; do echo "${s}_anat01,$s"; done
 ```
 
-Windows 上按批处理文件（`.bat`）运行，可以写多行，环境变量写 `%ccs_dir%`，循环写 `for %%i`：
+Windows 上这种语言叫**批处理（cmd）**，写法和 `.bat` 文件一样，可以写多行，环境变量写 `%ccs_dir%`，循环写 `for %%i`：
 
 ```bat
 echo easyqcid,subses

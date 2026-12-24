@@ -103,10 +103,10 @@ easyqc ISYB reconstruction rater1 001_anat01        # 安装包
 
 | | Linux | macOS | Windows |
 |---|---|---|---|
-| Shell 方式使用 | `/bin/sh` | `/bin/sh` | 批处理文件（`cmd.exe`） |
+| “Shell 执行”使用 | `/bin/sh` | `/bin/sh` | `cmd.exe`，这一项叫“批处理（cmd）” |
 | 数据在哪里（常量的值） | `/data/ISYB` | `/Volumes/data/ISYB`、`/Users/…` | `D:\ISYB` |
 | 命令和脚本里的路径 | `/` | `/` | `/` 和 `\` 都可以，写法见 [5.6 节](05-modules.md#在-windows-上写命令) |
-| 环境变量写法（Shell 方式） | `$HOME` | `$HOME` | `%USERPROFILE%` |
+| 环境变量写法（Shell 执行、批处理） | `$HOME` | `$HOME` | `%USERPROFILE%` |
 | 用默认程序打开文件或文件夹 | `xdg-open 路径` | `open 路径` | `explorer 路径` |
 | 程序装在 `.app` 里 | — | 写到里面的程序本身：`/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL` | — |
 | 查一个程序的完整路径 | `which freeview` | `which freeview` | `where MRIcroGL` |

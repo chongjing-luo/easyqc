@@ -390,7 +390,7 @@ def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     shown = "、".join(f"「{item}」" for item in dict.fromkeys(found))
     return (
         f"直接执行不支持 Shell 分隔符 {shown}：多命令请改用 MULTICMD 与 "
-        f"{_MULTICMD_SEPARATOR} 分隔，或切换为 Shell 解释器"
+        f"{_MULTICMD_SEPARATOR} 分隔，或改用 Shell 或批处理执行"
         "（该字符放入引号内可作普通字符）"
     )
 

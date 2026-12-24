@@ -622,7 +622,7 @@ _NORMAL_REGEX_CORPUS = (
     ('repo:code', '^项目预览信息不可用：(?P<value>.*)$', '项目预览信息不可用：'),
     ('repo:code', '^预览搜索完成，匹配 (?P<count>[\\d,]+) 条$', '预览搜索完成，匹配 0 条'),
     ('repo:code', '_\\d+$', '_0'),
-    ('repo:code', '直接执行不支持 Shell 分隔符 (?P<separators>(?:「[;&|]」|「换行」)(?:、(?:「[;&|]」|「换行」))*)：多命令请改用 MULTICMD 与 ;\\| 分隔，或切换为 Shell 解释器（该字符放入引号内可作普通字符）', '直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，或切换为 Shell 解释器（该字符放入引号内可作普通字符）'),
+    ('repo:code', '直接执行不支持 Shell 分隔符 (?P<separators>(?:「[;&|]」|「换行」)(?:、(?:「[;&|]」|「换行」))*)：多命令请改用 MULTICMD 与 ;\\| 分隔，或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）', '直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）'),
     # repo:tests
     ('repo:tests', '(?m)^      platform:\\n        description: Select the hosted platform family\\n        required: true\\n        default: ubuntu\\n        type: choice\\n        options:\\n          - ubuntu\\n          - windows\\n          - macos\\n          - all$', '      platform:\n        description: Select the hosted platform family\n        required: true\n        default: ubuntu\n        type: choice\n        options:\n          - ubuntu\n          - windows\n          - macos\n          - all'),
     ('repo:tests', "(?m)^  push:\\n    branches:\\n      - main\\n      - 'verification/ubuntu/\\*\\*'\\n      - 'verification/windows/\\*\\*'\\n      - 'verification/macos/\\*\\*'$", "  push:\n    branches:\n      - main\n      - 'verification/ubuntu/**'\n      - 'verification/windows/**'\n      - 'verification/macos/**'"),

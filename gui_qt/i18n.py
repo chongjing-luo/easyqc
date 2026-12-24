@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import platform
 import re
 import string
 import weakref
@@ -880,6 +881,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "cross.command_mode_direct": {"zh_CN": "直接执行", "en": "Direct"},
     "cross.command_mode_shell": {"zh_CN": "Shell", "en": "Shell"},
+    "cross.command_mode_shell.windows": {"zh_CN": "批处理（cmd）", "en": "Batch (cmd)"},
     "cross.command_mode_script": {"zh_CN": "{language} 脚本", "en": "{language} script"},
     "cross.command_group_empty": {"zh_CN": "（空）", "en": "(empty)"},
     "cross.command_group_lines": {
@@ -919,6 +921,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.group.numbered": {"zh_CN": "命令组 {index}", "en": "Group {index}"},
     "debug.mode": {"zh_CN": "执行方式", "en": "Execution mode"},
     "debug.mode.shell": {"zh_CN": "Shell 执行", "en": "Shell"},
+    "debug.mode.shell.windows": {"zh_CN": "批处理（cmd）", "en": "Batch (cmd)"},
     "debug.mode.direct": {"zh_CN": "直接执行", "en": "Direct"},
     "debug.mode.script": {"zh_CN": "临时脚本", "en": "Temporary script"},
     "debug.script.language": {"zh_CN": "语言", "en": "Language"},
@@ -966,15 +969,15 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
         "en": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
     },
-    "debug.script.example_windows.python": {
+    "debug.script.example.python.windows": {
         "zh_CN": "import gl\ngl.loadimage(r\"{{subjects_dir}}\\{{sub}}\\mri\\T1.mgz\")",
         "en": "import gl\ngl.loadimage(r\"{{subjects_dir}}\\{{sub}}\\mri\\T1.mgz\")",
     },
-    "debug.script.example_windows.matlab": {
+    "debug.script.example.matlab.windows": {
         "zh_CN": "V = niftiread('{{bids_dir}}\\sub-{{sub}}\\anat\\T1w.nii.gz');\nimagesc(V(:,:,round(end/2))); axis image; title('{{sub}}')",
         "en": "V = niftiread('{{bids_dir}}\\sub-{{sub}}\\anat\\T1w.nii.gz');\nimagesc(V(:,:,round(end/2))); axis image; title('{{sub}}')",
     },
-    "debug.script.example_windows.r": {
+    "debug.script.example.r.windows": {
         "zh_CN": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
         "en": "fd <- read.table(\"{{fmri_dir}}/{{sub}}/fd.txt\")\nplot(fd$V1, type = \"l\", main = \"{{sub}}\")",
     },
@@ -995,9 +998,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "Put a path in double quotes, e.g. \"D:\\data\\T1.nii.gz\".",
     },
     "debug.windows_paths.shell": {
-        "zh_CN": "写法和 .bat 批处理文件一样，可以写多行；路径用双引号，例如 \"D:\\data\\T1.nii.gz\"。",
-        "en": "Written as in a .bat batch file, also over several lines; put a path in double quotes, "
-        "e.g. \"D:\\data\\T1.nii.gz\".",
+        "zh_CN": "路径用双引号，例如 \"D:\\data\\T1.nii.gz\"。",
+        "en": "Put a path in double quotes, e.g. \"D:\\data\\T1.nii.gz\".",
     },
     "debug.overview_heading": {"zh_CN": "{title}（{mode}）", "en": "{title} ({mode})"},
     "debug.run_hint.draft": {
@@ -1206,6 +1208,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "debug.result.mode.direct": {"zh_CN": "直接执行", "en": "direct execution"},
     "debug.result.mode.shell": {"zh_CN": "Shell 执行", "en": "Shell execution"},
+    "debug.result.mode.shell.windows": {"zh_CN": "批处理", "en": "batch file"},
     "debug.result.mode.script": {
         "zh_CN": "临时脚本，直接启动程序",
         "en": "Temporary script, the program is started directly",
@@ -1218,6 +1221,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "整段交给系统 Shell 执行。",
         "en": "The whole text is passed to the system Shell.",
     },
+    "debug.result.shell_note.windows": {
+        "zh_CN": "整段存成批处理文件，由 cmd.exe 运行。",
+        "en": "The whole text is saved as a batch file and run by cmd.exe.",
+    },
     "debug.result.script_file": {"zh_CN": "<临时脚本文件>", "en": "<temporary script file>"},
     "debug.result.script_body": {
         "zh_CN": "写入临时脚本文件的内容：",
@@ -1227,6 +1234,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.result.unknown": {
         "zh_CN": "变量 {name} 既不是名单列也不是常量，按原样保留（Shell 执行时由 Shell 解释）",
         "en": "The variable {name} is neither a list column nor a constant and is kept as written (with Shell execution, the Shell interprets it)",
+    },
+    "debug.result.unknown.windows": {
+        "zh_CN": "变量 {name} 既不是名单列也不是常量，按原样保留",
+        "en": "The variable {name} is neither a list column nor a constant and is kept as written",
     },
     "debug.result.used": {
         "zh_CN": "命令用到的变量：{names}",
@@ -1253,9 +1264,18 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "直接启动程序；不会解释管道、重定向或 Shell 变量。",
         "en": "Start the program directly; pipes, redirection and Shell variables are not interpreted.",
     },
+    "cross.command_direct_hint.windows": {
+        "zh_CN": "直接启动程序；不会解释管道、重定向或 %变量%。",
+        "en": "Start the program directly; pipes, redirection and %VARIABLES% are not interpreted.",
+    },
     "cross.command_shell_hint": {
         "zh_CN": "整段交给系统 Shell，可以用管道、重定向、&& 和 Shell 变量；仅运行你理解并信任的命令。",
         "en": "Handed to the system Shell as a whole: pipes, redirection, && and Shell variables work. Only run commands you understand and trust.",
+    },
+    "cross.command_shell_hint.windows": {
+        "zh_CN": "整段存成批处理文件，由 cmd.exe 运行。写法和 .bat 文件一样，可以写多行；仅运行你理解并信任的命令。",
+        "en": "Saved as a batch file and run by cmd.exe. Written as in a .bat file, also over several lines. "
+        "Only run commands you understand and trust.",
     },
     "cross.command_script_hint": {
         "zh_CN": "写一段 Python、MATLAB 或 R 脚本，运行时存成临时文件，用指定的程序打开；不经过 Shell。例如用 MRIcroGL 运行一段 Python。",
@@ -1265,6 +1285,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "cross.command_groups_hint": {
         "zh_CN": "每组独立选择执行方式，未知占位符保持原样。各组独立启动；有先后依赖或共享临时变量的命令请放在同一个 Shell 组。点「调试」编辑命令，可选一个条目查看展开后的命令，或试运行一次。",
         "en": "Choose an execution mode for each group. Unknown placeholders are preserved. Groups launch independently; keep dependent commands or shared Shell variables in the same Shell group. Click Debug to edit a command, see it expanded for a list entry, or try running it.",
+    },
+    "cross.command_groups_hint.windows": {
+        "zh_CN": "每组独立选择执行方式，未知占位符保持原样。各组独立启动；有先后依赖或共享临时变量的命令请放在同一个批处理组。点「调试」编辑命令，可选一个条目查看展开后的命令，或试运行一次。",
+        "en": "Choose an execution mode for each group. Unknown placeholders are preserved. Groups launch independently; keep dependent commands or shared variables in the same batch group. Click Debug to edit a command, see it expanded for a list entry, or try running it.",
     },
     "cross.remove_command_group": {
         "zh_CN": "删除命令组",
@@ -2584,13 +2608,24 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "constant as const[\"NAME\"]. pd, np, re, os, glob and Path are ready to use; "
         "project_dir is the project folder. Run with Ctrl+Enter or “Read and preview”.",
     },
+    "listgen.language.python": {"zh_CN": "Python", "en": "Python"},
+    "listgen.language.shell": {"zh_CN": "Shell", "en": "Shell"},
+    "listgen.language.shell.windows": {"zh_CN": "批处理（cmd）", "en": "Batch (cmd)"},
+    "listgen.hint.shell.windows": {
+        "zh_CN": "代码存成批处理文件，在项目文件夹里由 cmd.exe 运行，写法和 .bat 文件一样。打印的内容就是名单：第一行含逗号或制表符时按 CSV/TSV 读取"
+        "（第一行是列名），否则每行一个值，读成「单列字段名」这一列。常量写成 {{名字}}，或用环境变量 %名字%。",
+        "en": "The code is saved as a batch file and run by cmd.exe in the project folder; write it as in a "
+        ".bat file. What it prints is the list: when the first line has a comma or a tab it is read as CSV/TSV "
+        "(first line = column names), otherwise each line is one value of the “Single-column field name” "
+        "column. Write a constant as {{NAME}}, or use the environment variable %NAME%.",
+    },
     "listgen.hint.shell": {
         "zh_CN": "命令在项目文件夹里运行，打印的内容就是名单：第一行含逗号或制表符时按 CSV/TSV 读取（第一行是列名），"
-        "否则每行一个值，读成「单列字段名」这一列。常量写成 {{名字}}，或用环境变量 $名字（Windows 为 %名字%）。",
+        "否则每行一个值，读成「单列字段名」这一列。常量写成 {{名字}}，或用环境变量 $名字。",
         "en": "The command runs in the project folder and what it prints is the list: when the "
         "first line has a comma or a tab it is read as CSV/TSV (first line = column names), "
         "otherwise each line is one value of the “Single-column field name” column. Write a "
-        "constant as {{NAME}}, or use the environment variable $NAME (%NAME% on Windows).",
+        "constant as {{NAME}}, or use the environment variable $NAME.",
     },
     "listgen.placeholder.python": {
         "zh_CN": "# 例如：把 DATA_ROOT 下的 sub-* 文件夹读成名单\n"
@@ -2603,6 +2638,18 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "names = sorted(p.name for p in root.glob(\"sub-*\") if p.is_dir())\n"
         "df = pd.DataFrame({{\"easyqcid\": names}})\n"
         "df[\"t1_path\"] = [str(root / n / \"anat\" / f\"{{n}}_T1w.nii.gz\") for n in names]",
+    },
+    "listgen.placeholder.shell.windows": {
+        "zh_CN": "rem 例如：每个文件夹一行\n"
+        "dir /b /ad \"{{DATA_ROOT}}\"\n\n"
+        "rem 或者打印 CSV（第一行是列名）\n"
+        "rem echo easyqcid,folder\n"
+        "rem for /f \"delims=\" %%i in ('dir /b /ad \"{{DATA_ROOT}}\"') do echo %%i,{{DATA_ROOT}}\\%%i",
+        "en": "rem For example: one folder per line\n"
+        "dir /b /ad \"{{DATA_ROOT}}\"\n\n"
+        "rem or print CSV (first line = column names)\n"
+        "rem echo easyqcid,folder\n"
+        "rem for /f \"delims=\" %%i in ('dir /b /ad \"{{DATA_ROOT}}\"') do echo %%i,{{DATA_ROOT}}\\%%i",
     },
     "listgen.placeholder.shell": {
         "zh_CN": "# 例如：每行一个编号\n"
@@ -2756,10 +2803,24 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "example ls {{DATA_ROOT}}. The code runs on your computer with EasyQC’s rights, so run only "
         "code you trust.",
     },
+    "help.listcode.code.windows": {
+        "zh_CN": "用 Python 或批处理代码生成名单。Python：给 df 赋一个表格，例如 "
+        "df = pd.DataFrame({{\"easyqcid\": [\"sub-01\", \"sub-02\"]}})。批处理：打印名单，例如 "
+        "dir /b {{DATA_ROOT}}。运行在你的电脑上、拥有和 EasyQC 相同的权限，只运行你信任的代码。",
+        "en": "Builds the list with Python or batch code. Python: assign a table to df, for example "
+        "df = pd.DataFrame({{\"easyqcid\": [\"sub-01\", \"sub-02\"]}}). Batch: print the list, for "
+        "example dir /b {{DATA_ROOT}}. The code runs on your computer with EasyQC’s rights, so run only "
+        "code you trust.",
+    },
     "help.import.code_language": {
         "zh_CN": "选择代码语言。两种语言各自保留编辑框里的代码，切换不会丢失。例如先用 Shell 试 ls，再换成 Python 加列。",
         "en": "Chooses the code language. Each language keeps its own code, so switching loses "
         "nothing; for example, try ls in Shell, then switch to Python to add columns.",
+    },
+    "help.import.code_language.windows": {
+        "zh_CN": "选择代码语言。两种语言各自保留编辑框里的代码，切换不会丢失。例如先用批处理试 dir /b，再换成 Python 加列。",
+        "en": "Chooses the code language. Each language keeps its own code, so switching loses "
+        "nothing; for example, try dir /b in a batch file, then switch to Python to add columns.",
     },
     "help.import.code_window": {
         "zh_CN": "在独立的大窗口中编辑同一段代码并查看输出，适合较长的代码。两处内容始终一致，例如在大窗口改一行，页面上同时改变。",
@@ -2777,9 +2838,15 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "help.listcode.constants": {
         "zh_CN": "在光标处插入本项目的常量：Python 中是 const[\"DATA_ROOT\"]，Shell 中是 {{DATA_ROOT}}。"
-        "Shell 里也可以用环境变量 $DATA_ROOT（Windows 为 %DATA_ROOT%）。",
+        "Shell 里也可以用环境变量 $DATA_ROOT。",
         "en": "Inserts a project constant at the cursor: const[\"DATA_ROOT\"] in Python, {{DATA_ROOT}} in "
-        "Shell. In Shell you can also use the environment variable $DATA_ROOT (%DATA_ROOT% on Windows).",
+        "Shell. In Shell you can also use the environment variable $DATA_ROOT.",
+    },
+    "help.listcode.constants.windows": {
+        "zh_CN": "在光标处插入本项目的常量：Python 中是 const[\"DATA_ROOT\"]，批处理中是 {{DATA_ROOT}}。"
+        "批处理里也可以用环境变量 %DATA_ROOT%。",
+        "en": "Inserts a project constant at the cursor: const[\"DATA_ROOT\"] in Python, {{DATA_ROOT}} in a "
+        "batch file. There you can also use the environment variable %DATA_ROOT%.",
     },
 }
 
@@ -4687,7 +4754,7 @@ _EMPTY_COMMAND_COLUMNS_RE = re.compile(
 _DIRECT_SHELL_WARNING_RE = re.compile(
     r"直接执行不支持 Shell 分隔符 "
     r"(?P<separators>(?:「[;&|]」|「换行」)(?:、(?:「[;&|]」|「换行」))*)"
-    r"：多命令请改用 MULTICMD 与 ;\| 分隔，或切换为 Shell 解释器"
+    r"：多命令请改用 MULTICMD 与 ;\| 分隔，或改用 Shell 或批处理执行"
     r"（该字符放入引号内可作普通字符）"
 )
 _FORMULA_VALID_RE = re.compile(
@@ -4812,6 +4879,17 @@ def system_language() -> str:
 _TRANSLATED_EVENTS = frozenset({QEvent.Type.Paint, QEvent.Type.Show})
 
 
+def _message(key: str, language: str) -> str:
+    """The text of ``key``; on Windows that of ``key.windows`` where there is one.
+
+    What Linux and macOS run with the Shell is a batch file there, with a name,
+    a way to write it and examples of its own.
+    """
+
+    message = MESSAGES.get(f"{key}.windows") if platform.system() == "Windows" else None
+    return (message or MESSAGES[key])[language]
+
+
 class LanguageController(QObject):
     """Own the effective Qt language, persistence and presentation bindings."""
 
@@ -4862,7 +4940,7 @@ class LanguageController(QObject):
 
     def tr(self, key: str, **values: Any) -> str:
         try:
-            localized = MESSAGES[key][self._language]
+            localized = _message(key, self._language)
         except KeyError as exc:
             raise KeyError(f"Unknown EasyQC translation key: {key}") from exc
         return _format_message(localized, values)
@@ -4967,7 +5045,7 @@ class LanguageController(QObject):
             )
             return (
                 f"Direct execution does not interpret Shell separators {separators}. "
-                "Use separate command groups, MULTICMD with ;|, or Shell execution. "
+                "Use separate command groups, MULTICMD with ;|, or Shell (batch file) execution. "
                 "Quoted characters are treated as literal arguments."
             )
         empty_columns = _EMPTY_COMMAND_COLUMNS_RE.fullmatch(source)
@@ -5459,7 +5537,7 @@ class _EnglishTexts:
 
     @staticmethod
     def tr(key: str, **values: Any) -> str:
-        return _format_message(MESSAGES[key]["en"], values)
+        return _format_message(_message(key, "en"), values)
 
     @staticmethod
     def list_separator() -> str:

@@ -101,7 +101,7 @@ def test_delete_last_group_focuses_add_and_retranslation_preserves_input(qtbot, 
     values = card.values()
     editor.language.set_language("en")
     assert card.values() == values
-    assert card.mode_label.text() == "Shell"
+    assert card.mode_label.text() == editor.language.tr("cross.command_mode_shell")
     assert editor.cards[0].mode_label.text() == "Direct"
     while editor.cards:
         editor._confirm_remove = lambda _card, _number: True  # answered: remove

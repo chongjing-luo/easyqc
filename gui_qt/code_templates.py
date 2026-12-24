@@ -77,7 +77,6 @@ SCOPE_INSTALLATION = "installation"
 SCOPES = (SCOPE_PROJECT, SCOPE_INSTALLATION)
 # Comes with EasyQC: loaded from the menu, never a place to save to.
 SCOPE_BUILTIN = "builtin"
-LANGUAGE_LABELS = {"python": "Python", "shell": "Shell"}
 
 
 @dataclass(frozen=True)
@@ -100,7 +99,7 @@ class CodeKind:
 
         if len(self.languages) == 1:
             return script.name
-        return f"{script.name}{separator}{LANGUAGE_LABELS[script.language]}"
+        return f"{script.name}{separator}{_tr(f'listgen.language.{script.language}')}"
 
 
 LIST_CODE_KIND = CodeKind(LIST_CODE, ("python", "shell"), "listcode")
@@ -836,7 +835,7 @@ class CodeEditor(QWidget):
         self.language_group.setExclusive(True)
         self.language_buttons: dict[str, QPushButton] = {}
         for language in self.kind.languages:
-            button = QPushButton(LANGUAGE_LABELS[language], self)
+            button = QPushButton(self)
             button.setCheckable(True)
             self.language_group.addButton(button)
             button.clicked.connect(
@@ -1012,7 +1011,7 @@ class CodeEditor(QWidget):
         script = self.loaded_template()
         parts = [self.kind.tr("window_title")]
         if len(self.kind.languages) > 1:
-            parts.append(LANGUAGE_LABELS[self._language])
+            parts.append(_tr(f"listgen.language.{self._language}"))
         if script is not None:
             parts.append(script.name)
         return " · ".join(parts)
@@ -1305,6 +1304,8 @@ class CodeEditor(QWidget):
         self.constants_button.setText(_tr("listgen.constants"))
         self.stop_button.setText(_tr("listgen.stop"))
         self.language_track.setAccessibleName(_tr("listgen.language"))
+        for language, button in self.language_buttons.items():
+            button.setText(_tr(f"listgen.language.{language}"))
         self.code_edit.setAccessibleName(self.kind.tr("code"))
         self.output_edit.setAccessibleName(_tr("listgen.output"))
         self._retranslate_language_texts()
@@ -1318,7 +1319,6 @@ __all__ = [
     "CodeTemplatesDialog",
     "CodeTemplatesPanel",
     "CodeWindow",
-    "LANGUAGE_LABELS",
     "LIST_CODE_KIND",
     "SCOPE_INSTALLATION",
     "SCOPE_PROJECT",
