@@ -2401,6 +2401,8 @@ def test_read_module_file_reads_without_importing(tmp_path) -> None:
         "[]",
         '"text"',
         "not json; at all",
+        '{"constants": {}}',
+        '{"module": {"label": "no name"}}',
     ],
 )
 def test_read_module_file_reports_malformed_files_as_import_does(
@@ -2420,8 +2422,21 @@ def test_read_module_file_reports_malformed_files_as_import_does(
     assert type(import_info.value) is type(read_info.value)
     assert str(import_info.value) == str(read_info.value)
     assert [item.to_legacy_dict() for item in service.modules()] == before
-    if content.startswith("["):
+    if content.startswith(("[", "{")):
         assert str(read_info.value) == "这个文件不是模块文件"
+
+
+def test_a_file_from_the_modules_folder_of_a_project_can_be_imported(tmp_path) -> None:
+    service, _ = _service(tmp_path)
+    stored = next((tmp_path / "easyqc_SAMPLE" / "modules").glob("*.json"))
+    record = json.loads(stored.read_text(encoding="utf-8"))
+    record["module"]["name"] = "FromFolder"
+    source = tmp_path / "FromFolder.json"
+    source.write_text(json.dumps(record), encoding="utf-8")
+
+    service.import_module_file(source)
+
+    assert [item.name for item in service.modules()] == ["example", "FromFolder"]
 
 
 def test_subjects_reject_dotted_column_names(tmp_path) -> None:

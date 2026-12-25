@@ -2308,7 +2308,10 @@ class ConfigurationService:
         """
 
         payload = FileUtils.safe_json_load(path)
-        if not isinstance(payload, dict):
+        if isinstance(payload, dict) and "name" not in payload:
+            # A file from a project's modules/ folder: the module sits inside.
+            payload = payload.get("module")
+        if not isinstance(payload, dict) or "name" not in payload:
             raise ConfigurationError("这个文件不是模块文件")
         return payload
 
