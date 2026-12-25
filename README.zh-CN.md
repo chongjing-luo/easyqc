@@ -17,14 +17,14 @@ EasyQC 是一个在本机运行的 MRI 人工视觉质控工作台。它按名�
 
 人工看图往往靠一个脚本、一张 Excel 和文件夹里的截图拼起来：路径要逐条改，评分要手工抄，几个月后说不清当时用什么参数看的。EasyQC 把这些连成一条线：
 
-- **一条命令打开所有条目。** 命令里写占位符，打开每一条时换成它自己的路径，窗口、窗宽、颜色每条都一样。
-- **一项检查一个模块。** 结构像、功能像配准、功能连接，各有各的名单、评分项和打开方式，互不影响。
-- **评分带着来历。** 每条评分连同实际运行的命令、软件版本、时间和改动记录存成一个文件，名单怎么来的也自动记进工作日志。
+- **一条命令打开所有条目。** 命令里写[占位符](docs/manual/zh-CN/05-modules.md#占位符)，打开每一条时换成它自己的路径，窗口、窗宽、颜色每条都一样。
+- **一项检查一个[模块](docs/manual/zh-CN/05-modules.md)。** 结构像、功能像配准、功能连接，各有各的[名单](docs/manual/zh-CN/05-modules.md#53-检查哪些条目)、[评分项](docs/manual/zh-CN/05-modules.md#54-评什么)和[打开方式](docs/manual/zh-CN/05-modules.md#55-命令怎样写)，互不影响。
+- **评分带着来历。** 每条评分连同实际运行的命令、[软件版本](docs/manual/zh-CN/05-modules.md#59-记下软件版本)、时间和[改动记录](docs/manual/zh-CN/07-run-qc.md#评分日志什么时候看的改过什么)存成[一个文件](docs/manual/zh-CN/09-mechanisms.md#96-评分文件里有什么)，名单怎么来的也自动记进[工作日志](docs/manual/zh-CN/09-mechanisms.md#94-工作日志记录做过什么怎么做的)。
 - **各项检查连得起来。** 结构像的评分可以带到同一名被试的功能像那一行，用来综合判断，或者让重建不合格的不再往下看。这叫[结果关联](docs/manual/zh-CN/08-results.md#85-结果关联在一行里用到另一行的数据)。
-- **几个人一起评。** 各人的评分分开保存，在结果里并排比较。
-- **数据在你手里。** 名单是 CSV，评分是 JSON，不用数据库，不联网，不上传。
+- **[几个人一起评](docs/manual/zh-CN/07-run-qc.md#77-几个人一起评)。** 各人的评分分开保存，在结果里[并排比较](docs/manual/zh-CN/08-results.md#84-比较几个评分人)。
+- **数据在你手里。** [项目是一个文件夹](docs/manual/zh-CN/03-projects-constants.md#31-项目是什么)：名单是 CSV，评分是 JSON，不用数据库，不联网，不上传。
 
-EasyQC 不自动判断图像质量，也不自己显示图像。MRIQC 等工具算出的指标可以作为名单的列导入，用来挑出要重点看的条目。
+EasyQC 不自动判断图像质量，也不自己显示图像。MRIQC 等工具算出的指标可以[作为名单的列导入](docs/manual/zh-CN/10-worked-example.md#把头动指标并进来)，用来[挑出要重点看的条目](docs/manual/zh-CN/05-modules.md#53-检查哪些条目)。
 
 ## 它怎样工作
 
@@ -32,16 +32,16 @@ EasyQC 不自动判断图像质量，也不自己显示图像。MRIQC 等工具�
 
 | 步骤 | 做什么 | 详细说明 |
 |---|---|---|
-| 1 准备 | 导入**名单**，一行一个要检查的条目；把公用的路径设成**常量** | [项目和常量](docs/manual/zh-CN/03-projects-constants.md)、[名单表格](docs/manual/zh-CN/04-lists.md) |
-| 2 配置 | 每项检查建一个**模块**：查哪些条目、评什么、用什么命令打开 | [模块配置](docs/manual/zh-CN/05-modules.md)、[查看器和案例](docs/manual/zh-CN/06-viewers.md) |
-| 3 质控 | 看图、评分、下一条 | [质控](docs/manual/zh-CN/07-run-qc.md) |
-| 4 结果 | 查漏评、比较评分人、按规则得到纳入名单、导出 | [结果表格](docs/manual/zh-CN/08-results.md) |
+| 1 准备 | 导入**名单**，一行一个要检查的条目；把公用的路径设成**常量** | [新建项目](docs/manual/zh-CN/03-projects-constants.md#32-新建打开导入)、[常量](docs/manual/zh-CN/03-projects-constants.md#34-常量)、[导入名单](docs/manual/zh-CN/04-lists.md#42-导入来源)、[用代码生成名单](docs/manual/zh-CN/04-lists.md#43-用代码生成名单) |
+| 2 配置 | 每项检查建一个**模块**：查哪些条目、评什么、用什么命令打开 | [检查哪些条目](docs/manual/zh-CN/05-modules.md#53-检查哪些条目)、[评什么](docs/manual/zh-CN/05-modules.md#54-评什么)、[命令怎样写](docs/manual/zh-CN/05-modules.md#55-命令怎样写)、[各个软件的命令](docs/manual/zh-CN/06-viewers.md) |
+| 3 质控 | 看图、评分、下一条 | [质控窗口](docs/manual/zh-CN/07-run-qc.md#72-质控窗口)、[保存的规则](docs/manual/zh-CN/07-run-qc.md#73-保存的规则)、[复查](docs/manual/zh-CN/07-run-qc.md#75-复查从名单和结果回到图像) |
+| 4 结果 | 查漏评、比较评分人、按规则得到纳入名单、导出 | [查漏评](docs/manual/zh-CN/08-results.md#83-常用操作)、[比较评分人](docs/manual/zh-CN/08-results.md#84-比较几个评分人)、[得到纳入名单](docs/manual/zh-CN/10-worked-example.md#108-得到纳入名单)、[导出](docs/manual/zh-CN/08-results.md#86-导出) |
 
-关键在第 2 步的命令。例如模块里写 `freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz`，打开条目 `002_anat01` 时，EasyQC 把 `${subjects_dir}` 换成常量、`${sub}` 换成名单里这一行的值，运行 `freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz`。你评完点“保存并下一个”，它关掉这一条，打开下一条。
+关键在第 2 步的命令。例如模块里写 `freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz`，打开条目 `002_anat01` 时，EasyQC 把 `${subjects_dir}` 换成常量、`${sub}` 换成名单里这一行的值，运行 `freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz`。你评完点“保存并下一个”，它[关掉这一条](docs/manual/zh-CN/05-modules.md#511-切换条目时关掉上一条)，打开下一条。[快速开始](docs/manual/zh-CN/02-quickstart.md)用示例数据把这四步走一遍。
 
 ## 能看什么
 
-凡是能在终端里用命令打开的，都能接进来。手册对下面这些软件从最简单的一条命令讲起，一步步加参数，每一步都有截图：
+[凡是能在终端里用命令打开的](docs/manual/zh-CN/06-viewers.md#61-几种启动写法)，都能接进来。手册对下面这些软件从最简单的一条命令讲起，一步步加参数，每一步都有截图：
 
 | 要看的 | 软件 |
 |---|---|
@@ -63,9 +63,9 @@ EasyQC 不自动判断图像质量，也不自己显示图像。MRIQC 等工具�
 | Windows 11（x86_64） | `EasyQC-<版本>-windows-x86_64-setup.exe` | 双击 |
 | macOS 13 及以上（Apple 芯片） | `EasyQC-<版本>-macos-arm64.dmg` | 拖到“应用程序” |
 
-安装包没有代码签名，第一次打开时 Windows 和 macOS 会提示，处理方法见[安装](docs/manual/zh-CN/11-install.md)。
+安装包没有代码签名，第一次打开时 Windows 和 macOS 会提示，处理方法见[安装](docs/manual/zh-CN/11-install.md#112-安装-easyqc)。升级、卸载和三个系统的差别见[11.5 节](docs/manual/zh-CN/11-install.md#115-三个系统的差别)、[11.6 节](docs/manual/zh-CN/11-install.md#116-升级数据位置和卸载)。
 
-从源码运行需要 Python 3.10 或更高版本：
+[从源码运行](docs/manual/zh-CN/11-install.md#113-从源码安装)需要 Python 3.10 或更高版本：
 
 ```bash
 git clone https://github.com/chongjing-luo/easyqc.git
@@ -74,18 +74,18 @@ cd easyqc
 ./start.sh      # Windows：python easyqc.py
 ```
 
-看图的软件要另外安装，EasyQC 不附带。
+[看图的软件](docs/manual/zh-CN/11-install.md#111-看图的软件)要另外安装，EasyQC 不附带。终端里能打开、EasyQC 里报“找不到程序”时，看[程序怎样找到](docs/manual/zh-CN/05-modules.md#57-程序怎样找到环境变量怎样传进去)。
 
 ## 示例数据
 
-手册全书用同一份示例：ISYB 数据集中五名被试的 T1 像和静息态功能像，带着 FreeSurfer、CCS 和 HCP 流程的处理结果。用它配好的项目 `easyqc_ISYB` 和数据放在一起，解压后导入就能用，里面有四个模块：
+手册全书用同一份示例：ISYB 数据集中五名被试的 T1 像和静息态功能像，带着 FreeSurfer、CCS 和 HCP 流程的[处理结果](docs/manual/zh-CN/10-worked-example.md#101-示例数据里有什么)。用它[配好的项目](docs/manual/zh-CN/10-worked-example.md#1010-对照配好的项目-isyb) `easyqc_ISYB` 和数据放在一起，解压后导入就能用，里面有四个模块：
 
 | 模块 | 检查什么 | 用什么看 |
 |---|---|---|
-| `anatomy` | 只打开 T1 原图，适合熟悉操作 | Freeview |
-| `anatprep` | 头动、颅骨剥离、皮层重建 | MRIcroGL＋Freeview |
-| `coregistrationHCP` | 功能像和皮层面的配准 | wb_view |
-| `checkSFC` | 功能连接图的质量 | wb_view |
+| [`anatomy`](docs/manual/zh-CN/06-viewers.md#62-freeview) | 只打开 T1 原图，适合熟悉操作 | Freeview |
+| [`anatprep`](docs/manual/zh-CN/10-worked-example.md#105-检查结构像anatprep) | 头动、颅骨剥离、皮层重建 | MRIcroGL＋Freeview |
+| [`coregistrationHCP`](docs/manual/zh-CN/10-worked-example.md#106-检查功能像coregistrationhcp-和-checksfc) | 功能像和皮层面的配准 | wb_view |
+| [`checkSFC`](docs/manual/zh-CN/10-worked-example.md#106-检查功能像coregistrationhcp-和-checksfc) | 功能连接图的质量 | wb_view |
 
 示例数据将另行公开，下载地址会放在这里。
 
@@ -95,7 +95,11 @@ cd easyqc
 |---|---|
 | 先弄懂它怎样工作，走一遍 | [快速开始](docs/manual/zh-CN/02-quickstart.md) |
 | 从示例数据做到纳入名单 | [完整示例](docs/manual/zh-CN/10-worked-example.md) |
+| 换成自己的数据 | [换成自己的数据](docs/manual/zh-CN/10-worked-example.md#1011-换成自己的数据) |
+| 定评分标准 | [评分标准](docs/manual/zh-CN/05-modules.md#评分标准) |
+| 几个人分工评 | [几个人一起评](docs/manual/zh-CN/07-run-qc.md#77-几个人一起评) |
 | 查某个功能、某个软件的命令 | [用户手册](docs/manual/zh-CN/README.md) |
+| 查快捷键、命令行、中英文名称 | [速查](docs/manual/zh-CN/14-reference.md) |
 | 解决一个问题 | [常见问题](docs/manual/zh-CN/12-faq.md) |
 
 这些内容软件里也有：点导航栏左下角的“说明文档”，或按 F1。

@@ -7,9 +7,9 @@ Look for what you see, and find the reason and what to do.
 | What you see | Reason | What to do |
 |---|---|---|
 | `sudo apt install EasyQC-….deb` says that it cannot find the package | apt looks for a package of that name in its sources | Put `./` in front of the file name: `sudo apt install ./EasyQC-….deb` |
-| Windows says it “protected your PC”, or macOS cannot verify the developer | The installer has no code signature | [Section 11.2](11-install.md) |
+| Windows says it “protected your PC”, or macOS cannot verify the developer | The installer has no code signature | [Section 11.2](11-install.md#112-install-easyqc) |
 | Starting from source fails because a Qt platform library is missing | Ubuntu or Debian lacks `libxcb-cursor0` | `sudo apt install libxcb-cursor0` |
-| After an upgrade the list of projects and the templates are empty | Installers use a separate data folder for every version | Copy the files from the old folder, or set `EASYQC_DATA_ROOT` ([section 11.6](11-install.md)) |
+| After an upgrade the list of projects and the templates are empty | Installers use a separate data folder for every version | Copy the files from the old folder, or set `EASYQC_DATA_ROOT` ([section 11.6](11-install.md#116-upgrade-data-folder-and-uninstall)) |
 | The interface is in another language | It follows the language of the system | “Settings › Language” |
 | Module names are almost invisible, with text and background in the same color | A problem of version 1.4.0 and earlier when the system uses dark mode | Upgrade; until then set the system to light mode |
 
@@ -32,15 +32,15 @@ Look for what you see, and find the reason and what to do.
 
 | What you see | Reason | What to do |
 |---|---|---|
-| Program not found, exit code 127 | The program is not in `PATH` | Write its full path, or add to the environment ([section 5.7](05-modules.md)) |
+| Program not found, exit code 127 | The program is not in `PATH` | Write its full path, or add to the environment ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)) |
 | It works in the terminal but not here | The terminal uses an alias, a variable without `export`, or a `module load` you ran by hand | Compare under “Settings › Environment”, “Show variables…”, and add what is missing under “Code” |
 | It opens and disappears at once | The program itself failed, often because of a missing variable or a wrong path | “Run output” in the debug window |
 | `source: not found` | Shell mode uses `/bin/sh` on Linux | Write `.` instead, or put everything into `bash -c '…'` |
-| Files such as `/bin/fslhd`, beginning with `/bin/`, are not found | Variables such as `FSLDIR` are not set | Way 2 or 4 of [section 5.7](05-modules.md) |
+| Files such as `/bin/fslhd`, beginning with `/bin/`, are not found | Variables such as `FSLDIR` are not set | Way 2 or 4 of [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment) |
 | A message names an empty column | The value is missing in the list | Add it, or rate the item anyway |
 | The path is cut at a space | Quotes are missing | `"${subjects_dir}/${sub}/…"` |
 | `$HOME`, `\|` and `&&` do nothing | The command group is in Direct mode | Change it to Shell; on Windows to Batch (cmd), where variables are written `%name%` |
-| The old window stays when you go on | The option to close viewers is off, or the program was started through `open -a` or `xdg-open` | [Section 5.11](05-modules.md) |
+| The old window stays when you go on | The option to close viewers is off, or the program was started through `open -a` or `xdg-open` | [Section 5.11](05-modules.md#511-close-the-previous-item) |
 | The image is too white or too dark in Freeview | The display range `grayscale` does not fit | [Section 6.2](06-viewers.md#a-tip-the-image-is-too-white-or-too-dark) |
 | A scene of wb_view opens without images | The new scene and the template are not at the same folder depth | [Section 6.5](06-viewers.md#65-connectome-workbench-wb_view) |
 | Only the first subject is colored in wb_view, all others are gray | The colors were stored in the image file of that subject and not in the scene | Make the template again and check “Add modified palette color mapping to scene” when you save the scene ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)) |
@@ -78,9 +78,9 @@ Look for what you see, and find the reason and what to do.
 | The window is read-only and does not save | “Read only” is checked, there is no rater, or you opened an earlier record | Follow the line at the top of the window |
 | `Rating schema differs from the current module` | The rating items of the module have changed a lot | Open it from “Existing QC records”, or change the options back |
 | Old scores are gray buttons | The value is no longer among the options | Choose a present value and save, or add the old option again |
-| “Not saved: this item was already saved in another window” | The same rater rated the item in two places | Compare both and choose one ([section 7.3](07-run-qc.md)) |
+| “Not saved: this item was already saved in another window” | The same rater rated the item in two places | Compare both and choose one ([section 7.3](07-run-qc.md#73-how-ratings-are-saved)) |
 | “Another EasyQC is writing ratings of this project” | It was not its turn within 3 seconds | Save again; if it happens often, check the speed of the network drive |
-| You want an earlier score back | It was changed | Open “Rating history” of the item; it has the values before and after every change ([section 7.3](07-run-qc.md)) |
+| You want an earlier score back | It was changed | Open “Rating history” of the item; it has the values before and after every change ([section 7.3](07-run-qc.md#73-how-ratings-are-saved)) |
 | The times of opening and leaving are not in the rating file yet | The disk is full, you may not write there, or another program uses the file | No rating is lost. Solve the problem; the times are written when you leave the item or close the window |
 | `leave` is empty in the rating history | You have not left the item since the save, or EasyQC ended unexpectedly | Nothing; all saved ratings are there |
 | Some items are missing in the queue | The filter of the module leaves them out | “View list” on the module page |
@@ -105,10 +105,10 @@ Look for what you see, and find the reason and what to do.
 | A project cannot be imported | You chose the wrong folder, or `settings_*.json` is missing, damaged or there more than once | Choose the folder `easyqc_<project name>` itself; restore the file from a backup |
 | Project settings must use schema_version 3 | The project was made by a very old version | Convert it as described in [migrating old projects](../../migration.md) (in Chinese); a backup is made first |
 | “The project settings were changed before this save began” | Another EasyQC or another program changed the file | Press Ctrl+R to read it again, then repeat the change |
-| Images do not open on another computer | The constants still hold the paths of the old one | Change the constants. If data and project move together, start the paths from `{project_dir}` and you never have to change them ([section 3.4](03-projects-constants.md)) |
-| Constants use each other in a circle, or `{…}` is left in a command | Constants refer to each other, or a name is misspelled | Look at “Actual value” on the page “Constants”; mistakes are orange ([section 3.4](03-projects-constants.md)) |
+| Images do not open on another computer | The constants still hold the paths of the old one | Change the constants. If data and project move together, start the paths from `{project_dir}` and you never have to change them ([section 3.4](03-projects-constants.md#34-constants)) |
+| Constants use each other in a circle, or `{…}` is left in a command | Constants refer to each other, or a name is misspelled | Look at “Actual value” on the page “Constants”; mistakes are orange ([section 3.4](03-projects-constants.md#34-constants)) |
 | Another account cannot write to a shared project | The permissions of the folder | `chmod -R g+rw easyqc_<project name>` |
 
 ## 12.7 Reporting a problem
 
-When you open an issue on GitHub, state the version of EasyQC (`--version`), your system, what you did and what you saw, and attach the log of that day ([section 9.9](09-mechanisms.md) says where it is). Before you send them, check logs and screenshots for paths and identifiers that must not become public.
+When you open an issue on GitHub, state the version of EasyQC (`--version`), your system, what you did and what you saw, and attach the log of that day ([section 9.9](09-mechanisms.md#99-logs-size-and-speed) says where it is). Before you send them, check logs and screenshots for paths and identifiers that must not become public.

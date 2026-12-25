@@ -78,7 +78,7 @@ The main constants of ISYB:
 | `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | masks and surfaces in Freeview |
 | `hcp_dir` | `{data_dir}/HCP_DIR` | the two wb_view modules |
 | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL` | the full path of the program, which starts without any environment variable |
-| `TEMPLATE_SCENE`, `TEMPLATE_SFC` | `{hcp_dir}/001/MNINonLinear/Results/rest/template.scene` and similar | the scene templates of wb_view ([section 6.5](06-viewers.md)) |
+| `TEMPLATE_SCENE`, `TEMPLATE_SFC` | `{hcp_dir}/001/MNINonLinear/Results/rest/template.scene` and similar | the scene templates of wb_view ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)) |
 
 ### Constants inside constants
 
@@ -121,19 +121,19 @@ After a change, images opened from then on use the new value. Ratings that are a
 
 The paths of programs on your computer are often needed in every project. Choose “Save as template” in a row, or add them under “Settings › Constant templates”. In another project choose “Add from template” to copy one; you can change its name and value on the way. The copy and the template do not affect each other.
 
-List code ([section 4.3](04-lists.md)) and the Python code for new columns ([section 4.8](04-lists.md)) can use constants too, as `const["subjects_dir"]`.
+List code ([section 4.3](04-lists.md#43-build-the-list-with-code)) and the Python code for new columns ([section 4.8](04-lists.md#48-python-for-new-columns)) can use constants too, as `const["subjects_dir"]`.
 
 ## 3.5 Several people in one project
 
 The project folder can be on a shared drive, and several people can have it open:
 
 - Everyone uses their own rater name. The rating files are kept apart and do not affect each other. If two people save at the same moment, one save waits, usually for less than a second.
-- Two people should not rate the same module under one rater name, because there is only one rating file per item. If it happens, EasyQC notices that the file was changed elsewhere and asks which version to keep ([section 7.3](07-run-qc.md)).
+- Two people should not rate the same module under one rater name, because there is only one rating file per item. If it happens, EasyQC notices that the file was changed elsewhere and asks which version to keep ([section 7.3](07-run-qc.md#73-how-ratings-are-saved)).
 - Press Ctrl+R to see new ratings of others and changes to the list.
 - If two people change the list or the settings at the same time, the second one gets a message and nothing is changed. Read the project again and repeat the change.
 - If the people have different accounts on the system, put the accounts into one group and give the group write access to the folder, for example with `chmod -R g+rw easyqc_<project name>`.
 
-[Section 7.7](07-run-qc.md) explains how to divide the ratings among several people.
+[Section 7.7](07-run-qc.md#77-several-raters) explains how to divide the ratings among several people.
 
 ## 3.6 Back up, move and share
 
@@ -146,4 +146,4 @@ The project folder can be on a shared drive, and several people can have it open
 3. Correct the paths on the page “Constants”. This is not needed if you copied the data together with the project and the paths start from `{project_dir}` ([section 3.4](#34-constants)).
 4. Check that the programs used by the modules are installed there. In the debug window of a module you can select an item, look at “Expanded command” and choose “Run”.
 
-To share only how you check something, you do not need the whole project: export the module ([section 5.10](05-modules.md)).
+To share only how you check something, you do not need the whole project: export the module ([section 5.10](05-modules.md#510-save-and-reuse)).

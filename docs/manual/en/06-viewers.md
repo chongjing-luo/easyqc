@@ -29,7 +29,7 @@ The same program can be started in several ways. Here they are for opening one i
 
 | Way | Command | Execution mode | Notes |
 | --- | --- | --- | --- |
-| Program name | `freeview -v ${img}` | Direct | The shortest. The program is found through the settings of your terminal ([section 5.7](05-modules.md)) |
+| Program name | `freeview -v ${img}` | Direct | The shortest. The program is found through the settings of your terminal ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)) |
 | Full path | `/opt/workbench/bin_linux64/wb_view ${img}` | Direct | Depends on no settings and is always this version |
 | Path in a constant | `${mricrogl_dir} ${img}` | Direct | The same, and on another computer you change only the constant. **Recommended** |
 | Set up the environment first | `export FREESURFER_HOME=… && export PATH=… && freeview -v ${img}` | Shell | For programs that need other variables, and for modules you give away |
@@ -48,7 +48,7 @@ To write a new command, first get it to work for one image in the terminal. Then
 
 ## 6.2 Freeview
 
-Freeview comes with FreeSurfer. It is good at drawing surfaces on slices and also shows them in 3D. `FREESURFER_HOME` and `PATH` must be set ([section 5.7](05-modules.md)). There is no official version for Windows.
+Freeview comes with FreeSurfer. It is good at drawing surfaces on slices and also shows them in 3D. `FREESURFER_HOME` and `PATH` must be set ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)). There is no official version for Windows.
 
 A command has the form `freeview [window options] -v volume:option:option … -f surface:option:option …`. **Options follow the file after a colon**, without spaces.
 
@@ -204,7 +204,7 @@ ${mricrogl_dir} "${bids_dir}/${path2file}/${filename}"
 
 ![MRIcroGL with the raw T1 image](../images/view-mricrogl-1.png)
 
-For a single image the file is enough. From step 2 on, a script controls the overlay, the colors and the window. Choose “Temporary script” as the execution mode and Python as the language, enter `${mricrogl_dir}` under “Run with” and write the script into the field. EasyQC stores it in a temporary file and hands it to MRIcroGL ([section 5.6](05-modules.md)).
+For a single image the file is enough. From step 2 on, a script controls the overlay, the colors and the window. Choose “Temporary script” as the execution mode and Python as the language, enter `${mricrogl_dir}` under “Run with” and write the script into the field. EasyQC stores it in a temporary file and hands it to MRIcroGL ([section 5.6](05-modules.md#56-four-ways-to-run)).
 
 ### Step 2: add the mask
 
@@ -677,7 +677,7 @@ ${browser} --new-window "${reports_dir}/${easyqcid}.html"
 
 The reports refer to their figures by relative paths, so keep the HTML file together with the folder `figures` beside it. Reports on a web server open the same way; write the address instead of the path, for example `${browser} --new-window "https://…/sub-${sub}.html"`.
 
-The file `group_T1w.tsv` of MRIQC holds the metrics of every item. Merge it into the list ([section 4.5](04-lists.md)) and use the metrics to filter the items that need a closer look.
+The file `group_T1w.tsv` of MRIQC holds the metrics of every item. Merge it into the list ([section 4.5](04-lists.md#45-write-to-the-master-qc-list)) and use the metrics to filter the items that need a closer look.
 
 ## 6.10 conda environments and Docker
 
@@ -698,7 +698,7 @@ which mriqc          # /home/me/miniconda3/envs/mriqc/bin/mriqc
 
 Your own scripts work the same way: `/home/me/miniconda3/envs/qc/bin/python /home/me/scripts/plot_fd.py "${confounds}"`. A script can draw a figure and open a window, and EasyQC treats it like any viewer.
 
-The conda environment of FSL is an exception. `conda run` does not set `FSLDIR`, so its command-line tools still need way 2 of [section 5.7](05-modules.md).
+The conda environment of FSL is an exception. `conda run` does not set `FSLDIR`, so its command-line tools still need way 2 of [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment).
 
 ### Process this item with a program in Docker
 
@@ -733,18 +733,18 @@ apptainer exec -B ${bids_dir}:/data:ro /opt/images/freesurfer.sif freeview -v "/
 
 | What you see | Look here first |
 | --- | --- |
-| Program not found, exit code 127 | Write the full path of the program, or add to the environment as in [section 5.7](05-modules.md) |
+| Program not found, exit code 127 | Write the full path of the program, or add to the environment as in [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment) |
 | It opens and disappears at once | “Run output” in the debug window. Often a variable such as `FREESURFER_HOME` is missing |
 | It opens but cannot find a file | The path in “Expanded command”, piece by piece. Is the constant right? Is the column right for this item? |
 | The path is cut at a space | Put double quotes around the whole path |
 | `source: not found` | Write `.` instead, or use `bash -c '…'` |
-| The scene opens without images | The new scene and the template are not at the same folder depth (section 6.5) |
+| The scene opens without images | The new scene and the template are not at the same folder depth ([section 6.5](#65-connectome-workbench-wb_view)) |
 | The old window stays when you go on | Check “Close viewers managed by EasyQC before relaunching”, and do not start the program through `open` or `xdg-open` |
 | The window is closed, but the container still runs | Add `--init` to `docker run` |
 
 ## 6.12 Plots from your own code
 
-If there is no check image, let the module run a few lines of code that draw one. Choose “Temporary script” and a language ([section 5.6](05-modules.md)). The three scripts below do the same: they read the head motion file `rest_mc.1D` of ISYB, with one row per time point, three columns of rotation and three of translation, and draw the curves so that you see sudden jumps.
+If there is no check image, let the module run a few lines of code that draw one. Choose “Temporary script” and a language ([section 5.6](05-modules.md#56-four-ways-to-run)). The three scripts below do the same: they read the head motion file `rest_mc.1D` of ISYB, with one row per time point, three columns of rotation and three of translation, and draw the curves so that you see sudden jumps.
 
 ![Two rows of curves: rotation above, translation below](../images/view-plot.png)
 

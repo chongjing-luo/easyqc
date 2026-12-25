@@ -74,7 +74,7 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 
 `{project_dir}` 代表项目所在的文件夹 `/data/ISYB/easyqc_demo`，它的上一级就是数据目录。“实际值”一栏应当显示 `/data/ISYB/BIDS` 等。数据不和项目放在一起时，`data_dir` 直接填完整路径。
 
-命令里只写常量名。以后数据搬家，只改 `data_dir`（[3.4 节](03-projects-constants.md)）。
+命令里只写常量名。以后数据搬家，只改 `data_dir`（[3.4 节](03-projects-constants.md#34-常量)）。
 
 ## 10.4 生成名单
 
@@ -101,7 +101,7 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 
 ![用内置模板从 BIDS 生成名单](images/example-list.png)
 
-每一列都有用处：`easyqcid` 是编号；`mod` 用来筛选；`sub`、`moddir`、`path2file`、`filename` 用来拼路径。数据不按 BIDS 存放、目录规则特殊时，自己写几行代码（[4.3 节](04-lists.md)）。
+每一列都有用处：`easyqcid` 是编号；`mod` 用来筛选；`sub`、`moddir`、`path2file`、`filename` 用来拼路径。数据不按 BIDS 存放、目录规则特殊时，自己写几行代码（[4.3 节](04-lists.md#43-用代码生成名单)）。
 
 ### 把头动指标并进来
 
@@ -223,7 +223,7 @@ sed "s/001_rest01/${easyqcid}/g" "${TEMPLATE_SFC}" > "$SCENE" &&
 
 先看有没有漏评：筛选 `mod` 等于 `func`，看五列评分有没有空的。
 
-再把 10.2 节定下的规则写成公式。点“新增列”，列名 `final`，选“高级公式”：
+再把 [10.2 节](#102-先想清楚查什么怎样算合格)定下的规则写成公式。点“新增列”，列名 `final`，选“高级公式”：
 
 ```text
 IF([mod] <> "func", BLANK(),
@@ -269,7 +269,7 @@ IF([mod] <> "func", BLANK(),
 
 4. 相差 2 分以上的一起重看，把结论写进工作日志，标准有歧义的地方改清楚。
 
-条目多时，用“新增列 › 评分者分配”把任务随机分给几个人（[7.7 节](07-run-qc.md)）。
+条目多时，用“新增列 › 评分者分配”把任务随机分给几个人（[7.7 节](07-run-qc.md#77-几个人一起评)）。
 
 ## 10.10 对照配好的项目 ISYB
 
@@ -294,4 +294,4 @@ IF([mod] <> "func", BLANK(),
 | 评分标准 | 正式开始前，先用 20 条左右试评、讨论，定下来以后不再改 |
 | 最终规则 | 公式里的列名和阈值 |
 
-模块可以从 `demo` 或 `easyqc_ISYB` 导出，再导入自己的项目（[5.10 节](05-modules.md)），不必重新配置。
+模块可以从 `demo` 或 `easyqc_ISYB` 导出，再导入自己的项目（[5.10 节](05-modules.md#510-保存和复用)），不必重新配置。

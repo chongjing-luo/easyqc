@@ -6,9 +6,9 @@
 |---|---|---|
 | QC modules | “Start QC” in the row of a module | the first item of the queue the first time, later the item where you stopped |
 | Master QC list, QC results | Right-click a row, “Open QC page” or “Open QC page and execute command” | that item |
-| Command line | `easyqc project module rater easyqcid` ([section 11.4](11-install.md)) | the item you name |
+| Command line | `easyqc project module rater easyqcid` ([section 11.4](11-install.md#114-start)) | the item you name |
 
-At the start, EasyQC builds the queue from the current list with the filter and order of the module ([section 5.3](05-modules.md)) and opens the images of the current item. If you do not want images to open by themselves, clear “Open the current item's viewer when QC starts” under “Settings › QC window”; they then open when you double-click an item in the queue.
+At the start, EasyQC builds the queue from the current list with the filter and order of the module ([section 5.3](05-modules.md#53-which-items-to-check)) and opens the images of the current item. If you do not want images to open by themselves, clear “Open the current item's viewer when QC starts” under “Settings › QC window”; they then open when you double-click an item in the queue.
 
 If the module has no rater, you are asked first: enter one, which is saved in the module so that you are not asked again, or choose “Open read-only”.
 
@@ -79,7 +79,7 @@ The latest entry is at the top. The text looks like code and does not change wit
 | It crashed while you were looking, without a save | This visit is missing, earlier ones are there |
 | Rated with version 1.4.0 or earlier | Recording starts at the next visit. At the first change, the original scores and the time they were saved are recorded |
 
-`duration` is the time from entering to leaving and includes everything you did in between. [Section 9.6](09-mechanisms.md) shows how to compute rating times from the history.
+`duration` is the time from entering to leaving and includes everything you did in between. [Section 9.6](09-mechanisms.md#96-what-is-in-a-rating-file) shows how to compute rating times from the history.
 
 ### Rating in several windows at once
 
@@ -103,7 +103,7 @@ Right-click a row in the Master QC list, the QC results or the queue:
 | Open QC page and execute command | The same, and opens the images | The same |
 | Existing QC records | The module **as it was when the rating was saved**, with its rating items and command | To see why an item was rated this way. It opens read-only; clear “Read only” to change it |
 | Execute command only | The command of the module as it is now | To look without rating, or to compare several items |
-| Rating history | — | To see when the item was rated and what was changed ([section 7.3](07-run-qc.md)) |
+| Rating history | — | To see when the item was rated and what was changed ([section 7.3](#73-how-ratings-are-saved)) |
 | Debug commands | — | To find a problem with the command |
 | Write journal entry… | — | To note something and link it to this item |
 
@@ -124,7 +124,7 @@ These menus also show the items and ratings behind the columns of a result assoc
 | Exit code | Usually means |
 |---|---|
 | 0 | Ended normally |
-| 127 | Program not found ([section 5.7](05-modules.md)) |
+| 127 | Program not found ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)) |
 | 126 | Found, but not allowed to run |
 | others | An error of the program itself; see “Run output” |
 
@@ -163,4 +163,4 @@ If items are added later, filter for an empty `rater`, open the rater assignment
 
 ### The same criteria for everyone
 
-First rate the same small batch together, compare it on the results page ([section 8.4](08-results.md)), discuss the differences and write the criteria down. Then divide the rest. Do not look at each other's results while rating, unless that is part of the plan.
+First rate the same small batch together, compare it on the results page ([section 8.4](08-results.md#84-compare-raters)), discuss the differences and write the criteria down. Then divide the rest. Do not look at each other's results while rating, unless that is part of the plan.

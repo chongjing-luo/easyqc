@@ -57,7 +57,7 @@ Scores are stored as **text** (`"3"`). In formulas turn them into numbers with `
 
 ## 8.3 Common tasks
 
-Filtering, sorting, choosing columns, new columns and export work as in the Master QC list ([section 4.6](04-lists.md)).
+Filtering, sorting, choosing columns, new columns and export work as in the Master QC list ([section 4.6](04-lists.md#46-filter-sort-and-choose-columns)).
 
 | You want to know | Do this |
 |---|---|
@@ -65,7 +65,7 @@ Filtering, sorting, choosing columns, new columns and export work as in the Mast
 | what needs a second look | filter `anatprep.rater1.tag1` equals `True` |
 | where the reconstruction failed | filter `anatprep.rater1.score3` is one of `0`, `1` |
 | how much each rater has done | the progress table on the project page, or filter the long view by `module_name` and `rater` and read the number of rows |
-| which data to use in the end | “New column › Conditional value”, or the formula `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`. For a decision from several items see [section 10.8](10-worked-example.md) |
+| which data to use in the end | “New column › Conditional value”, or the formula `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`. For a decision from several items see [section 10.8](10-worked-example.md#108-get-the-inclusion-list) |
 
 A new column is written to the Master QC list and keeps the ratings of that moment. After the ratings change, check “Overwrite existing column” and create it again.
 
@@ -75,7 +75,7 @@ A new column is written to the Master QC list and keeps the ratings of that mome
 df["diff"] = df["anatprep_r1.rater1.score3"].astype(float) - df["anatprep_r2.rater2.score3"].astype(float)
 ```
 
-Right-click a row to return to the images, open the rating as it was, or see its rating history ([section 7.5](07-run-qc.md)).
+Right-click a row to return to the images, open the rating as it was, or see its rating history ([section 7.5](07-run-qc.md#75-review-from-the-tables-back-to-the-images)).
 
 ## 8.4 Compare raters
 

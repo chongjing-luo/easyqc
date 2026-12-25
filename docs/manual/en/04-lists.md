@@ -131,8 +131,8 @@ After reading, the window “Import draft” shows all rows. The buttons there o
 
 | Action | Purpose |
 |---|---|
-| Filter, Sort, Columns | change only what is shown (section 4.6) |
-| New column | computes a column from others with a formula or Python (section 4.7) |
+| Filter, Sort, Columns | change only what is shown ([section 4.6](#46-filter-sort-and-choose-columns)) |
+| New column | computes a column from others with a formula or Python ([section 4.7](#47-new-columns)) |
 | Rename column, Delete columns, Delete rows, Add blank row | tidy the draft |
 
 Some common steps, for a folder import that gave `sub-001_T1w.nii.gz` and `sub-001/anat`:
@@ -218,8 +218,8 @@ A new column is computed from existing ones (Ctrl+Shift+D). Enter its name at th
 |---|---|
 | Quick templates | common formulas from a form, see below |
 | Advanced formula | 41 functions, written much as in Excel, see [chapter 13](13-formula.md). Example: `IF([mod] = "func", "registration", "surfaces")` |
-| Python | what a formula cannot do, such as statistics per group (section 4.8) |
-| Rater assignment | dividing the items at random and evenly among several people ([section 7.7](07-run-qc.md)) |
+| Python | what a formula cannot do, such as statistics per group ([section 4.8](#48-python-for-new-columns)) |
+| Rater assignment | dividing the items at random and evenly among several people ([section 7.7](07-run-qc.md#77-several-raters)) |
 
 Choose a quick template, fill it in and choose “Generate formula”. You can edit the formula afterwards:
 
@@ -268,7 +268,7 @@ df["fd_z"] = df.groupby("site")["fd_mean"].transform(lambda x: (x - x.mean()) / 
 - You can add and change columns. You cannot add or delete rows, delete columns or change `easyqcid`; in an import draft these limits do not apply.
 - Every run starts from the current table, so changes do not add up.
 - “Insert constant” and “Insert column” put a name at the cursor; the columns include those of the QC results.
-- Keep code that you use often with “Save as template…”, for this project or for all projects on this computer, as in section 4.3.
+- Keep code that you use often with “Save as template…”, for this project or for all projects on this computer, as in [section 4.3](#43-build-the-list-with-code).
 - Code that was applied goes into the work journal in full.
 
 ## 4.9 Change the list itself
@@ -298,7 +298,7 @@ All of them ask first and are recorded in the work journal. Deleting rows or col
 | Debug commands | Opens the debug window of the module at this item |
 | Write journal entry… | Writes a journal entry about this item |
 
-[Section 7.5](07-run-qc.md) has the details.
+[Section 7.5](07-run-qc.md#75-review-from-the-tables-back-to-the-images) has the details.
 
 ## 4.11 Size
 

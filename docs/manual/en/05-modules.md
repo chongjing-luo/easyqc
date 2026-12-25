@@ -22,7 +22,7 @@ All modules are on the left, each with its label, name and rater, and with “St
 |---|---|
 | New module (Ctrl+Shift+N) | Starts from nothing |
 | Import module (Ctrl+Shift+I) | Adds a module from a JSON file: one that somebody exported, or one from the folder `modules/` of another project |
-| Add from template | Copies a module template of this computer (section 5.10) |
+| Add from template | Copies a module template of this computer ([section 5.10](#510-save-and-reuse)) |
 | Delete module, Export module (Ctrl+E), Move up, Move down | Act on the selected module. Deleting a module does not delete its rating files |
 | Drag a row | Changes the order; a blue line shows where the module will land, and the order is saved when you let go |
 
@@ -36,14 +36,14 @@ All modules are on the left, each with its label, name and rater, and with “St
 
 ## 5.3 Which items to check
 
-Without a filter, a module checks every item of the list. Choose “Set filter” to add conditions, written as in the filter of a table ([section 4.6](04-lists.md)).
+Without a filter, a module checks every item of the list. Choose “Set filter” to add conditions, written as in the filter of a table ([section 4.6](04-lists.md#46-filter-sort-and-choose-columns)).
 
 | You want to check | Condition |
 |---|---|
 | structural images only | `mod` equals `anat` |
 | functional images only | `mod` equals `func` |
 | items with much head motion | `fd_mean` is greater than `0.5` (import the metrics of MRIQC into the list first) |
-| the items assigned to you | `rater` contains `rater1` ([section 7.7](07-run-qc.md)) |
+| the items assigned to you | `rater` contains `rater1` ([section 7.7](07-run-qc.md#77-several-raters)) |
 | functional images whose structural image was rated and passed | ratings brought over by a result association, for example `fsrecon` is one of `2`, `3` ([section 8.5](08-results.md#85-result-associations-use-data-from-another-row)) |
 
 - The filter is applied to **the list as it is at that moment**, every time you start QC. New items of the list are included.
@@ -59,7 +59,7 @@ Choose “Set order” and one of three:
 |---|---|---|
 | As in the list | The order of the Master QC list (default) | most work |
 | Random | Shuffles the items | avoiding effects of order, for example when items of one site or group follow each other and you get used to them |
-| Sort by columns | Sorts by one or more columns or by a formula, as in a table ([section 4.6](04-lists.md)) | looking at strong motion first, or site by site |
+| Sort by columns | Sorts by one or more columns or by a formula, as in a table ([section 4.6](04-lists.md#46-filter-sort-and-choose-columns)) | looking at strong motion first, or site by site |
 
 - **A random order stays the same** when you close the window, change the computer or change the rater. You can stop and go on, and several raters see the same order. “Shuffle again” gives another one.
 - If items are added to the list later, they are inserted at random places; the others keep their order.
@@ -81,7 +81,7 @@ Each rating item is a row of buttons in the QC window, of which you choose one. 
 | `Poor,Fair,Good` | Poor, Fair, Good | Category |
 | `Pass,Fail` | Pass, Fail | Category |
 
-EasyQC works out the “Type” from the options and shows it at the right. If all options are numbers, the item is a **number** and can be compared and averaged. Otherwise it is a **category**, and you can only ask whether it is one of the options. The type matters when you create a column from ratings ([section 4.7](04-lists.md)).
+EasyQC works out the “Type” from the options and shows it at the right. If all options are numbers, the item is a **number** and can be compared and averaged. Otherwise it is a **category**, and you can only ask whether it is one of the options. The type matters when you create a column from ratings ([section 4.7](04-lists.md#47-new-columns)).
 
 Every row begins with “Not rated”, which clears the score. The items are stored in their order as `score1`, `score2` and so on, so **do not change the order of rating items once you have rated some**; add new ones at the end. An item can have up to 1000 options. Mistakes such as `5-1`, repeated or empty options are reported with their row when you save.
 
@@ -103,7 +103,7 @@ EasyQC does not prescribe criteria, but the reliability of your results depends 
 | Registration `coregistrationHCP` | completely displaced | clearly shifted, or badly displaced in places | slightly shifted in places | matches the borders of the functional image |
 | Connectivity map `quality` | no network visible | the network is barely visible; scattered patches or widespread positive correlation | the network is recognizable but broken in places | the network is clear and continuous |
 
-A shared scale lets you use one cut-off for all items: 2 or higher passes ([section 10.8](10-worked-example.md)). This is only an example. Your criteria depend on the purpose of the study and on the sample.
+A shared scale lets you use one cut-off for all items: 2 or higher passes ([section 10.8](10-worked-example.md#108-get-the-inclusion-list)). This is only an example. Your criteria depend on the purpose of the study and on the sample.
 
 To set your own criteria, we suggest that you:
 
@@ -113,7 +113,7 @@ To set your own criteria, we suggest that you:
 4. leave the criteria alone once you have started. If they have to change, make a new module instead of continuing;
 5. use scores to sort and filter, and write the reasons into tags and notes.
 
-You can keep the criteria anywhere. In the work journal they travel with the project ([section 9.4](09-mechanisms.md)).
+You can keep the criteria anywhere. In the work journal they travel with the project ([section 9.4](09-mechanisms.md#94-the-work-journal-what-was-done-and-how)).
 
 ## 5.5 How to write a command
 
@@ -125,7 +125,7 @@ Choose “Debug” in a command group and write the command in the debug window.
 
 - the value of that column in the list for this item;
 - the value of a column brought over by “Result associations”;
-- the value of a constant, after the constants have been worked out ([section 3.4](03-projects-constants.md));
+- the value of a constant, after the constants have been worked out ([section 3.4](03-projects-constants.md#34-constants));
 - the folder of this project, for `project_dir`.
 
 ```text
@@ -148,7 +148,7 @@ Without them, `/data/my study/…` would be split into two arguments.
 
 Lists often come from other people or from file names, and their values may contain special characters. In Shell mode, characters such as `;`, `|`, `&`, `$`, quotes and brackets in a value are escaped automatically. `T1 (1).nii.gz` and `it's.nii.gz` open normally, and commands hidden in a value are not executed. Quotes and backslashes in Python scripts are treated the same way. Spaces and wildcards keep their meaning, so a cell can hold several options or a pattern such as `run-*.nii.gz`; use double quotes to keep a value in one piece.
 
-Constants are set by the person who writes the command and are inserted as they are. They can hold several options or a whole piece of code that sets up the environment (section 5.7).
+Constants are set by the person who writes the command and are inserted as they are. They can hold several options or a whole piece of code that sets up the environment ([section 5.7](#57-how-programs-are-found-and-how-they-get-their-environment)).
 
 ### Empty values
 
@@ -206,7 +206,7 @@ gl.loadimage("${subjects_dir}/${sub}/mri/orig/001.mgz")
 
 > Before, such a script began with the line `SCRIPT program` in the command field. Old modules need no change: they open as “Temporary script”, and pasted text of the old form is split automatically. Version 1.4.0 can run temporary scripts in Python but does not know those in MATLAB and R.
 
-**Several command groups** all start in their order and do not wait for each other. Each has its own execution mode. In the module `anatprep` of ISYB, the first group uses MRIcroGL and the second one Freeview ([section 6.4](06-viewers.md)).
+**Several command groups** all start in their order and do not wait for each other. Each has its own execution mode. In the module `anatprep` of ISYB, the first group uses MRIcroGL and the second one Freeview ([section 6.4](06-viewers.md#64-two-programs-for-one-item)).
 
 A module may have no command group at all, if nothing has to be opened and you only want to record ratings.
 
@@ -364,7 +364,7 @@ bash -c 'export FREESURFER_HOME=/opt/freesurfer; source "$FREESURFER_HOME/SetUpF
 - Shell mode does **not** read `~/.bashrc` again. It gets the variables described above. Aliases and shell functions, including `module` on clusters, are not available in a command. To load another version on a cluster, write `bash -lc 'module load freesurfer && freeview …'`.
 - If you run EasyQC from source, its own `.venv` is the first folder in `PATH`. `python` in a command is then the Python of EasyQC. To use another one, write its full path.
 
-[Section 6.10](06-viewers.md) covers programs in conda environments and Docker containers.
+[Section 6.10](06-viewers.md#610-conda-environments-and-docker) covers programs in conda environments and Docker containers.
 
 ## 5.8 The debug window
 
@@ -394,7 +394,7 @@ The first time, choose “Add, correct or remove…”. Enter the operating syst
 If something is wrong, double-click it in the list of this window, correct it and choose “Save changes”. Correcting or removing an entry only affects this list. Commands, modules and ratings keep what they have; to change it there, check another version in the command group.
 
 - The versions are saved and exported with the module. Whoever imports it sees which version you used and on which system.
-- **Every rating file contains the command that really ran, the chosen software versions and the version of EasyQC**, so you can look them up after an upgrade ([section 9.6](09-mechanisms.md)).
+- **Every rating file contains the command that really ran, the chosen software versions and the version of EasyQC**, so you can look them up after an upgrade ([section 9.6](09-mechanisms.md#96-what-is-in-a-rating-file)).
 - You enter the versions yourself; EasyQC does not check them. This is where to find them:
 
 | Program | Command |

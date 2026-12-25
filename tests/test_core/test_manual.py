@@ -170,6 +170,24 @@ def test_every_link_and_picture_leads_somewhere(shipped: Manual) -> None:
     assert broken == []
 
 
+def test_a_link_that_names_a_section_leads_to_that_section(shipped: Manual) -> None:
+    """“5.7 节” or “section 5.7” must not stop at the top of chapter 5."""
+
+    named = re.compile(r"\[[^\]]*?(?:[Ss]ection (\d+\.\d+)|(\d+\.\d+) 节)[^\]]*\]\(([^)\s]+)\)")
+    checked, wrong = 0, []
+    for page in _shipped_pages(shipped):
+        for english, chinese, target in named.findall(shipped.text(page)):
+            checked += 1
+            anchor = target.partition("#")[2]
+            sections = shipped.sections(shipped.resolve(page, target))
+            place = next((n for n, item in enumerate(sections) if item.slug == anchor), 0)
+            titles = [item.title for item in sections[: place + 1] if item.level == 2]
+            if not titles or titles[-1].split()[0] != (english or chinese):
+                wrong.append((page, target))
+    assert checked > 100
+    assert wrong == []
+
+
 def _outline(manual: Manual, page: str) -> tuple:
     sections = manual.sections(page)
     numbers = [re.match(r"[\d.]+", item.title) for item in sections if item.level <= 3]

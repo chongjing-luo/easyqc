@@ -315,7 +315,7 @@ All 41 built-in functions by category. The formula engine of EasyQC computed the
 
 ### Ratings of several raters
 
-Formulas can use rating columns directly ([section 4.7](04-lists.md)). Ratings are stored as text, such as `"3"`; use `VALUE` before you compute with them. For three raters with the options `0-3`:
+Formulas can use rating columns directly ([section 4.7](04-lists.md#47-new-columns)). Ratings are stored as text, such as `"3"`; use `VALUE` before you compute with them. For three raters with the options `0-3`:
 
 | Goal | Formula |
 |---|---|
@@ -328,7 +328,7 @@ The statistical functions skip empty values, so a rater without a score does not
 
 ## 13.6 Your own functions
 
-Under “Settings › Function library” you can write functions in Python. They then work in the formulas of all projects like the built-in ones, for example `TONUMBER([dose_text])`. You can also add notes to built-in functions, which appear in the formula editor. [Section 9.3](09-mechanisms.md) explains how.
+Under “Settings › Function library” you can write functions in Python. They then work in the formulas of all projects like the built-in ones, for example `TONUMBER([dose_text])`. You can also add notes to built-in functions, which appear in the formula editor. [Section 9.3](09-mechanisms.md#93-function-library-your-own-functions-in-formulas) explains how.
 
 ## 13.7 Limits
 

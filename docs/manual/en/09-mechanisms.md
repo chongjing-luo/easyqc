@@ -24,13 +24,13 @@ The previous chapters follow the order of the work. This one collects what accom
 |---|---|
 | Constant templates | Constants that every project needs, such as paths of programs. “Add from template” copies them into a project |
 | QC module templates | Reusable modules, edited like the modules of a project. There are no items here, so you can check a command but not run it |
-| Function library | The functions available in formulas, see section 9.3 |
+| Function library | The functions available in formulas, see [section 9.3](#93-function-library-your-own-functions-in-formulas) |
 | List code, Column code | Code templates saved for “All projects”: view, rename, edit the note, delete |
 | QC window | Whether images open by themselves at the start; whether “Execute command only” first closes what was opened before |
-| Environment | The variables that external programs get, see [section 5.7](05-modules.md) |
+| Environment | The variables that external programs get, see [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment) |
 | Language | Chinese or English |
 
-A template that was copied into a project and the original do not affect each other. All of this is stored in the data folder of EasyQC ([section 11.6](11-install.md)), not in the project folder:
+A template that was copied into a project and the original do not affect each other. All of this is stored in the data folder of EasyQC ([section 11.6](11-install.md#116-upgrade-data-folder-and-uninstall)), not in the project folder:
 
 | Content | File |
 |---|---|
@@ -70,7 +70,7 @@ Choose “Work journal” at the bottom left of the navigation. When you write t
 
 **Automatic entries** are written after you create or clone a project, import a list, add or delete columns, delete rows, change constants or modules, assign raters, change result associations, or export. They hold the time, the recorder, the version of EasyQC and **enough detail to repeat the step**: the complete code, formulas, filter conditions, numbers of rows, and old and new values. If you change `-zoom 1.3` to `-zoom 1.5` in Freeview, for example, the entry has the complete command with the changed line marked in red and green, as in the picture.
 
-Automatic entries are always in English, which suits the supplement of a paper. They cannot be changed or deleted, so that you can rely on them. Single ratings are not recorded here; they are in the rating history of their own files ([section 7.3](07-run-qc.md)).
+Automatic entries are always in English, which suits the supplement of a paper. They cannot be changed or deleted, so that you can rely on them. Single ratings are not recorded here; they are in the rating history of their own files ([section 7.3](07-run-qc.md#73-how-ratings-are-saved)).
 
 **Comments**: an automatic entry says what was done, and you add why. Select it and choose “Add comment”, for example “easier to see when magnified; rated items need no second look”. You can edit and delete comments; the entry itself stays as it is.
 
@@ -186,7 +186,7 @@ When you give rating files to someone, the history goes with them, including ear
 - **Check first, then act.** When you import, write a list or clone a project, nothing changes if a single check fails.
 - **Stop if someone else changed the file.** Before it writes a list or settings, EasyQC checks whether another program changed the file since it was read. If so, it asks you to read it again (Ctrl+R) and does not overwrite the other change. Steps that only add something read the file again by themselves and then go on.
 - **Ratings have a write lock.** If two EasyQC windows save at the same time, one waits. After more than 3 seconds it reports an error; save again.
-- **Ratings are never overwritten silently**, see [section 7.3](07-run-qc.md). Right before the file is replaced it is checked once more, and if it is no longer what was read, EasyQC stops.
+- **Ratings are never overwritten silently**, see [section 7.3](07-run-qc.md#73-how-ratings-are-saved). Right before the file is replaced it is checked once more, and if it is no longer what was read, EasyQC stops.
 - **The rating history does not get in the way of rating.** If the times of a visit cannot be written, for example because the disk is full or the file is in use, you go on rating; a line at the bottom of the window gives the reason, and EasyQC tries again when you leave the item or close the window. If part of a history is damaged, the rating can still be read and changed, and the unreadable part is kept as it is.
 - **Everyone should use the same version.** EasyQC 1.4.0 and earlier do not know the rating history. If one of them saves an item again, the history of that item is lost; the rating itself is not affected. They also cannot open a project with a result association that is switched off.
 - **Deleting never includes ratings.** Deleting rows, columns or modules leaves the rating files alone.
@@ -196,7 +196,7 @@ When you give rating files to someone, the history goes with them, including ear
 EasyQC runs the commands of modules, list code, column code and your own functions with your permissions and does not limit what they can do. Therefore:
 
 - **Look at modules, code templates and functions of other people before you use them.** The debug window shows the complete command.
-- **A list from someone else cannot carry commands.** Its values are treated only as data when they are put into a command ([section 5.5](05-modules.md)).
+- **A list from someone else cannot carry commands.** Its values are treated only as data when they are put into a command ([section 5.5](05-modules.md#55-how-to-write-a-command)).
 - The code for the environment in the settings is stored as plain text, so do not write passwords into it. Values that look like passwords are hidden when you view the variables.
 - EasyQC itself does not use the network and uploads nothing. Whether the programs in your commands do is up to them.
 

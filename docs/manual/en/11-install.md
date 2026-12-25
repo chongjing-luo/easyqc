@@ -84,7 +84,7 @@ From then on, go to the folder `easyqc`, run `.venv\Scripts\activate` and then `
 | macOS installer | EasyQC in “Applications” | `/Applications/EasyQC.app/Contents/MacOS/EasyQC` |
 | Source code | — | `./start.sh`, on Windows `python easyqc.py` |
 
-Both ways can use the environment variables of your terminal, because EasyQC reads them in the background when it starts ([section 5.7](05-modules.md)). It then opens the project you used last.
+Both ways can use the environment variables of your terminal, because EasyQC reads them in the background when it starts ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)). It then opens the project you used last.
 
 The language follows the system: Chinese on Chinese systems, English on all others. You can switch at any time under “Settings › Language”. This only affects the interface and the documentation. What EasyQC writes into files, such as the work journal, the rating history, logs, default names and example code, is always in English, and what you enter is stored as you wrote it. There is only one light appearance, also when the system uses dark mode, so that colors look the same everywhere. The size of the text follows the system; if the system font is smaller than 13 pixels, 13 pixels are used.
 
@@ -114,7 +114,7 @@ Project folders can be exchanged between the three systems as they are. Commands
 | Shortcuts | Ctrl | Cmd | Ctrl |
 | Freeview | yes | yes | no official version; use WSL or Linux |
 
-So if a module is used on several systems, **make constants of the paths of programs and of the data folder**. On another computer you change only the constants and leave the commands alone ([section 3.6](03-projects-constants.md)).
+So if a module is used on several systems, **make constants of the paths of programs and of the data folder**. On another computer you change only the constants and leave the commands alone ([section 3.6](03-projects-constants.md#36-back-up-move-and-share)).
 
 `open` also exists on some Linux systems, but not everywhere: on some distributions it is the same as `xdg-open`, on others it is missing. For a command that works everywhere, make it a constant too, for example `opener = xdg-open`, and write `{opener} {subjects_dir}/{sub}`.
 

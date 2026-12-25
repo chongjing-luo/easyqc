@@ -84,7 +84,7 @@ python easyqc.py
 | macOS 安装包 | “应用程序”中的 EasyQC | `/Applications/EasyQC.app/Contents/MacOS/EasyQC` |
 | 源码 | — | `./start.sh`，Windows 为 `python easyqc.py` |
 
-两种启动方式都能用终端里设置好的环境变量：EasyQC 启动时会在后台读取它们（[5.7 节](05-modules.md)）。启动后自动打开上次用的项目。
+两种启动方式都能用终端里设置好的环境变量：EasyQC 启动时会在后台读取它们（[5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)）。启动后自动打开上次用的项目。
 
 界面语言跟随系统，中文系统显示中文，其他系统显示英文；在“设置 › 语言”中可以随时切换。语言只影响界面和说明，EasyQC 写进文件的内容（工作日志、评分日志、运行日志、默认的名字和示例代码）一律是英文；你自己填的文字原样保存。界面只有一种浅色外观，系统设成深色模式也不变，保证各系统上看到的颜色相同。文字大小跟随系统，系统字体小于 13 像素时按 13 像素显示。
 
@@ -114,7 +114,7 @@ easyqc ISYB anatprep rater1 001_anat01        # 安装包
 | 快捷键 | Ctrl | Cmd | Ctrl |
 | Freeview | 有 | 有 | 官方没有 Windows 版，在 WSL 或 Linux 上用 |
 
-因此，要在几个系统之间共用的模块，把**程序路径和数据根目录都设成常量**：换电脑时只改常量，命令不动（[3.6 节](03-projects-constants.md)）。
+因此，要在几个系统之间共用的模块，把**程序路径和数据根目录都设成常量**：换电脑时只改常量，命令不动（[3.6 节](03-projects-constants.md#36-备份换电脑分享)）。
 
 `open` 在 Linux 上也常见，但含义因系统而异：有的发行版里它等于 `xdg-open`，有的没有。要在各系统通用时，把这个命令也设成常量，例如 `opener = xdg-open`，命令写 `{opener} {subjects_dir}/{sub}`。
 

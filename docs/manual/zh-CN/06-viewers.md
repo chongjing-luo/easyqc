@@ -29,7 +29,7 @@ EasyQC 不显示图像，它按模块里的命令启动你熟悉的软件。这�
 
 | 写法 | 命令 | 执行方式 | 特点 |
 | --- | --- | --- | --- |
-| 程序名 | `freeview -v ${img}` | 直接执行 | 最短。靠终端里的设置找到程序（[5.7 节](05-modules.md)） |
+| 程序名 | `freeview -v ${img}` | 直接执行 | 最短。靠终端里的设置找到程序（[5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)） |
 | 完整路径 | `/opt/workbench/bin_linux64/wb_view ${img}` | 直接执行 | 不靠任何设置，一定是这个版本 |
 | 路径存成常量 | `${mricrogl_dir} ${img}` | 直接执行 | 同上，换电脑只改常量。**推荐** |
 | 先设环境再运行 | `export FREESURFER_HOME=… && export PATH=… && freeview -v ${img}` | Shell | 软件还需要别的变量时；给别人用时 |
@@ -48,7 +48,7 @@ EasyQC 不显示图像，它按模块里的命令启动你熟悉的软件。这�
 
 ## 6.2 Freeview
 
-FreeSurfer 自带，擅长在切面上叠加皮层面，也能看三维。要用它，`FREESURFER_HOME` 和 `PATH` 必须设好（[5.7 节](05-modules.md)）。官方没有 Windows 版。
+FreeSurfer 自带，擅长在切面上叠加皮层面，也能看三维。要用它，`FREESURFER_HOME` 和 `PATH` 必须设好（[5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)）。官方没有 Windows 版。
 
 命令的结构是 `freeview [窗口参数] -v 体数据:选项:选项 … -f 皮层面:选项:选项 …`。**选项用冒号接在文件后面**，中间不能有空格。
 
@@ -204,7 +204,7 @@ ${mricrogl_dir} "${bids_dir}/${path2file}/${filename}"
 
 ![MRIcroGL 打开原始 T1 像](../images/view-mricrogl-1.png)
 
-只看一张图，写文件就行。叠加、颜色和窗口从第 2 步起用脚本控制：执行方式选“临时脚本”，语言 Python，“用这个程序运行”填 `${mricrogl_dir}`，框里写脚本。EasyQC 把它存成临时文件交给 MRIcroGL（[5.6 节](05-modules.md)）。
+只看一张图，写文件就行。叠加、颜色和窗口从第 2 步起用脚本控制：执行方式选“临时脚本”，语言 Python，“用这个程序运行”填 `${mricrogl_dir}`，框里写脚本。EasyQC 把它存成临时文件交给 MRIcroGL（[5.6 节](05-modules.md#56-四种执行方式)）。
 
 ### 第 2 步：叠加掩膜
 
@@ -677,7 +677,7 @@ ${browser} --new-window "${reports_dir}/${easyqcid}.html"
 
 报告里的图是相对路径，HTML 文件要和它旁边的 `figures` 文件夹在一起。放在网上的报告同样打开，把路径换成网址即可，例如 `${browser} --new-window "https://…/sub-${sub}.html"`。
 
-MRIQC 的 `group_T1w.tsv` 里有每条的指标，可以合并进名单（[4.5 节](04-lists.md)），再用它筛选出要重点看的。
+MRIQC 的 `group_T1w.tsv` 里有每条的指标，可以合并进名单（[4.5 节](04-lists.md#45-写入质控总名单)），再用它筛选出要重点看的。
 
 ## 6.10 conda 环境和 Docker
 
@@ -698,7 +698,7 @@ which mriqc          # /home/me/miniconda3/envs/mriqc/bin/mriqc
 
 运行自己写的检查脚本也一样：`/home/me/miniconda3/envs/qc/bin/python /home/me/scripts/plot_fd.py "${confounds}"`。脚本可以画一张图、弹一个窗口，EasyQC 把它当成普通的查看器。
 
-FSL 装成的 conda 环境例外：`conda run` 不会设 `FSLDIR`，它的命令行工具仍然要按 [5.7 节](05-modules.md)的办法 2。
+FSL 装成的 conda 环境例外：`conda run` 不会设 `FSLDIR`，它的命令行工具仍然要按 [5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)的办法 2。
 
 ### 用 Docker 里的程序处理这一条
 
@@ -733,18 +733,18 @@ apptainer exec -B ${bids_dir}:/data:ro /opt/images/freesurfer.sif freeview -v "/
 
 | 现象                   | 先看                                                             |
 | ---------------------- | ---------------------------------------------------------------- |
-| 找不到程序，退出码 127 | 程序名写全路径，或按 [5.7 节](05-modules.md)补环境                |
+| 找不到程序，退出码 127 | 程序名写全路径，或按 [5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)补环境                |
 | 打开后马上消失         | 调试窗口的“运行输出”；常见是缺 `FREESURFER_HOME` 之类的变量  |
 | 打开了，但说找不到文件 | “展开结果”里的路径，逐段对照；常量改了吗，这一条的列对吗       |
 | 路径在空格处断开       | 给整段路径加双引号                                               |
 | `source: not found`  | 写成 `.`，或放进 `bash -c '…'`                              |
-| 场景打开了但没有图     | 新场景和模板的文件夹深度不同（6.5 节）                           |
+| 场景打开了但没有图     | 新场景和模板的文件夹深度不同（[6.5 节](#65-connectome-workbenchwb_view)）                           |
 | 换条目后旧窗口不关     | 勾选“重新启动前关闭……”；不要通过 `open`、`xdg-open` 启动 |
 | 关了窗口，容器还在     | `docker run` 加 `--init`                                     |
 
 ## 6.12 用自己的代码画图
 
-没有现成的检查图时，让模块运行一小段代码，当场画出来。执行方式选“临时脚本”，再选语言（[5.6 节](05-modules.md)）。下面三段做同一件事：读 ISYB 的头动文件 `rest_mc.1D`（每个时间点一行，前三列是转动，后三列是平移），画成曲线，看有没有突然的跳动。
+没有现成的检查图时，让模块运行一小段代码，当场画出来。执行方式选“临时脚本”，再选语言（[5.6 节](05-modules.md#56-四种执行方式)）。下面三段做同一件事：读 ISYB 的头动文件 `rest_mc.1D`（每个时间点一行，前三列是转动，后三列是平移），画成曲线，看有没有突然的跳动。
 
 ![两排曲线：上面是转动，下面是平移](../images/view-plot.png)
 

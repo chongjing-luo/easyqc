@@ -74,7 +74,7 @@ A row of the list is one image, so there are 10 rows: one structural and one fun
 
 `{project_dir}` stands for the folder of the project, `/data/ISYB/easyqc_demo`, and the folder above it is the data folder. “Actual value” should show `/data/ISYB/BIDS` and so on. If the data and the project are not kept together, write the full path into `data_dir`.
 
-The commands contain only the names of constants. If the data moves later, you change only `data_dir` ([section 3.4](03-projects-constants.md)).
+The commands contain only the names of constants. If the data moves later, you change only `data_dir` ([section 3.4](03-projects-constants.md#34-constants)).
 
 ## 10.4 Make the list
 
@@ -101,7 +101,7 @@ The raw data is in BIDS format, so the built-in template does the work without a
 
 ![The list made from BIDS with the built-in template](images/example-list.png)
 
-Every column has a use: `easyqcid` is the identifier, `mod` is for filters, and `sub`, `moddir`, `path2file` and `filename` are for paths. If your data is not in BIDS format or has its own folder rules, write a few lines of code ([section 4.3](04-lists.md)).
+Every column has a use: `easyqcid` is the identifier, `mod` is for filters, and `sub`, `moddir`, `path2file` and `filename` are for paths. If your data is not in BIDS format or has its own folder rules, write a few lines of code ([section 4.3](04-lists.md#43-build-the-list-with-code)).
 
 ### Add the head motion metric
 
@@ -223,7 +223,7 @@ Go to the page “QC results” and press F5. Each item is a row, with the ratin
 
 First look for missing ratings: filter `mod` equals `func` and see whether any of the five rating columns has empty cells.
 
-Then write the rule of section 10.2 as a formula. Choose “New column”, enter the name `final` and choose “Advanced formula”:
+Then write the rule of [section 10.2](#102-think-first-what-to-check-and-what-passes) as a formula. Choose “New column”, enter the name `final` and choose “Advanced formula”:
 
 ```text
 IF([mod] <> "func", BLANK(),
@@ -269,7 +269,7 @@ After one person has rated everything, let another one rate a part of it. Only t
 
 4. Look together at items that differ by 2 or more, write the conclusions into the work journal, and correct criteria that can be read in two ways.
 
-With many items, divide them at random among several people with “New column › Rater assignment” ([section 7.7](07-run-qc.md)).
+With many items, divide them at random among several people with “New column › Rater assignment” ([section 7.7](07-run-qc.md#77-several-raters)).
 
 ## 10.10 Compare with the finished project ISYB
 
@@ -294,4 +294,4 @@ Its three modules and its association are the same as in this chapter. In additi
 | Rating criteria | Rate and discuss about 20 items before you start, and leave the criteria alone afterwards |
 | Final rule | The column names and the cut-off in the formula |
 
-You can export modules from `demo` or `easyqc_ISYB` and import them into your own project ([section 5.10](05-modules.md)) instead of setting them up again.
+You can export modules from `demo` or `easyqc_ISYB` and import them into your own project ([section 5.10](05-modules.md#510-save-and-reuse)) instead of setting them up again.

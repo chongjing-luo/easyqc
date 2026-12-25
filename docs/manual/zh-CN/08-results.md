@@ -57,7 +57,7 @@
 
 ## 8.3 常用操作
 
-筛选、排序、列显示、新增列、导出和质控总名单一样（[4.6 节](04-lists.md)）。
+筛选、排序、列显示、新增列、导出和质控总名单一样（[4.6 节](04-lists.md#46-筛选排序列显示)）。
 
 | 想知道 | 怎样做 |
 |---|---|
@@ -65,7 +65,7 @@
 | 哪些要复核 | 筛选 `anatprep.rater1.tag1` 等于 `True` |
 | 皮层重建不合格的 | 筛选 `anatprep.rater1.score3` 属于 `0`、`1` |
 | 每人评了多少 | 项目页的进度表；或长表里按 `module_name`、`rater` 筛选看行数 |
-| 最终用哪些数据 | 新增列 › 条件生成，或者写公式 `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`；几项一起判断见 [10.8 节](10-worked-example.md) |
+| 最终用哪些数据 | 新增列 › 条件生成，或者写公式 `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`；几项一起判断见 [10.8 节](10-worked-example.md#108-得到纳入名单) |
 
 新增列会写进质控总名单，保存的是生成时的评分；评分改了以后，勾选“覆盖同名列”重新生成。
 
@@ -75,7 +75,7 @@
 df["diff"] = df["anatprep_r1.rater1.score3"].astype(float) - df["anatprep_r2.rater2.score3"].astype(float)
 ```
 
-右键一行可以回到图像、打开当时的评分，或看它的评分日志（[7.5 节](07-run-qc.md)）。
+右键一行可以回到图像、打开当时的评分，或看它的评分日志（[7.5 节](07-run-qc.md#75-复查从名单和结果回到图像)）。
 
 ## 8.4 比较几个评分人
 

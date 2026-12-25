@@ -79,7 +79,7 @@ On macOS, Ctrl means Cmd (this is how Qt works by default; it was not checked on
 | Ctrl+S | Save |
 | Alt+→ | Next |
 | Alt+← | Previous |
-| Number keys | Choose a score if there is only one rating item ([section 7.2](07-run-qc.md)) |
+| Number keys | Choose a score if there is only one rating item ([section 7.2](07-run-qc.md#72-the-qc-window)) |
 | Ctrl+J | Write a journal entry about the current item |
 | Ctrl+Shift+D | Open the debug window |
 
