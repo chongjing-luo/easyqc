@@ -23,7 +23,7 @@
 
 ## 三、完整示例
 
-- [10 从示例数据到纳入名单](10-worked-example.md)：用 ISYB 示例数据把整个过程做一遍：三个模块、五个评分项、一条规则
+- [10 从示例数据到纳入名单](10-worked-example.md)：用 ISYB 示例数据把整个过程做一遍：三个模块、五个评分项、一条规则；[下载示例数据](10-worked-example.md#下载)
 
 ## 四、帮助
 
@@ -36,6 +36,6 @@
 
 对应 EasyQC 1.4.0 之后的版本。仍在用 1.4.0 时，个别界面会不同。
 
-全书用同一份示例：ISYB 数据集中的 5 名被试（`001`–`005`），每人一个 T1 像和一个静息态功能像，已经过 FreeSurfer、CCS 和 HCP 流程处理；用它配好的项目叫 `easyqc_ISYB`。数据和项目将另行公开下载。各章的模块名、列名和 0–3 分的标准都来自这个项目，手册里的路径写作 `/data/ISYB/…`，换成你自己的位置即可。看图软件的截图是打开这份数据得到的；截图里的评分是模拟的。
+全书用同一份示例：ISYB 数据集中的 5 名被试（`001`–`005`），每人一个 T1 像和一个静息态功能像，已经过 FreeSurfer、CCS 和 HCP 流程处理；用它配好的项目叫 `easyqc_ISYB_linux`。数据和项目都在[这里下载](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)，说明见 [10.1 节](10-worked-example.md#下载)。各章的模块名、列名和 0–3 分的标准都来自这个项目，手册里的路径写作 `/data/ISYB/…`，换成你自己的位置即可。看图软件的截图是打开这份数据得到的；截图里的评分是模拟的。
 
 手册没有讲清楚的地方，请在 [GitHub Issues](https://github.com/chongjing-luo/easyqc/issues) 告诉我们。

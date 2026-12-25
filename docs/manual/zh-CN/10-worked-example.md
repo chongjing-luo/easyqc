@@ -2,7 +2,7 @@
 
 这一章用 ISYB 示例数据把整个过程做一遍：从五名被试的影像和处理结果出发，检查结构像、功能像配准和功能连接，最后得到一张“哪些数据可以用”的表。每一步都写明填什么、应该看到什么、为什么这样做。换成自己的数据，步骤相同。
 
-跟着做会得到一个叫 `demo` 的新项目。已经配好的项目 `easyqc_ISYB` 用的是同一份数据、同样的模块，做完可以对照（[10.10 节](#1010-对照配好的项目-isyb)）。
+跟着做会得到一个叫 `demo` 的新项目。已经配好的项目 `easyqc_ISYB_linux` 用的是同一份数据、同样的模块，做完可以对照（[10.10 节](#1010-对照配好的项目-isyb)）。
 
 ## 10.1 示例数据里有什么
 
@@ -10,6 +10,7 @@
 
 ```text
 /data/ISYB/
+├── easyqc_ISYB_linux/   配好的 EasyQC 项目
 ├── BIDS/                原始数据
 │   └── sub-001/
 │       ├── anat/sub-001_T1w.nii.gz
@@ -30,18 +31,47 @@
 ├── SFC/                 功能连接结果
 │   ├── 001_rest01/wholemaps.dscalar.nii
 │   └── sfc_isyb.csv     每个功能像一行的指标，其中 fd_mean 是平均头动
-└── surfmodels/          标准皮层面
+├── surfmodels/          标准皮层面
+└── scripts/             处理这批数据的代码
 ```
+
+### 下载
+
+在[下载页](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)下载 `EasyQC-ISYB.zip`（约 870 MB，解压后约 1 GB），解压得到 `ISYB` 文件夹。也可以在终端里下载；中途断了，再运行一次会接着下：
+
+```bash
+cd /data
+curl -L -C - -O https://github.com/chongjing-luo/easyqc-isyb/releases/latest/download/EasyQC-ISYB.zip
+curl -L -O https://github.com/chongjing-luo/easyqc-isyb/releases/latest/download/EasyQC-ISYB.zip.sha256
+sha256sum --check EasyQC-ISYB.zip.sha256    # 显示 OK 即完整；macOS 用 shasum -a 256 -c
+unzip EasyQC-ISYB.zip                       # 得到 /data/ISYB
+```
+
+[数据的仓库](https://github.com/chongjing-luo/easyqc-isyb)里只有说明、项目和代码，影像都在压缩包里。数据有自己的版本号，和 EasyQC 的版本无关，每一版改了什么写在下载页上；写论文时请记下用的是哪一版。
 
 下面假设数据放在 `/data/ISYB`。放在别处时，项目也建在那里，其余不用改。
 
-需要的软件：Freeview（FreeSurfer 自带）、MRIcroGL 和 wb_view（Connectome Workbench）。先在终端里确认能打开一张图：
+### 看图的软件
+
+需要 Freeview（FreeSurfer 自带）、MRIcroGL 和 wb_view（Connectome Workbench）。先在终端里确认能打开一张图：
 
 ```bash
 freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 ```
 
 没有装这些软件时，照样可以做完全部步骤，只是看不到图：图像打不开不影响评分。
+
+### 来源和引用
+
+| 内容 | 来源 | 使用时 |
+|---|---|---|
+| 影像和处理结果 | 公开数据集 [ISYB](https://doi.org/10.11922/sciencedb.00740) 中的五名被试，已去除面部、重新编号 | 遵守 ISYB 的条款，并引用下面的论文 |
+| `surfmodels/` | 人类连接组计划（HCP）的 S1200 组平均表面 | 遵守 HCP 开放数据条款，论文里要致谢 HCP |
+| `scripts/` | 部分取自 [CCS](https://github.com/zuoxinian/CCS)，有修改 | GPL 第 2 版；用 EasyQC 时不需要这些代码 |
+
+> Gao, P., Dong, H.-M., Liu, S.-M., et al. (2022). A Chinese multi-modal neuroimaging data release for increasing diversity of human brain mapping. *Scientific Data*, 9, 286. https://doi.org/10.1038/s41597-022-01413-3
+
+不要尝试识别被试的身份。条款全文见 [DATA_TERMS.md](https://github.com/chongjing-luo/easyqc-isyb/blob/main/DATA_TERMS.md)，压缩包里也有一份。
 
 ## 10.2 先想清楚：查什么、怎样算合格
 
@@ -273,15 +303,23 @@ IF([mod] <> "func", BLANK(),
 
 ## 10.10 对照配好的项目 ISYB
 
-用同一份数据配好的项目和数据在同一个文件夹里，文件夹名以 `easyqc_ISYB` 开头。在“项目管理”页用“导入项目”打开就能用，数据路径从项目所在的位置算起，不用改；MRIcroGL 装在别处时改常量 `mricrogl_dir`（macOS 填 `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`）。
+用同一份数据配好的项目在示例数据里，文件夹叫 `easyqc_ISYB_linux`，Linux 和 macOS 通用，要用 EasyQC 1.5.0 或更新的版本打开。在“项目管理”页点“导入项目”，选这个文件夹，再点“打开项目”。
 
-它的三个模块、关联和这一章做的相同，另外还有：
+- 数据路径从项目所在的位置算起，不用改。项目要和数据放在一起。
+- MRIcroGL 默认在 `/opt/MRIcroGL/MRIcroGL`。装在别处时改常量 `mricrogl_dir`，macOS 填 `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`。
+- `freeview` 和 `wb_view` 要能在终端里运行；不能时看 [5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)。
+- `coregistrationHCP` 会在 `HCP_DIR` 里写场景文件，所以数据文件夹要能写。
+- 少数条目已有 `rater1` 的评分，作为示例。自己评之前，把模块的质控员改成你的代号。
+- 命令是按 Linux 和 macOS 写的，在 Windows 上要自己改（[Windows 上怎样写命令](05-modules.md#在-windows-上写命令)）。
 
-| 多了什么 | 用途 |
+它的模块、关联和这一章做的大体相同，不同的有：
+
+| 不同的地方 | 说明 |
 | --- | --- |
-| 模块 `anatomy` | 只有一条命令、一个评分项，适合先熟悉操作 |
-| 名单的 `run`、`fsrecon_dir` 等几列 | 数据有多个 run、重建目录另外命名时怎样写 |
-| 常量 `ccs_dir`、`sfc_dir`、`surfmodalL`、`surfmodalR` | [第 6 章](06-viewers.md)里其他命令用到的路径 |
+| 多一个模块 `anatomy` | 只有一条命令、一个评分项，适合先熟悉操作 |
+| `checkSFC` 直接打开统计图，不用场景 | 命令短，但每条都要勾一次 On；两种写法见 [6.5 节第 4 步](06-viewers.md#第-4-步在标准皮层上看统计图) |
+| 名单多了 `run`、`fsrecon_dir` 等几列 | 数据有多个 run、重建目录另外命名时怎样写 |
+| 常量多了 `ccs_dir`、`sfc_dir`、`surfmodalL`、`surfmodalR` | [第 6 章](06-viewers.md)里其他命令用到的路径 |
 
 ## 10.11 换成自己的数据
 
@@ -294,4 +332,4 @@ IF([mod] <> "func", BLANK(),
 | 评分标准 | 正式开始前，先用 20 条左右试评、讨论，定下来以后不再改 |
 | 最终规则 | 公式里的列名和阈值 |
 
-模块可以从 `demo` 或 `easyqc_ISYB` 导出，再导入自己的项目（[5.10 节](05-modules.md#510-保存和复用)），不必重新配置。
+模块可以从 `demo` 或 `easyqc_ISYB_linux` 导出，再导入自己的项目（[5.10 节](05-modules.md#510-保存和复用)），不必重新配置。

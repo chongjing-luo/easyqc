@@ -23,7 +23,7 @@ In the order of the work: prepare (3, 4), configure (5, 6), rate (7), results (8
 
 ## III. Worked example
 
-- [10 From the example data to an inclusion list](10-worked-example.md): the whole process with the ISYB example data: three modules, five rating items, one rule
+- [10 From the example data to an inclusion list](10-worked-example.md): the whole process with the ISYB example data: three modules, five rating items, one rule; [download the example data](10-worked-example.md#download)
 
 ## IV. Help
 
@@ -36,6 +36,6 @@ In the order of the work: prepare (3, 4), configure (5, 6), rate (7), results (8
 
 It describes the versions after EasyQC 1.4.0. In 1.4.0 itself some windows look different.
 
-One example is used throughout: five subjects (`001`–`005`) of the ISYB dataset with one T1 image and one resting-state image each, already processed with FreeSurfer, CCS and the HCP pipelines. The finished project is called `easyqc_ISYB`. The data and the project will be published separately. The names of modules and columns and the criteria from 0 to 3 come from this project. Paths are written as `/data/ISYB/…`; put in your own. The pictures of the viewers were made by opening this data; the ratings in the pictures are simulated.
+One example is used throughout: five subjects (`001`–`005`) of the ISYB dataset with one T1 image and one resting-state image each, already processed with FreeSurfer, CCS and the HCP pipelines. The finished project is called `easyqc_ISYB_linux`. You can [download the data and the project](https://github.com/chongjing-luo/easyqc-isyb/releases/latest); [section 10.1](10-worked-example.md#download) says how. The names of modules and columns and the criteria from 0 to 3 come from this project. Paths are written as `/data/ISYB/…`; put in your own. The pictures of the viewers were made by opening this data; the ratings in the pictures are simulated.
 
 If something in this manual is unclear, tell us in the [GitHub Issues](https://github.com/chongjing-luo/easyqc/issues).

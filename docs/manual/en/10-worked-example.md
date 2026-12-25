@@ -2,7 +2,7 @@
 
 This chapter goes through the whole process with the ISYB example data. It starts from the images and processing results of five subjects, checks structural images, registration and functional connectivity, and ends with a table that says which data can be used. Every step tells you what to enter, what you should see and why. With your own data the steps are the same.
 
-You will create a new project called `demo`. The finished project `easyqc_ISYB` uses the same data and the same modules, so you can compare them at the end ([section 10.10](#1010-compare-with-the-finished-project-isyb)).
+You will create a new project called `demo`. The finished project `easyqc_ISYB_linux` uses the same data and the same modules, so you can compare them at the end ([section 10.10](#1010-compare-with-the-finished-project-isyb)).
 
 ## 10.1 What is in the example data
 
@@ -10,6 +10,7 @@ Five subjects (`001`–`005`) with one scan each: a T1 image and a resting-state
 
 ```text
 /data/ISYB/
+├── easyqc_ISYB_linux/   the finished EasyQC project
 ├── BIDS/                raw data
 │   └── sub-001/
 │       ├── anat/sub-001_T1w.nii.gz
@@ -30,10 +31,27 @@ Five subjects (`001`–`005`) with one scan each: a T1 image and a resting-state
 ├── SFC/                 functional connectivity
 │   ├── 001_rest01/wholemaps.dscalar.nii
 │   └── sfc_isyb.csv     metrics, one row per functional image; fd_mean is the mean head motion
-└── surfmodels/          standard surfaces
+├── surfmodels/          standard surfaces
+└── scripts/             the code that processed the data
 ```
 
+### Download
+
+Download `EasyQC-ISYB.zip` from the [download page](https://github.com/chongjing-luo/easyqc-isyb/releases/latest) (about 870 MB, about 1 GB when unpacked) and unpack it to get the folder `ISYB`. You can also download it in a terminal; if it breaks off, run the command again and it continues:
+
+```bash
+cd /data
+curl -L -C - -O https://github.com/chongjing-luo/easyqc-isyb/releases/latest/download/EasyQC-ISYB.zip
+curl -L -O https://github.com/chongjing-luo/easyqc-isyb/releases/latest/download/EasyQC-ISYB.zip.sha256
+sha256sum --check EasyQC-ISYB.zip.sha256    # OK means complete; on macOS: shasum -a 256 -c
+unzip EasyQC-ISYB.zip                       # gives /data/ISYB
+```
+
+The [repository of the data](https://github.com/chongjing-luo/easyqc-isyb) holds only the description, the project and the code; the images are in the zip file. The data has its own version numbers, which are not those of EasyQC, and the download page says what changed in each version. When you write a paper, note which version you used.
+
 In the following, the data is in `/data/ISYB`. If yours is elsewhere, create the project there as well; nothing else changes.
+
+### Programs for viewing
 
 You need Freeview (part of FreeSurfer), MRIcroGL and wb_view (Connectome Workbench). First check in a terminal that they open an image:
 
@@ -42,6 +60,18 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 ```
 
 Without these programs you can still do every step, only without seeing the images, because a missing image does not prevent you from rating.
+
+### Source and citation
+
+| Content | Source | When you use it |
+|---|---|---|
+| Images and results | Five subjects of the public dataset [ISYB](https://doi.org/10.11922/sciencedb.00740); faces removed, subjects renumbered | Follow the terms of ISYB and cite the paper below |
+| `surfmodels/` | S1200 group-average surfaces of the Human Connectome Project (HCP) | Follow the HCP open access terms; papers must acknowledge the HCP |
+| `scripts/` | Partly from [CCS](https://github.com/zuoxinian/CCS), modified | GPL version 2; EasyQC does not need this code |
+
+> Gao, P., Dong, H.-M., Liu, S.-M., et al. (2022). A Chinese multi-modal neuroimaging data release for increasing diversity of human brain mapping. *Scientific Data*, 9, 286. https://doi.org/10.1038/s41597-022-01413-3
+
+Do not try to identify the subjects. The full terms are in [DATA_TERMS.md](https://github.com/chongjing-luo/easyqc-isyb/blob/main/DATA_TERMS.md), which is also in the zip file.
 
 ## 10.2 Think first: what to check, and what passes
 
@@ -273,15 +303,23 @@ With many items, divide them at random among several people with “New column �
 
 ## 10.10 Compare with the finished project ISYB
 
-The finished project is in the same folder as the data; its name begins with `easyqc_ISYB`. Open it on the page “Project management” with “Import project”. The paths of the data start from the folder of the project, so nothing has to be changed. If MRIcroGL is installed elsewhere, change the constant `mricrogl_dir` (on macOS to `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`).
+The finished project comes with the example data, in the folder `easyqc_ISYB_linux`. It is the same for Linux and macOS and needs EasyQC 1.5.0 or later. On the page “Project management” choose “Import project”, select this folder, and choose “Open project”.
 
-Its three modules and its association are the same as in this chapter. In addition it has:
+- The paths of the data start from the folder of the project, so nothing has to be changed. Keep the project beside the data.
+- MRIcroGL is expected at `/opt/MRIcroGL/MRIcroGL`. If it is elsewhere, change the constant `mricrogl_dir`, on macOS to `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`.
+- `freeview` and `wb_view` must run in a terminal; if they do not, see [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment).
+- `coregistrationHCP` writes scene files into `HCP_DIR`, so the folder of the data must be writable.
+- A few items already have a rating by `rater1`, as examples. Before you rate, change the rater of the modules to your own identifier.
+- The commands are written for Linux and macOS; on Windows you have to adapt them ([writing commands on Windows](05-modules.md#writing-commands-on-windows)).
 
-| What else | What for |
+Its modules and its association are much the same as in this chapter. The differences are:
+
+| Difference | Explanation |
 | --- | --- |
-| The module `anatomy` | One command and one rating item, good for getting started |
-| Columns such as `run` and `fsrecon_dir` in the list | How to write a list with several runs, or with reconstruction folders of other names |
-| The constants `ccs_dir`, `sfc_dir`, `surfmodalL`, `surfmodalR` | Paths used by other commands in [chapter 6](06-viewers.md) |
+| One more module, `anatomy` | One command and one rating item, good for getting started |
+| `checkSFC` opens the map directly, without a scene | A shorter command, but you check On for every item; both ways are in [section 6.5, step 4](06-viewers.md#step-4-maps-on-a-standard-surface) |
+| More columns in the list, such as `run` and `fsrecon_dir` | How to write a list with several runs, or with reconstruction folders of other names |
+| More constants: `ccs_dir`, `sfc_dir`, `surfmodalL`, `surfmodalR` | Paths used by other commands in [chapter 6](06-viewers.md) |
 
 ## 10.11 Use your own data
 
@@ -294,4 +332,4 @@ Its three modules and its association are the same as in this chapter. In additi
 | Rating criteria | Rate and discuss about 20 items before you start, and leave the criteria alone afterwards |
 | Final rule | The column names and the cut-off in the formula |
 
-You can export modules from `demo` or `easyqc_ISYB` and import them into your own project ([section 5.10](05-modules.md#510-save-and-reuse)) instead of setting them up again.
+You can export modules from `demo` or `easyqc_ISYB_linux` and import them into your own project ([section 5.10](05-modules.md#510-save-and-reuse)) instead of setting them up again.

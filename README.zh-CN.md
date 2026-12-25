@@ -78,7 +78,9 @@ cd easyqc
 
 ## 示例数据
 
-手册全书用同一份示例：ISYB 数据集中五名被试的 T1 像和静息态功能像，带着 FreeSurfer、CCS 和 HCP 流程的[处理结果](docs/manual/zh-CN/10-worked-example.md#101-示例数据里有什么)。用它[配好的项目](docs/manual/zh-CN/10-worked-example.md#1010-对照配好的项目-isyb) `easyqc_ISYB` 和数据放在一起，解压后导入就能用，里面有四个模块：
+手册全书用同一份示例：ISYB 数据集中五名被试的 T1 像和静息态功能像，带着 FreeSurfer、CCS 和 HCP 流程的[处理结果](docs/manual/zh-CN/10-worked-example.md#101-示例数据里有什么)，还有用它[配好的项目](docs/manual/zh-CN/10-worked-example.md#1010-对照配好的项目-isyb)。
+
+**下载**：[EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)（约 870 MB）。解压后在 EasyQC 里点“导入项目”，选其中的 `easyqc_ISYB_linux`，路径不用改。需要 EasyQC 1.5.0 或更新的版本。项目里有四个模块：
 
 | 模块 | 检查什么 | 用什么看 |
 |---|---|---|
@@ -87,7 +89,7 @@ cd easyqc
 | [`coregistrationHCP`](docs/manual/zh-CN/10-worked-example.md#106-检查功能像coregistrationhcp-和-checksfc) | 功能像和皮层面的配准 | wb_view |
 | [`checkSFC`](docs/manual/zh-CN/10-worked-example.md#106-检查功能像coregistrationhcp-和-checksfc) | 功能连接图的质量 | wb_view |
 
-示例数据将另行公开，下载地址会放在这里。
+影像来自公开数据集 ISYB，使用时请引用 [Gao et al. (2022)](https://doi.org/10.1038/s41597-022-01413-3)。用命令下载、核对文件见[下载](docs/manual/zh-CN/10-worked-example.md#下载)，使用条款见[来源和引用](docs/manual/zh-CN/10-worked-example.md#来源和引用)。
 
 ## 从哪里开始
 
@@ -114,7 +116,7 @@ cd easyqc
 
 > Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.0, 2026).
 
-也可以点 GitHub 仓库页的“Cite this repository”，内容来自 [CITATION.cff](CITATION.cff)。配套论文发表后，请以论文为主要引用。
+也可以点 GitHub 仓库页的“Cite this repository”，内容来自 [CITATION.cff](CITATION.cff)。配套论文发表后，请以论文为主要引用。用到示例数据时，请另外引用[数据集的论文](docs/manual/zh-CN/10-worked-example.md#来源和引用)。
 
 ## 许可证
 

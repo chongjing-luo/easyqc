@@ -78,7 +78,9 @@ Install your [image viewers](docs/manual/en/11-install.md#111-programs-for-viewi
 
 ## Example data
 
-The whole manual uses one example: T1 and resting-state images of five subjects from the ISYB dataset, with the [results](docs/manual/en/10-worked-example.md#101-what-is-in-the-example-data) of FreeSurfer, CCS and the HCP pipelines. The [finished project](docs/manual/en/10-worked-example.md#1010-compare-with-the-finished-project-isyb) `easyqc_ISYB` comes in the same folder as the data; unpack it, import it, and it runs. It has four modules:
+The whole manual uses one example: T1 and resting-state images of five subjects from the ISYB dataset, with the [results](docs/manual/en/10-worked-example.md#101-what-is-in-the-example-data) of FreeSurfer, CCS and the HCP pipelines and a [finished project](docs/manual/en/10-worked-example.md#1010-compare-with-the-finished-project-isyb).
+
+**Download:** [EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest) (about 870 MB). Unpack it, choose “Import project” in EasyQC and select the folder `easyqc_ISYB_linux`; no path has to be changed. You need EasyQC 1.5.0 or later. The project has four modules:
 
 | Module | What is checked | Viewed in |
 |---|---|---|
@@ -87,7 +89,7 @@ The whole manual uses one example: T1 and resting-state images of five subjects 
 | [`coregistrationHCP`](docs/manual/en/10-worked-example.md#106-check-the-functional-images-coregistrationhcp-and-checksfc) | Registration of the functional image to the surfaces | wb_view |
 | [`checkSFC`](docs/manual/en/10-worked-example.md#106-check-the-functional-images-coregistrationhcp-and-checksfc) | Quality of the functional connectivity maps | wb_view |
 
-The data will be published separately; the address will be given here.
+The images come from the public dataset ISYB; when you use them, please cite [Gao et al. (2022)](https://doi.org/10.1038/s41597-022-01413-3). See [Download](docs/manual/en/10-worked-example.md#download) for the commands and how to check the file, and [Source and citation](docs/manual/en/10-worked-example.md#source-and-citation) for the terms.
 
 ## Where to start
 
@@ -114,7 +116,7 @@ The same pages are in the application: choose “Documentation” at the bottom 
 
 > Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.0, 2026).
 
-“Cite this repository” on GitHub gives the same from [CITATION.cff](CITATION.cff). Once the accompanying paper is published, please cite the paper.
+“Cite this repository” on GitHub gives the same from [CITATION.cff](CITATION.cff). Once the accompanying paper is published, please cite the paper. If you use the example data, please also cite [the paper of the dataset](docs/manual/en/10-worked-example.md#source-and-citation).
 
 ## License
 

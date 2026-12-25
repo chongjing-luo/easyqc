@@ -59,7 +59,7 @@ sub              来自名单，每行不同：001、002、003 ……
 
 ## 2.2 准备数据和软件
 
-ISYB 示例数据有五名被试（`001`–`005`），每人一幅 T1 像和一次静息态功能像，都已经处理好。数据将另行公开下载；下面假设解压在 `/data/ISYB`，用到其中五个文件夹：
+ISYB 示例数据有五名被试（`001`–`005`），每人一幅 T1 像和一次静息态功能像，都已经处理好。在[下载页](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)下载 `EasyQC-ISYB.zip`（约 870 MB），解压得到 `ISYB` 文件夹。下面假设它在 `/data/ISYB`，用到其中五个文件夹：
 
 | 文件夹 | 里面是什么 | 用来检查 |
 |---|---|---|
@@ -71,9 +71,9 @@ ISYB 示例数据有五名被试（`001`–`005`），每人一幅 T1 像和一�
 
 看图用三个软件：[MRIcroGL](06-viewers.md#63-mricrogl)、[Freeview](06-viewers.md#62-freeview)（FreeSurfer）和 [wb_view](06-viewers.md#65-connectome-workbenchwb_view)（Connectome Workbench）。没有装也能跟着做，只是看不到图像，评分照常。
 
-详细说明：[安装 EasyQC](11-install.md#112-安装-easyqc)、[安装看图的软件](11-install.md#111-看图的软件)、[示例数据里有什么](10-worked-example.md#101-示例数据里有什么)。
+详细说明：[安装 EasyQC](11-install.md#112-安装-easyqc)、[安装看图的软件](11-install.md#111-看图的软件)、[示例数据里有什么](10-worked-example.md#101-示例数据里有什么)、[用命令下载并核对](10-worked-example.md#下载)、[数据的来源和引用](10-worked-example.md#来源和引用)。
 
-> 想先看做好的样子：“项目管理”页点“导入项目”，选择数据里名字以 `easyqc_ISYB` 开头的文件夹，再点“打开项目”。模块都已配好，可以直接“启动质控”。这个项目里有什么，见 [10.10 节](10-worked-example.md#1010-对照配好的项目-isyb)。
+> 想先看做好的样子：“项目管理”页点“导入项目”，选择数据里的 `easyqc_ISYB_linux` 文件夹，再点“打开项目”。模块都已配好，可以直接“启动质控”。这个项目里有什么，见 [10.10 节](10-worked-example.md#1010-对照配好的项目-isyb)。
 
 ## 2.3 新建项目，导入名单
 

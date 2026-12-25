@@ -59,7 +59,7 @@ Choose a term on the left for the details.
 
 ## 2.2 Prepare the data and the programs
 
-The ISYB example data has five subjects (`001`–`005`), each with a T1 image and a resting-state functional image, already processed. It will be published separately. Below, it is unpacked in `/data/ISYB`, and five of its folders are used:
+The ISYB example data has five subjects (`001`–`005`), each with a T1 image and a resting-state functional image, already processed. Download `EasyQC-ISYB.zip` (about 870 MB) from the [download page](https://github.com/chongjing-luo/easyqc-isyb/releases/latest) and unpack it to get the folder `ISYB`. Below, it is in `/data/ISYB`, and five of its folders are used:
 
 | Folder | Content | Used to check |
 |---|---|---|
@@ -71,9 +71,9 @@ The ISYB example data has five subjects (`001`–`005`), each with a T1 image an
 
 Three programs show the images: [MRIcroGL](06-viewers.md#63-mricrogl), [Freeview](06-viewers.md#62-freeview) (FreeSurfer) and [wb_view](06-viewers.md#65-connectome-workbench-wb_view) (Connectome Workbench). You can follow along without them; you will not see the images, but you can still rate.
 
-Details: [install EasyQC](11-install.md#112-install-easyqc), [install the viewers](11-install.md#111-programs-for-viewing-images), [what is in the example data](10-worked-example.md#101-what-is-in-the-example-data).
+Details: [install EasyQC](11-install.md#112-install-easyqc), [install the viewers](11-install.md#111-programs-for-viewing-images), [what is in the example data](10-worked-example.md#101-what-is-in-the-example-data), [download and check it with commands](10-worked-example.md#download), [its source and citation](10-worked-example.md#source-and-citation).
 
-> To look at the finished result first, choose “Import project” on the page “Project management”, select the folder in the data whose name begins with `easyqc_ISYB`, and choose “Open project”. Its modules are ready, so you can choose “Start QC” at once. [Section 10.10](10-worked-example.md#1010-compare-with-the-finished-project-isyb) says what is in it.
+> To look at the finished result first, choose “Import project” on the page “Project management”, select the folder `easyqc_ISYB_linux` in the data, and choose “Open project”. Its modules are ready, so you can choose “Start QC” at once. [Section 10.10](10-worked-example.md#1010-compare-with-the-finished-project-isyb) says what is in it.
 
 ## 2.3 Create the project and import the list
 
