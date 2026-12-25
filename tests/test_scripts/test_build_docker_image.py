@@ -389,6 +389,130 @@ def test_unreadable_size_report_is_a_failure_not_a_silent_success(
 
 
 # ---------------------------------------------------------------------------
+# verify_image: the checks of a fresh build, run on an image that already exists
+# ---------------------------------------------------------------------------
+PUBLISHED = "ghcr.io/example/easyqc:3.4.5"
+
+
+def _clean_answers(version: str = "3.4.5") -> _ScriptedRunner:
+    """What docker answers for an image that holds what it should."""
+
+    return _ScriptedRunner(
+        None,  # container content check
+        None,  # import smoke
+        subprocess.CompletedProcess([], 0, stdout=f"{version}\n", stderr=""),
+        subprocess.CompletedProcess(
+            [], 0, stdout=f"sha256:{'a' * 64} 1234567\n", stderr=""
+        ),
+    )
+
+
+def test_verify_image_checks_an_existing_image_and_builds_nothing(
+    docker_project: Path, capsys
+) -> None:
+    """The workflow pushes an image, throws away its local copy and pulls back
+    what the registry holds; that copy is checked as a fresh build is, and
+    nothing is built."""
+
+    runner = _clean_answers()
+
+    result = build_docker_image.verify_image(
+        PUBLISHED, "3.4.5",
+        project_root=docker_project, docker="/controlled/docker", runner=runner,
+    )
+
+    assert result == 0
+    commands = [command for command, _kwargs in runner.calls]
+    assert [command[1] for command in commands] == ["run", "run", "run", "image"]
+    assert commands[0] == [
+        "/controlled/docker", "run", "--rm", "--interactive", "--network", "none",
+        "--user", "root", "--entrypoint", "python", PUBLISHED, "-",
+        build_docker_image.APP_ROOT, "/", LICENSE_SHA256,
+    ]
+    assert commands[1][:-2] == [
+        "/controlled/docker", "run", "--rm", "--network", "none",
+        "--entrypoint", "python", "--workdir", build_docker_image.APP_ROOT,
+        "--env", "QT_QPA_PLATFORM=offscreen", PUBLISHED,
+    ]
+    assert commands[1][-2:] == ["-c", "import gui_qt.main_window"]
+    assert commands[2] == [
+        "/controlled/docker", "run", "--rm", "--network", "none", PUBLISHED, "--version",
+    ]
+    assert commands[3] == [
+        "/controlled/docker", "image", "inspect", "--format", "{{.Id}} {{.Size}}", PUBLISHED,
+    ]
+    output = capsys.readouterr().out
+    for step in ("verify", "import", "version", "inspect"):
+        assert f"PASS {step}" in output
+    assert f"PASS docker image {PUBLISHED}" in output
+    assert "FAIL" not in output
+    assert "RUN build" not in output
+
+
+def test_a_pulled_image_that_reports_another_version_fails_naming_both(
+    docker_project: Path, capsys
+) -> None:
+    runner = _clean_answers(version="3.4.4")
+
+    result = build_docker_image.verify_image(
+        PUBLISHED, "3.4.5", project_root=docker_project, docker="docker", runner=runner
+    )
+
+    assert result == 1
+    assert len(runner.calls) == 3  # the size of an image that failed is not read
+    assert "FAIL version (image reports '3.4.4', expected '3.4.5')" in capsys.readouterr().out
+
+
+def test_the_verify_option_takes_its_version_from_the_option_or_a_plain_tag(
+    docker_project: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(build_docker_image.shutil, "which", lambda _name: "/controlled/docker")
+    keyword = {"project_root": docker_project}
+
+    assert build_docker_image.main(["--verify", "ghcr.io/example/easyqc:3.4.5"], runner=_clean_answers(), **keyword) == 0
+    assert build_docker_image.main(
+        ["--verify", "ghcr.io/example/easyqc:3.4.5-abc1234", "--version", "3.4.5"],
+        runner=_clean_answers(), **keyword,
+    ) == 0
+    capsys.readouterr()
+
+    for image, option in (
+        ("ghcr.io/example/easyqc:3.4.5-abc1234", []),        # the tag does not say the version
+        ("ghcr.io/example/easyqc:latest", []),
+        ("ghcr.io/example/easyqc", []),                      # no tag is named
+        ("ghcr.io/example/easyqc", ["--version", "3.4.5"]),  # no tag is named
+        ("ghcr.io/example/easyqc:3.4.5", ["--version", "three"]),
+    ):
+        runner = _ScriptedRunner()
+        assert build_docker_image.main(["--verify", image, *option], runner=runner, **keyword) == 2
+        assert runner.calls == []
+    error = capsys.readouterr().err
+    assert "ERROR docker image preflight:" in error
+    assert "pass --version" in error
+    assert "must name one tag" in error
+
+    runner = _ScriptedRunner()  # the option without --verify names nothing to check
+    assert build_docker_image.main(["--version", "3.4.5"], runner=runner, **keyword) == 2
+    assert runner.calls == []
+    assert "it goes with --verify" in capsys.readouterr().err
+
+
+def test_verify_needs_the_check_script_and_the_licence_before_docker_runs(
+    docker_project: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(build_docker_image.shutil, "which", lambda _name: "/controlled/docker")
+    (docker_project / "docker" / "verify_image_contents.py").unlink()
+    runner = _ScriptedRunner()
+
+    assert build_docker_image.main(
+        ["--verify", PUBLISHED], project_root=docker_project, runner=runner
+    ) == 2
+
+    assert runner.calls == []
+    assert "missing build input: docker/verify_image_contents.py" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
 # Preflight: refuse to start with an unsafe or unusable request
 # ---------------------------------------------------------------------------
 def test_main_requires_a_docker_executable_and_runs_nothing(

@@ -36,18 +36,31 @@ EasyQC 产品只有一套 PySide6/Qt Widgets 代码；Linux、Windows 和 macOS 
 
 ### 1.2 可选：Docker 应用镜像（X11 转发）
 
-Docker 镜像是可选的构建产物，不是日常桌面交付方式：原生安装包与源码 `.venv`
-仍是主路径。它只面向 Linux x86_64 宿主机上的 X11 转发显示，不带外部查看器
-（EasyQC 启动的 freeview、wb_view 等程序在容器里不可用），也没有推送或 CI
-流程。
+Docker 镜像是可选的构建产物：原生安装包与源码 `.venv` 仍是主路径。它只
+面向 Linux x86_64 宿主机上的 X11 转发显示，不带外部查看器（EasyQC 启动
+的 freeview、wb_view 等程序在容器里不可用）。
 
-在仓库根目录构建（需要 Python 3.10+ 和本机 Docker；不运行 PyInstaller）：
+镜像由工作流（`.github/workflows/docker-image.yml`）在 GitHub 上构建、验证
+并发布到 `ghcr.io/chongjing-luo/easyqc`：推送 `vX.Y.Z` 标签时发布
+`<版本>` 和 `latest`；手动运行时发布 `<版本>-<提交号>` 和 `edge`，不会
+覆盖已发布的版本。发布之后，工作流删掉本地副本，把镜像从仓库拉回来再
+验证一遍，所以验证过的就是别人下载到的那一份。
+
+拉取（包没有公开时，先 `docker login ghcr.io`）：
 
 ```bash
-python build.py --docker-image      # 即 scripts/build_docker_image.py
+docker pull ghcr.io/chongjing-luo/easyqc:<版本>
 ```
 
-脚本产出本地标签 `easyqc:<EASYQC_VERSION>`，从不推送。构建上下文由
+也可以在仓库根目录自己构建（需要 Python 3.10+ 和本机 Docker；不运行
+PyInstaller）：
+
+```bash
+python build.py --docker-image                                  # 即 scripts/build_docker_image.py
+python scripts/build_docker_image.py --verify IMAGE:<版本>       # 只检查一个已有的镜像，不构建
+```
+
+脚本产出本地标签 `easyqc:<EASYQC_VERSION>`，本身不推送。构建上下文由
 `.dockerignore` 白名单限制为 `easyqc.py`、`requirements.txt` 和 `core/`、
 `gui_qt/`、`models/`、`utils/`；仓库里的 `projects/`、`projects.json`、
 `app_settings.json`、`Claude outputs/` 等真实数据不会进入上下文。镜像以非
@@ -56,7 +69,7 @@ root 用户运行，代码目录只读，安装状态写到可挂载的 `/data`�
 `QT_QPA_PLATFORM=offscreen` 导入 `gui_qt.main_window` 并核对 `--version`；
 任一步失败都以非零状态退出。
 
-启动（`<版本>` 以脚本输出为准；数据目录挂到 `/data` 才能保留项目与设置）：
+启动（`<版本>` 以发布为准；数据目录挂到 `/data` 才能保留项目与设置）：
 
 ```bash
 xhost +si:localuser:"$(id -un)"     # 只授权本机当前用户
@@ -67,15 +80,16 @@ docker run --rm --name easyqc \
   --ipc=host \
   --user="$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$HOME/EasyQC-docker-data:/data" \
-  easyqc:<版本>
+  ghcr.io/chongjing-luo/easyqc:<版本>
 xhost -si:localuser:"$(id -un)"     # 退出后收回授权
 ```
 
-> **未验证**：真实 X11 会话中的启动（上面的 `docker run`）没有验证过——构建
-> 机没有可用的显示会话。已在容器内验证的是：Xvfb 虚拟 X 服务器上经 xcb
-> 平台启动完整界面、offscreen 导入、非 GUI 测试道。Wayland、SSH X11 转发
-> （`DISPLAY` 是 `localhost:10.0` 一类 TCP 地址时需要 `--network=host`）、
-> 中文输入法、高 DPI 和不同 uid 的宿主机均未验证。
+> **已验证**：上面这条 `docker run` 在宿主机的 Xvfb 虚拟 X 服务器上启动过
+> 1.4.0（2026-12-21）和 1.4.1（2026-12-25，截图核对的是完整的主界面）；
+> 容器内用 Xvfb 经 xcb 平台启动完整界面、offscreen 导入、非 GUI 测试道也都
+> 跑过。**未验证**：桌面登录会话里的实际显示效果（缩放、合成）、Wayland、
+> SSH X11 转发（`DISPLAY` 是 `localhost:10.0` 一类 TCP 地址时需要
+> `--network=host`）、中文输入法、高 DPI 和不同 uid 的宿主机。
 
 已知限制：容器只看得到挂载进来的路径，已有项目目录需以相同路径挂载，否则
 请在 `/data` 下新建项目。镜像内的 Python 是基础镜像自带的 3.10.x（构建时为

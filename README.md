@@ -95,13 +95,19 @@ pip install -r requirements.txt
 
 ### 可选：Docker 应用镜像（Linux，X11 转发）
 
-Docker 镜像是可选的构建产物，不是日常桌面交付方式；原生安装包与源码虚拟环境仍是主路径。它只面向 Linux x86_64 宿主机上的 X11 转发显示，不带外部查看器，也没有推送或 CI 流程。在仓库根目录构建：
+Docker 镜像是可选的构建产物；原生安装包与源码虚拟环境仍是主路径。它只面向 Linux x86_64 宿主机上的 X11 转发显示，不带外部查看器。镜像由 GitHub 上的工作流构建、验证并发布到 `ghcr.io/chongjing-luo/easyqc`：推送版本标签时发布 `<版本>` 和 `latest`，手动运行时发布 `<版本>-<提交号>` 和 `edge`。包没有公开时，拉取前先 `docker login ghcr.io`：
 
 ```bash
-python build.py --docker-image      # 产出本地标签 easyqc:<EASYQC_VERSION>，从不推送
+docker pull ghcr.io/chongjing-luo/easyqc:<版本>
 ```
 
-构建上下文由 `.dockerignore` 白名单限制为运行时文件，仓库里的 `projects/`、`projects.json` 等真实数据不会进入镜像；脚本构建后会在一次性容器里验证这一点并做 offscreen 冒烟。`docker run` 的启动命令、已验证与**未验证**的范围（真实 X11 会话中的启动尚未验证）见[安装与项目管理](docs/guide/04-installation-and-project-management.md)的 1.2 节。
+启动命令见[安装与项目管理](docs/guide/04-installation-and-project-management.md)的 1.2 节。也可以在仓库根目录自己构建：
+
+```bash
+python build.py --docker-image      # 产出本地标签 easyqc:<EASYQC_VERSION>，不推送
+```
+
+构建上下文由 `.dockerignore` 白名单限制为运行时文件，仓库里的 `projects/`、`projects.json` 等真实数据不会进入镜像；构建后会在一次性容器里验证这一点并做 offscreen 冒烟。工作流发布之后还会删掉本地副本，把镜像从仓库拉回来再验证一遍。
 
 ### Windows 特别说明
 
