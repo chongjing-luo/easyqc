@@ -38,11 +38,14 @@
 | `source: not found` | Linux 的 Shell 执行用 `/bin/sh` | 写 `.`，或整段放进 `bash -c '…'` |
 | 找不到 `/bin/fslhd` 之类以 `/bin/` 开头的文件 | `FSLDIR` 等变量没有设置 | [5.7 节](05-modules.md)的办法 2 或 4 |
 | 这一条的列 X 为空 | 名单里缺这个值 | 补上，或照常评分 |
-| 路径从空格处断开 | 没加引号 | `"${subjects_dir}/${subses}/…"` |
+| 路径从空格处断开 | 没加引号 | `"${subjects_dir}/${sub}/…"` |
 | `$HOME`、`\|`、`&&` 不起作用 | 命令组是直接执行 | 改成 Shell 执行；Windows 上改成批处理（cmd），变量写 `%名字%` |
 | 换条目后旧窗口不关 | 没勾选关闭选项，或用 `open -a`、`xdg-open` 启动 | [5.11 节](05-modules.md) |
 | Freeview 里图像太白或太黑 | 显示范围 `grayscale` 不合适 | [6.2 节](06-viewers.md#小提示图像太白或太黑) |
-| wb_view 的场景打开了但没有图 | 新场景和模板的文件夹深度不同 | [6.5 节](06-viewers.md) |
+| wb_view 的场景打开了但没有图 | 新场景和模板的文件夹深度不同 | [6.5 节](06-viewers.md#65-connectome-workbenchwb_view) |
+| wb_view 里只有第一个被试有颜色，其他都是灰的 | 配色存进了那名被试的图像文件，没有存进场景 | 重新做模板，保存场景时勾选 “Add modified palette color mapping to scene”（[6.5 节](06-viewers.md#65-connectome-workbenchwb_view)） |
+| Surf Ice 里看不到皮层下面的纤维 | 画质是 Poor，透明不起作用 | [6.8 节](06-viewers.md#68-白质纤维mrviewsurf-icedsi-studio) |
+| Python 的临时脚本运行完了，没有图 | 这个 Python 缺少显示图形的部件，或代码最后没有 `plt.show()` | [6.12 节](06-viewers.md#612-用自己的代码画图) |
 | 关掉窗口后容器还在运行 | `docker run` 没有 `--init` | 加上；已残留的用 `docker rm -f 容器名` |
 | “启动设置超过 10 秒没有执行完” | `~/.bashrc` 里有很慢或等待输入的命令 | 移到需要时才执行的地方，再“重新读取” |
 

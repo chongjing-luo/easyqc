@@ -20,10 +20,10 @@ The work has four steps, in the same order as the navigation on the left:
 The parts of a command that differ between items are written as placeholders. Each item fills in its own values:
 
 ```text
-command of the module   freeview -v ${subjects_dir}/${subses}/mri/orig/001.mgz
+command of the module   freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz
 
 subjects_dir            a constant, the same for all items: /data/ISYB/SUBJECTS_DIR
-subses                  a column of the list, different in each row: 001, 002, 003 …
+sub                     a column of the list, different in each row: 001, 002, 003 …
 
 opening 001_anat01      freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
 opening 002_anat01      freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz
@@ -40,9 +40,9 @@ Anything you can open with a command in a terminal can be used this way. EasyQC 
 | `easyqcid` | The identifier of an item, unique in the project; ratings are matched by it | `001_anat01` |
 | Master QC list | The table of all items, one column per variable | 10 rows, 14 columns |
 | Constant | A value shared by all items, such as a data folder | `subjects_dir` |
-| QC module | One check: which items, what to rate, which command opens them | `reconstruction` |
+| QC module | One check: which items, what to rate, which command opens them | `anatprep` |
 | Rater | The identifier of the person who rates | `rater1` |
-| Result association | Brings ratings or paths from one row to a matching row, for example from the T1 image to the functional image of the same scan. Set it up with “Result associations” on the pages of the master list and the results | `anat_fsrecon_dir` |
+| Result association | Brings ratings or paths from one row to a matching row, for example from the T1 image to the functional image of the same scan. Set it up with “Result associations” on the pages of the master list and the results | `fsrecon` |
 
 ### Three rules about your data
 
@@ -54,13 +54,13 @@ Anything you can open with a command in a terminal can be used this way. EasyQC 
 
 ### Before you start
 
-1. The example data and the finished project will be published separately, together in one folder; unpack it anywhere. Below it is `/data/ISYB`. Use the project `easyqc_ISYB_linux` on Linux and `easyqc_ISYB_mac` on macOS; both are called `easyqc_ISYB` here.
-2. Check that `freeview` runs in a terminal. Without FreeSurfer, go to section 2.3, which opens files with a program of your system.
+1. The example data and the finished project will be published separately, together in one folder; unpack it anywhere. Below it is `/data/ISYB`. The name of the project folder starts with `easyqc_ISYB`; it is called `easyqc_ISYB` here.
+2. Install MRIcroGL and check that `freeview` runs in a terminal. Without FreeSurfer, go to section 2.3, which opens files with a program of your system.
 
 ### Open the project
 
 1. Start EasyQC. On the page “Project management” choose “Import project” and select the folder `easyqc_ISYB`.
-2. Choose “Open project”. The right side shows an overview: 10 items, 11 modules, and how many items each module has rated.
+2. Choose “Open project”. The right side shows an overview: 10 items, 4 modules, and how many items each module has rated.
 
 ![The project page](images/project-en.png)
 
@@ -70,19 +70,19 @@ Open “Constants”. All paths in the commands come from here. The data paths s
 
 ### Start a module and rate
 
-1. Open “QC modules” and choose “Start QC” in the row `reconstruction`. This module checks the surface reconstruction by FreeSurfer; its list has the 5 structural images.
-2. The QC window opens, and Freeview shows the first item, `001_anat01`: the T1 image with the white and pial surfaces of both hemispheres.
-3. Choose a score for each of the three rating items: `headmotion`, `skullstrip` and `fs_recon`. This module uses 0 to 4, from unusable to almost perfect. Add tags or a note where needed.
-4. Choose “Save and next” (Ctrl+Enter). The rating is saved, Freeview closes the image and opens `002_anat01`.
+1. Open “QC modules” and choose “Start QC” in the row `anatprep`. This module checks head motion, skull stripping and surface reconstruction; its list has the 5 structural images.
+2. The QC window opens together with the first item, `001_anat01`: MRIcroGL shows the raw T1 image, and Freeview shows the brain mask and the white and pial surfaces on the T1 image.
+3. Choose a score for each of the three rating items: `headmotion`, `skullstrip` and `fsrecon`. All use 0 to 3, from complete failure to no visible flaw. Add tags or a note where needed.
+4. Choose “Save and next” (Ctrl+Enter). The rating is saved, both programs close and open `002_anat01`.
 
-![The QC window](images/qc-en.png)
+![The QC window and the two viewers](images/view-both-en.png)
 
 Rate two or three items and close the window. Next time, the module continues at the item where you stopped.
 
 ### Look at the results
 
-1. Open “QC results” and choose “Refresh results” (F5). Each item is a row. Rating columns are named `module.rater.field`; `reconstruction.rater1.score3` is the third rating item, `fs_recon`.
-2. To find what is missing, choose “Filter”, select the column `reconstruction.rater1.score1` and “Is empty”, and apply it.
+1. Open “QC results” and choose “Refresh results” (F5). Each item is a row. Rating columns are named `module.rater.field`; `anatprep.rater1.score3` is the third rating item, `fsrecon`.
+2. To find what is missing, choose “Filter”, select the column `anatprep.rater1.score1` and “Is empty”, and apply it.
 3. Choose “Export…” (Ctrl+E) to save a CSV file. It contains what you see: the filtered rows, in the current order, with the visible columns.
 
 ![The results page](images/results-en.png)

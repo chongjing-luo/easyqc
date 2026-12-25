@@ -2,15 +2,15 @@
 
 一个模块是一项检查任务，规定三件事：
 
-| 规定什么 | 在哪里设 | ISYB 的 `reconstruction` 模块 |
+| 规定什么 | 在哪里设 | ISYB 的 `anatprep` 模块 |
 |---|---|---|
-| 检查哪些条目 | 质控名单（筛选） | `moddir` 开头为 `anat`，10 条里的 5 条 |
-| 记录哪些判断 | 评分项、标签 | 头动伪影、颅骨剥离、皮层重建各打 0–4 分；两个标签 |
-| 用什么打开 | 外部图像查看器的命令 | 用 Freeview 打开 T1 像，叠加左右脑的皮层面 |
+| 检查哪些条目 | 质控名单（筛选） | `moddir` 开头为 `anat`，10 条里的 5 条结构像 |
+| 记录哪些判断 | 评分项、标签 | 头动、颅骨剥离、皮层重建各打 0–3 分；两个标签 |
+| 用什么打开 | 外部图像查看器的命令 | MRIcroGL 打开原始 T1 像，Freeview 叠加脑掩膜和左右脑的皮层面 |
 
 一个项目可以有任意多个模块，互不影响；一个模块也可以评好几项。通常一种“看法”一个模块：需要换软件、换视图或换一批条目时，就另建一个。
 
-这一章讲模块的每个部分，第 6 章讲各个软件的命令，并逐个讲解 ISYB 的 11 个模块。
+这一章讲模块的每个部分，[第 6 章](06-viewers.md)讲各个软件的命令怎样一步步写出来。
 
 ![模块页](images/module.png)
 
@@ -21,7 +21,7 @@
 | 按钮 | 作用 |
 |---|---|
 | 新建模块（Ctrl+Shift+N） | 从空白开始 |
-| 导入模块（Ctrl+Shift+I） | 从别人给的模块 JSON 文件添加 |
+| 导入模块（Ctrl+Shift+I） | 从模块 JSON 文件添加：别人导出的，或另一个项目 `modules/` 文件夹里的 |
 | 从模板添加 | 从本机的模块模板复制一份（5.10 节） |
 | 删除模块、导出模块（Ctrl+E）、上移、下移 | 作用于选中的模块。删除模块不删除它的评分文件 |
 | 拖动一行 | 调整模块的先后，蓝线标出会落在哪里，松手就保存 |
@@ -44,7 +44,7 @@
 | 只看功能像 | `mod` 等于 `func` |
 | 头动大的重点看 | `fd_mean` 大于 `0.5`（MRIQC 的指标先导入名单） |
 | 分给自己的 | `rater` 包含 `rater1`（[7.7 节](07-run-qc.md)） |
-| 结构像评过、而且合格的功能像 | 结果关联带过来的评分，例如 `anat_skullstriping_score1` 属于 `2`、`3`、`4`（[8.5 节](08-results.md#85-结果关联在一行里用到另一行的数据)） |
+| 结构像评过、而且合格的功能像 | 结果关联带过来的评分，例如 `fsrecon` 属于 `2`、`3`（[8.5 节](08-results.md#85-结果关联在一行里用到另一行的数据)） |
 
 - 每次启动质控时按**当时的名单**重新筛选，名单加了新条目就会包含进来。
 - “查看名单”随时看这个模块要检查哪些条目，按质控时的顺序排列。
@@ -76,7 +76,7 @@
 
 | 写法 | 按钮 | 类型 |
 |---|---|---|
-| `0-4` | 0 1 2 3 4 | 数值 |
+| `0-3` | 0 1 2 3 | 数值 |
 | `5` | 1 2 3 4 5 | 数值 |
 | `Poor,Fair,Good` | Poor　Fair　Good | 类别 |
 | `Pass,Fail` | Pass　Fail | 类别 |
@@ -93,15 +93,17 @@
 
 ### 评分标准
 
-EasyQC 不规定评分标准，但结果是否可靠取决于它。ISYB 的 0–4 分是这样定的，几个模块共用同一套：
+EasyQC 不规定评分标准，但结果是否可靠取决于它。ISYB 的五个评分项共用同一套 0–3 分，再逐项写清楚每个分数的表现：
 
-| 分数 | 含义 | 颅骨剥离怎样算 | 功能像配准怎样算 |
-|---|---|---|---|
-| 4 | 几乎完美 | 掩膜贴合脑边界，看不到遗漏或多余 | 皮层轮廓与功能像的边界处处吻合 |
-| 3 | 很好 | 个别层面有一两个体素的偏差 | 局部有轻微偏差，不影响任何脑区 |
-| 2 | 还可以 | 小块脑组织缺失或残留颅外组织，范围有限 | 某一处偏差明显，其余正常 |
-| 1 | 非常差，谨慎使用 | 多处缺失或残留 | 整体偏移，或有明显旋转 |
-| 0 | 完全不可用 | 大块脑组织缺失 | 完全没有对上 |
+| 评分项 | 0 完全失败 | 1 严重瑕疵 | 2 轻微瑕疵 | 3 未见瑕疵 |
+|---|---|---|---|---|
+| 头动 `headmotion` | 组织边界无法辨认 | 波纹或模糊明显，部分组织边界不清 | 波纹轻微，组织边界清晰 | 未见波纹和模糊 |
+| 颅骨剥离 `skullstrip` | 大部分脑组织缺失，或颅骨基本未去除 | 皮层有明显遗漏，或残留的脑外组织影响软膜面 | 少量脑外组织残留，未影响皮层 | 掩膜与脑边界吻合 |
+| 皮层重建 `fsrecon` | 表面缺失，或大范围偏离组织边界 | 多处明显偏离 | 个别位置略有偏离 | 与组织边界吻合 |
+| 配准 `coregistrationHCP` | 整体错位 | 明显偏移，或局部严重错位 | 局部略有偏移 | 与功能像的边界吻合 |
+| 功能连接图 `quality` | 看不出网络 | 网络隐约可辨，零散斑块或大范围正相关明显 | 网络可辨认，局部不连贯 | 网络清楚、连贯 |
+
+这样定的好处是各项可以用同一条界线：不低于 2 分算合格（[10.8 节](10-worked-example.md)）。它只是一个例子，你的标准取决于研究目的和样本。
 
 建议这样定自己的标准：
 
@@ -127,17 +129,17 @@ EasyQC 不规定评分标准，但结果是否可靠取决于它。ISYB 的 0–
 - `project_dir`，这个项目所在的文件夹。
 
 ```text
-freeview -v ${subjects_dir}/${subses}/mri/orig/001.mgz
+freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz
 ```
 
-都不是的名字原样留下，例如 Shell 里的 `$HOME`。带点、空格或连字符的列名不能当占位符。命令后面紧跟字母时用带大括号的写法：`${subses}_T1`。MATLAB 和 R 的脚本里，引号外只认 `${名字}`（[5.6 节](#56-四种执行方式)）。
+都不是的名字原样留下，例如 Shell 里的 `$HOME`。带点、空格或连字符的列名不能当占位符。命令后面紧跟字母时用带大括号的写法：`${sub}_T1`。MATLAB 和 R 的脚本里，引号外只认 `${名字}`（[5.6 节](#56-四种执行方式)）。
 
 ### 引号和空格
 
 **路径可能有空格时，给整段路径加双引号**：
 
 ```text
-freeview -v "${subjects_dir}/${subses}/mri/orig/001.mgz"
+freeview -v "${subjects_dir}/${sub}/mri/orig/001.mgz"
 ```
 
 不加引号时，`/data/my study/…` 会被拆成两个参数。
@@ -165,8 +167,8 @@ freeview -v "${subjects_dir}/${subses}/mri/orig/001.mgz"
 
 ```bash
 freeview --layout 4 --viewsize 900 800 \
-  -v ${subjects_dir}/${subses}/mri/orig/001.mgz:opacity=1 \
-  -f ${subjects_dir}/${subses}/surf/lh.pial:edgecolor=red
+  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \
+  -f ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=red
 ```
 
 **有先后关系的命令必须写在同一个 Shell 组里**，用 `&&` 连接，前一条成功才运行后一条：
@@ -178,14 +180,14 @@ freeview --layout 4 --viewsize 900 800 \
 **直接执行**：按空格拆成程序和参数，引号里的算一个，然后直接启动。`|`、`>`、`&&` 在这里没有特殊含义，保存模块时会提醒。
 
 ```text
-wb_view "${hcp_dir}/${subses}/MNINonLinear/T1w.nii.gz"
+wb_view "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
 **临时脚本**：框里写的代码存成一个临时文件，交给指定的程序运行，程序退出后自动删除。例如用 MRIcroGL 打开一张图：语言选 Python，“用这个程序运行”填 `${mricrogl_dir}`，框里写：
 
 ```python
 import gl
-gl.loadimage("${subjects_dir}/${subses}/mri/orig/001.mgz")
+gl.loadimage("${subjects_dir}/${sub}/mri/orig/001.mgz")
 ```
 
 | 语言 | 程序填什么 | 实际怎样运行 | 什么时候结束 |
@@ -194,7 +196,7 @@ gl.loadimage("${subjects_dir}/${subses}/mri/orig/001.mgz")
 | MATLAB | `matlab`，或它的完整路径 | `matlab -nodesktop -r "…"`，在里面运行临时文件 | 图形窗口都关掉后自动退出 |
 | R | `Rscript`，或它的完整路径 | `Rscript 临时文件.R` | 图形窗口都关掉后自动退出 |
 
-- **变量写在引号里最稳妥**：`"{subses}"`、`'{subses}'`。值里有引号、反斜杠也会按这种语言的规则处理好。
+- **变量写在引号里最稳妥**：`"{sub}"`、`'{sub}'`。值里有引号、反斜杠也会按这种语言的规则处理好。
 - MATLAB 和 R 本身要用 `{}` 和 `$`，所以**引号外只认 `${名字}`**：`c{k}`、`df$age` 都不会被替换。引号外的数字照数字用，其他内容（包括 `001` 这样的编号）自动加上引号。注释里的不替换。
 - 脚本出错时程序马上结束，原因显示在“运行输出”里。
 - MATLAB 启动要十几秒到几十秒，每换一条都要重新启动一次，条目多时改用别的软件更快。没有 MATLAB 时，程序可以填 `octave`，大部分代码通用。
@@ -204,7 +206,7 @@ gl.loadimage("${subjects_dir}/${subses}/mri/orig/001.mgz")
 
 > 以前的写法是在命令框第一行写 `SCRIPT 程序`。旧模块不用改，打开后自动显示成“临时脚本”；把旧写法整段粘贴进来也会自动拆开。1.4.0 能运行 Python 的临时脚本，不认识 MATLAB 和 R 的。
 
-**几个命令组**：启动时按顺序全部运行，互相不等待。每组有自己的执行方式。ISYB 的 `AnatAll` 第一组用 MRIcroGL，第二组用 Freeview（[6.4 节](06-viewers.md)）。
+**几个命令组**：启动时按顺序全部运行，互相不等待。每组有自己的执行方式。ISYB 的 `anatprep` 第一组用 MRIcroGL，第二组用 Freeview（[6.4 节](06-viewers.md)）。
 
 不需要打开任何软件时可以没有命令组，只在 EasyQC 里记录评分。
 
@@ -272,7 +274,7 @@ MRIcroGL 在 Windows 上不把脚本的报错交给 EasyQC，“运行输出”�
 
 | 软件 | 只写完整路径行吗 | 还需要 |
 |---|---|---|
-| MRIcroGL、wb_view、wb_command、ITK-SNAP | 可以 | — |
+| MRIcroGL、wb_view、wb_command、ITK-SNAP、mrview、Surf Ice、DSI Studio | 可以 | — |
 | FSLeyes、装在 conda 环境里的 Python 程序 | 可以 | — |
 | **Freeview** | **不行** | `FREESURFER_HOME`，并把 `$FREESURFER_HOME/bin` 加进 `PATH`。6.0 的 `freeview` 是个脚本，会再去找同目录的 `freeview.bin` |
 | FreeSurfer 的处理工具（`mri_convert` 等） | 不行 | `FREESURFER_HOME`，再执行 `SetUpFreeSurfer.sh` |
@@ -334,7 +336,7 @@ call D:\miniconda3\condabin\conda.bat activate fsleyes
 办法 2 的写法（Shell 执行），以 Freeview 为例。`export` 只影响这一条命令：
 
 ```bash
-export FREESURFER_HOME=/opt/freesurfer && export PATH="$FREESURFER_HOME/bin:$PATH" && freeview -v "${subjects_dir}/${subses}/mri/orig/001.mgz"
+export FREESURFER_HOME=/opt/freesurfer && export PATH="$FREESURFER_HOME/bin:$PATH" && freeview -v "${subjects_dir}/${sub}/mri/orig/001.mgz"
 ```
 
 几个模块都要用时，把前半段存成常量 `fs_env`：
@@ -401,7 +403,10 @@ conda 环境和 Docker 容器里的程序见 [6.10 节](06-viewers.md)。
 | Connectome Workbench | `wb_command -version` |
 | FSLeyes | `fsleyes --version` |
 | FSL | `cat $FSLDIR/etc/fslversion` |
-| MRIcroGL | 打开后看“Help › About”；或在脚本里 `print(gl.version())` |
+| mrview（MRtrix3） | `mrview -version` |
+| DSI Studio | `dsi_studio --version` |
+| MRIcroGL、Surf Ice | 打开后看“Help › About”；或在脚本里 `print(gl.version())` |
+| ITK-SNAP | 打开后看“Help › About” |
 
 想让别人（或半年后的自己）看到同样的画面，还要做到：
 

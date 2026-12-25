@@ -60,26 +60,25 @@ EasyQC 启动时自动打开上次的项目。打开另一个项目时，只属�
 
 ![常量设置页](images/constants.png)
 
-一条路径通常由两部分组成：所有条目相同的部分放常量，每条不同的部分放名单的列。ISYB 的 `reconstruction` 模块就是这样：
+一条路径通常由两部分组成：所有条目相同的部分放常量，每条不同的部分放名单的列。ISYB 打开 T1 像的命令就是这样：
 
 ```text
-${subjects_dir}/${subses}/mri/orig/001.mgz
-└── 常量 ─────┘ └ 名单列 ┘
+${subjects_dir}/${sub}/mri/orig/001.mgz
+└── 常量 ─────┘ └名单列┘
 ```
 
 打开 `001_anat01` 时变成 `/data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz`，打开 `002_anat01` 时只有中间的 `001` 变成 `002`。数据整个搬走后，只改常量，模块不用动。
 
-ISYB 的常量：
+ISYB 的主要常量：
 
 | 常量 | 值 | 谁在用 |
 |---|---|---|
 | `data_dir` | `{project_dir}/..` | 下面这些数据目录 |
-| `bids_dir` | `{data_dir}/BIDS` | 从原始数据生成名单的代码 |
-| `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | Freeview、MRIcroGL 的模块 |
-| `hcp_dir`、`ccs_dir`、`sfc_dir` | `{data_dir}/HCP_DIR` 等，各流程的输出目录 | wb_view 的模块等 |
+| `bids_dir` | `{data_dir}/BIDS` | 从原始数据生成名单、打开原图 |
+| `subjects_dir` | `{data_dir}/SUBJECTS_DIR` | Freeview 看掩膜和皮层面 |
+| `hcp_dir` | `{data_dir}/HCP_DIR` | wb_view 的两个模块 |
 | `mricrogl_dir` | `/opt/MRIcroGL/MRIcroGL` | 程序的完整路径，不靠环境变量也能启动 |
-| `TEMPLATE_SCENE` | `{hcp_dir}/001/MNINonLinear/Results/rest/template.scene` | wb_view 的场景模板（[6.5 节](06-viewers.md)） |
-| `surfmodalL`、`surfmodalR` | 左右脑的标准皮层面 | 看统计图的模块 |
+| `TEMPLATE_SCENE`、`TEMPLATE_SFC` | `{hcp_dir}/001/MNINonLinear/Results/rest/template.scene` 等 | wb_view 的场景模板（[6.5 节](06-viewers.md)） |
 
 ### 常量里用别的常量
 

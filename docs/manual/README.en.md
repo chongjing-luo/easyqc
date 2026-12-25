@@ -6,7 +6,7 @@ The introduction and the quick start are in English. The detailed chapters are i
 
 ## I. Get to know EasyQC
 
-- [1 Introduction](../../README.en.md): what EasyQC does, who it is for, how to get it
+- [1 Introduction](../../README.en.md): what EasyQC does, what you can view, how to get it, the example data
 - [2 Quick start](02-quickstart.en.md): how it works, then one complete round of viewing, rating and exporting
 
 ## II. Every part explained
@@ -14,14 +14,14 @@ The introduction and the quick start are in English. The detailed chapters are i
 - [3 Projects and constants (Chinese)](03-projects-constants.md): create, import and clone projects; shared paths
 - [4 QC lists and tables (Chinese)](04-lists.md): four import sources, filtering, sorting, new columns
 - [5 QC modules (Chinese)](05-modules.md): which items, what to rate, how commands are written, debugging
-- [6 Viewers and cases (Chinese)](06-viewers.md): Freeview, MRIcroGL, wb_view, FSLeyes and others; the 11 modules of ISYB
+- [6 Viewers and cases (Chinese)](06-viewers.md): commands built up step by step, with pictures: Freeview, MRIcroGL, wb_view, FSLeyes, ITK-SNAP, white-matter viewers, web pages
 - [7 Rating (Chinese)](07-run-qc.md): the QC window, saving, rating history, several raters
 - [8 Results (Chinese)](08-results.md): missing ratings, comparing raters, result associations, export
 - [9 Other mechanisms (Chinese)](09-mechanisms.md): windows, settings, work journal, data files, safety
 
 ## III. Worked example
 
-- [10 From demo data to an inclusion list (Chinese)](10-worked-example.md): the whole process on demodata, then compared with the finished project ISYB
+- [10 From demo data to an inclusion list (Chinese)](10-worked-example.md): the whole process on the ISYB example data: three modules, five rating items, one rule
 
 ## IV. Help
 

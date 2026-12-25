@@ -44,7 +44,7 @@
 |---|---|---|
 | 一行是 | 一个条目 | 一条评分记录 |
 | 没评的条目 | 在，评分列为空 | 不出现 |
-| 评分列的名字 | `模块.质控员.字段`，例如 `reconstruction.rater1.score3` | `module_name`、`rater`、`score1`、`score2`…… |
+| 评分列的名字 | `模块.质控员.字段`，例如 `anatprep.rater1.score3` | `module_name`、`rater`、`score1`、`score2`…… |
 | 适合 | 看进度、查漏评、比较几个人 | 交给 R、Python 做统计 |
 
 | 字段 | 内容 |
@@ -61,18 +61,18 @@
 
 | 想知道 | 怎样做 |
 |---|---|
-| 还有哪些没评 | 宽表，筛选 `reconstruction.rater1.score1` 为空 |
-| 哪些要复核 | 筛选 `skullstriping.rater1.tag1` 等于 `True` |
-| 皮层重建不合格的 | 筛选 `reconstruction.rater1.score3` 属于 `0`、`1` |
+| 还有哪些没评 | 宽表，筛选 `anatprep.rater1.score1` 为空 |
+| 哪些要复核 | 筛选 `anatprep.rater1.tag1` 等于 `True` |
+| 皮层重建不合格的 | 筛选 `anatprep.rater1.score3` 属于 `0`、`1` |
 | 每人评了多少 | 项目页的进度表；或长表里按 `module_name`、`rater` 筛选看行数 |
-| 最终用哪些数据 | 新增列 › 条件生成，或者写公式 `IF(VALUE([reconstruction.rater1.score3]) >= 2, "include", "exclude")` |
+| 最终用哪些数据 | 新增列 › 条件生成，或者写公式 `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`；几项一起判断见 [10.8 节](10-worked-example.md) |
 
 新增列会写进质控总名单，保存的是生成时的评分；评分改了以后，勾选“覆盖同名列”重新生成。
 
 “新增列 › Python”在这一页有些不同：只能加列，加的列只显示在这里，用于查看和导出，刷新后清除。例如两个人的分差：
 
 ```python
-df["diff"] = df["recon_r1.rater1.score3"].astype(float) - df["recon_r2.rater2.score3"].astype(float)
+df["diff"] = df["anatprep_r1.rater1.score3"].astype(float) - df["anatprep_r2.rater2.score3"].astype(float)
 ```
 
 右键一行可以回到图像、打开当时的评分，或看它的评分日志（[7.5 节](07-run-qc.md)）。
@@ -94,47 +94,49 @@ df["diff"] = df["recon_r1.rater1.score3"].astype(float) - df["recon_r2.rater2.sc
 
 名单里一行是一个条目，所以同一次扫描的 T1 像和功能像是**两行**。可是检查功能像时，常常要用到结构像那一行的东西：
 
-- 看配准，命令里要写结构像的重建目录；
-- 只想检查颅骨剥离合格的那些扫描；
-- 最后决定纳入哪些数据时，要同时看两边的评分。
+- 最后决定一个功能像能不能用，要同时看结构像的评分；
+- 只想检查皮层重建合格的那些被试的功能像；
+- 功能像的命令里要写结构像才有的路径，例如重建目录。
 
 结果关联就做这件事：说明**从哪些行（来源）、拿哪几列、放到哪些行（目标）、靠什么对上**，这些列就出现在目标的行里。
 
 ### 一个例子
 
-ISYB 的名单里，`fsrecon_dir`（重建目录）只有结构像的行才有，颅骨剥离也只评了结构像：
+ISYB 的 `anatprep` 模块给结构像评三项：头动、颅骨剥离、皮层重建。这些评分只在结构像的行上：
 
-| easyqcid | subses | moddir | fsrecon_dir | skullstriping.rater1.score1 |
-|---|---|---|---|---|
-| `001_anat01` | 001 | anat | 001 | 3 |
-| `001_rest01` | 001 | rest | （空） | （空） |
-| `003_anat01` | 003 | anat | 003 | 1 |
-| `003_rest01` | 003 | rest | （空） | （空） |
+| easyqcid | sub | mod | anatprep.rater1.score1 | …score2 | …score3 |
+|---|---|---|---|---|---|
+| `001_anat01` | 001 | anat | 3 | 3 | 3 |
+| `001_rest01` | 001 | func | （空） | （空） | （空） |
+| `003_anat01` | 003 | anat | 3 | 2 | 1 |
+| `003_rest01` | 003 | func | （空） | （空） | （空） |
 
-加一条关联：把结构像行的这两列，带给 `subses` 相同的功能像行。于是功能像的行多出两列：
+加一条关联：把结构像行的这三列，带给 `sub` 相同的功能像行。于是功能像的行多出三列：
 
-| easyqcid | subses | moddir | **anat_fsrecon_dir** | **anat_skullstriping_score1** |
-|---|---|---|---|---|
-| `001_rest01` | 001 | rest | 001 | 3 |
-| `003_rest01` | 003 | rest | 003 | 1 |
+| easyqcid | sub | mod | **headmotion** | **skullstripping** | **fsrecon** |
+|---|---|---|---|---|---|
+| `001_rest01` | 001 | func | 3 | 3 | 3 |
+| `003_rest01` | 003 | func | 3 | 2 | 1 |
 
 带过来的列只读。结构像重新评分后，它们跟着变；名单文件和评分文件都不改。
 
 ### 带过来的列用在哪里
 
-**写进模块的命令。** 和名单的列一样用占位符。ISYB 的 `coregistration_fs` 靠它给功能像找到 T1 像：
+**写进公式，综合判断。** 新增列时和其他列一样引用，得到的是生成时的值。下面这个只判断功能像，结构像的行留空；还没评的按 0 分算：
+
+```text
+IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([fsrecon], "0")) >= 2, "include", "exclude"))
+```
+
+五项评分一起判断的公式见 [10.8 节](10-worked-example.md#108-得到纳入名单)。
+
+**当作模块的筛选条件。** 例如 `mod` 等于 `func`，并且 `fsrecon` 属于 `2`、`3`：重建不合格的被试，功能像就不进队列，还没评的也不进。评分是文字，所以用“属于”，不能用“大于等于”。
+
+**写进模块的命令。** 名单的列也能带，带过来以后和自己的列一样用占位符。例如重建目录 `fsrecon_dir` 只写在结构像的行上，把它也勾选进关联，新列名填 `anat_fsrecon_dir`，功能像的命令就能写：
 
 ```bash
 freeview -v "${subjects_dir}/${anat_fsrecon_dir}/mri/orig/001.mgz" \
-  "${ccs_dir}/${subses}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6"
-```
-
-**当作模块的筛选条件。** 例如 `moddir` 等于 `rest`，并且 `anat_skullstriping_score1` 属于 `2`、`3`、`4`：颅骨剥离不合格的扫描，功能像就不进队列，还没评的也不进。评分是文字，所以用“属于”，不能用“大于等于”。
-
-**写进公式。** 新增列时和其他列一样引用，得到的是生成时的值。下面这个只判断功能像，结构像的行留空：
-
-```text
-IF([moddir] <> "rest", BLANK(), IF(VALUE(COALESCE([anat_skullstriping_score1], "0")) >= 2, "include", "exclude"))
+  "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6"
 ```
 
 在质控总名单和质控结果里，也可以查看、筛选、导出这些列。
@@ -148,15 +150,15 @@ IF([moddir] <> "rest", BLANK(), IF(VALUE(COALESCE([anat_skullstriping_score1], "
 | 顺序 | 设置 | ISYB 填的 | 意思 |
 |---|---|---|---|
 | 1 | 关联名称 | `anat` | 给自己看的 |
-| 2 | 来源筛选 | `moddir` 等于 `anat` | 从结构像的行取数据 |
-| 3 | 目标筛选 | `moddir` 包含 `rest` | 放到功能像的行 |
-| 4 | 对接变量 | `subses = subses` | 左边是来源的列，右边是目标的列，值相同就对上 |
-| 5 | 带到目标行的列 | `fsrecon_dir`，和 `skullstriping` 的评分、标签、时间 | 勾选，并给每一列取新名字，这里都加了前缀 `anat_` |
+| 2 | 来源筛选 | `mod` 等于 `anat` | 从结构像的行取数据 |
+| 3 | 目标筛选 | `mod` 等于 `func` | 放到功能像的行 |
+| 4 | 对接变量 | `sub = sub` | 左边是来源的列，右边是目标的列，值相同就对上 |
+| 5 | 带到目标行的列 | `anatprep.rater1.score1`、`score2`、`score3` | 勾选，并给每一列取新名字：`headmotion`、`skullstripping`、`fsrecon` |
 
 设好以后先看对接变量下面的那句话，**应当是“目标组 5 行中 5 行对上来源组”**。数目不对就检查两个筛选和对接变量，对了再点“应用”。
 
 - 两边的列名可以不同，例如左边 `subject`、右边 `sub`。
-- 一列不够区分时，点“添加对接变量”。例如有多次访视而没有 `subses` 这样的列，就用 `sub = sub` 和 `ses = ses` 两对，否则会对上另一次访视。
+- 一列不够区分时，点“添加对接变量”。例如每人有几次访视时，用 `sub = sub` 和 `ses = ses` 两对，否则会对上另一次访视。
 - “忽略首尾空格”“忽略大小写”默认勾选。
 
 ### 一对一、一对多、多对一
@@ -199,11 +201,11 @@ IF([moddir] <> "rest", BLANK(), IF(VALUE(COALESCE([anat_skullstriping_score1], "
 - 没有对上的目标行，新列是空的；来源还没有评分时，评分列也是空的。命令用到空的列时，这一条不会打开图像，并提示哪一列是空的。
 - 新列名不能和名单已有的列重名，几条关联之间也不能重名。要写进命令的，名字里别用点和空格。
 - 关联不能接着关联：带过来的列不能再当另一条关联的来源。
-- 评分列的名字里有模块和质控员，例如 `skullstriping.rater1.score1`。换了质控员的代号，要到这里重新勾选。
+- 评分列的名字里有模块和质控员，例如 `anatprep.rater1.score1`。换了质控员的代号，要到这里重新勾选。
 - 质控窗口开着时来源的评分变了，带过来的值会更新，但队列不变；重新启动质控才按新的评分筛选。
 - 关联用到的列从名单里删掉后，只有这条关联暂时不起作用，并提示缺哪一列，项目照常打开。
 
-从头做一遍的例子见 [10.6 节](10-worked-example.md#106-让配准模块只看重建合格的)。
+从头做一遍的例子见 [10.7 节](10-worked-example.md#107-把结构像的评分带到功能像)。
 
 ## 8.6 导出
 

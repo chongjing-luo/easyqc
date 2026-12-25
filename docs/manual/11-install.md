@@ -4,7 +4,7 @@ EasyQC 本身不显示图像，所以要准备两样东西：EasyQC，以及你�
 
 ## 11.1 看图的软件
 
-常用的有 Freeview（FreeSurfer 自带）、MRIcroGL、wb_view（Connectome Workbench）、FSLeyes（FSL 自带）、ITK-SNAP，以及打开 fMRIPrep、QSIPrep 等网页报告的浏览器。按各软件的官方说明安装，EasyQC 不附带它们。
+常用的有 Freeview（FreeSurfer 自带）、MRIcroGL、wb_view（Connectome Workbench）、FSLeyes（FSL 自带）、ITK-SNAP；看白质纤维用 mrview（MRtrix3 自带）、Surf Ice、DSI Studio；看 fMRIPrep、QSIPrep 等的网页报告用浏览器。各自适合看什么、命令怎样写，见[第 6 章](06-viewers.md)。按各软件的官方说明安装，EasyQC 不附带它们。
 
 装好后先在终端里打开一张图，例如：
 
@@ -91,8 +91,8 @@ python easyqc.py
 ### 从命令行直接打开某一条
 
 ```bash
-easyqc ISYB reconstruction rater1 001_anat01        # 安装包
-./start.sh ISYB reconstruction rater1 001_anat01    # 源码
+easyqc ISYB anatprep rater1 001_anat01        # 安装包
+./start.sh ISYB anatprep rater1 001_anat01    # 源码
 ```
 
 四个参数依次是项目、模块、质控员和条目，必须同时给出。适合做成每位评分人的快捷方式，或从自己的脚本里调用。`--version` 显示版本，`--help` 显示帮助。
@@ -116,7 +116,7 @@ easyqc ISYB reconstruction rater1 001_anat01        # 安装包
 
 因此，要在几个系统之间共用的模块，把**程序路径和数据根目录都设成常量**：换电脑时只改常量，命令不动（[3.6 节](03-projects-constants.md)）。
 
-`open` 在 Linux 上也常见，但含义因系统而异：有的发行版里它等于 `xdg-open`，有的没有。要在各系统通用时，把这个命令也设成常量，例如 `opener = xdg-open`，命令写 `{opener} {subjects_dir}/{subses}`。
+`open` 在 Linux 上也常见，但含义因系统而异：有的发行版里它等于 `xdg-open`，有的没有。要在各系统通用时，把这个命令也设成常量，例如 `opener = xdg-open`，命令写 `{opener} {subjects_dir}/{sub}`。
 
 ## 11.6 升级、数据位置和卸载
 

@@ -68,12 +68,7 @@ def TONUMBER(text):
 
 ![工作日志](images/journal.png)
 
-**自动记录**：新建和复制项目、导入名单、新增或删除列、删除行、改常量、改模块、分配评分人、结果关联、导出，完成后自动写一条，包括时间、记录人、EasyQC 版本，以及**足够照着重做一遍的细节**：完整代码、公式、筛选条件、行数、原值和新值。例如改了 Freeview 的命令，记录里是完整的命令，改动的行用红、绿标出（上图）：
-
-```text
-- -zoom 1.3 \
-+ -zoom 1.5 \
-```
+**自动记录**：新建和复制项目、导入名单、新增或删除列、删除行、改常量、改模块、分配评分人、结果关联、导出，完成后自动写一条，包括时间、记录人、EasyQC 版本，以及**足够照着重做一遍的细节**：完整代码、公式、筛选条件、行数、原值和新值。例如把 Freeview 的 `-zoom 1.3` 改成 `-zoom 1.5`，记录里是完整的命令，改动的行用红、绿标出（上图）。
 
 自动记录一律用英文，方便放进论文附件；不能修改或删除，保证可信。每条评分不写进这里，它们在各自评分文件的评分日志里（[7.3 节](07-run-qc.md)）。
 
@@ -92,7 +87,7 @@ def TONUMBER(text):
 | 文件 | 内容 |
 |---|---|
 | `settings_项目名.json` | 常量、模块的顺序、本项目的代码模板、结果关联 |
-| `modules/*.json` | 每个模块的配置，和“导出模块”得到的格式相同 |
+| `modules/*.json` | 每个模块一个文件，可以直接拿去“导入模块” |
 | `Table/easyqc_all.csv`、`.types.json` | 名单和各列的类型，**两个要一起保留** |
 | `RatingFiles/模块名/质控员/*.json` | 评分，每条一个文件 |
 | `journal.json` | 工作日志 |
@@ -101,24 +96,24 @@ def TONUMBER(text):
 
 ## 9.6 评分文件里有什么
 
-`RatingFiles/reconstruction/rater1/reconstruction-rater1-001_anat01.json` 的主要内容：
+`RatingFiles/anatprep/rater1/anatprep-rater1-001_anat01.json` 的主要内容：
 
 ```json
 {
-    "name": "reconstruction",
+    "name": "anatprep",
     "rater": "rater1",
     "easyqcid": "001_anat01",
     "scores": {
-        "1": {"label": "headmotion", "num": "0,1,2,3,4", "value": "4"},
-        "3": {"label": "fs_recon",   "num": "0,1,2,3,4", "value": "3"}
+        "1": {"label": "headmotion", "num": "0,1,2,3", "value": "3"},
+        "3": {"label": "fsrecon",    "num": "0,1,2,3", "value": "3"}
     },
-    "tags": {"1": {"label": "checkdone", "value": true}},
+    "tags": {"1": {"label": "needreview", "value": true}},
     "notes": "左侧颞极软膜面略外扩",
     "time": "2026-12-23 10:04:15",
-    "code_exe": {"0": "freeview --layout 4 --viewsize 900 800 … 001.mgz:opacity=1 …"},
+    "code_exe": {"0": "SCRIPT /opt/MRIcroGL/MRIcroGL …", "1": "freeview -layout 4 -viewport axial …"},
     "viewer_record": {
         "time": "2026-12-23 10:03:52",
-        "software": [{"name": "Freeview", "version": "6.0.0"}]
+        "software": [{"name": "MRIcroGL", "version": "1.2.0"}, {"name": "Freeview", "version": "6.0.0"}]
     },
     "easyqc_version": "1.4.0",
     "schema_version": 3,
@@ -131,10 +126,10 @@ def TONUMBER(text):
                 {
                     "time": "2026-12-23 10:04:15",
                     "changes": [
-                        {"field": "scores.3", "label": "fs_recon", "from": "2", "to": "3"},
+                        {"field": "scores.3", "label": "fsrecon", "from": "2", "to": "3"},
                         {"field": "notes", "from": "", "to": "左侧颞极软膜面略外扩"}
                     ],
-                    "before": {"time": "2026-12-20 09:12:40", "code_exe": {"0": "freeview …"}}
+                    "before": {"time": "2026-12-20 09:12:40", "code_exe": {"0": "SCRIPT …", "1": "freeview …"}}
                 }
             ]
         }

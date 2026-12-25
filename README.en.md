@@ -9,18 +9,18 @@
 
 EasyQC is a desktop workbench for the manual visual quality control of MRI data. It opens your images one item at a time from a list, records your ratings and collects them in one table.
 
-You keep looking at images in the software you know: Freeview, MRIcroGL, wb_view, FSLeyes, ITK-SNAP, or a web report in the browser. EasyQC takes care of the rest: which item comes next, which command opens it, what you rated, when you changed it, and what is still missing.
+You keep looking at images in the software you know: Freeview, MRIcroGL, wb_view, FSLeyes, ITK-SNAP, mrview, or a web report in the browser. EasyQC takes care of the rest: which item comes next, which command opens it, what you rated, when you changed it, and what is still missing.
 
-![The QC window: the queue on the left, the ratings on the right, the image in its own viewer](docs/manual/images/qc-en.png)
+![On the left the QC window of EasyQC, on the right MRIcroGL and Freeview, opened by it](docs/manual/images/view-both-en.png)
 
 ## What it is for
 
 Visual QC is often held together by a script, a spreadsheet and a folder of screenshots. Paths are edited for every item, ratings are copied by hand, and months later nobody can say with which settings an image was viewed. EasyQC joins these steps:
 
 - **One command opens every item.** You write placeholders, and each item fills in its own paths. The window, contrast and colors are the same every time.
-- **One module per check.** Raw image quality, skull stripping, surface reconstruction and coregistration each have their own list, rating items and viewer command.
+- **One module per check.** Structural images, coregistration and functional connectivity each have their own list, rating items and viewer command.
 - **Ratings keep their origin.** Each rating is a file that also holds the command that ran, the software version, the time and every later change. A journal records how the list was made.
-- **Checks build on each other.** The row of a functional image can use the ratings and paths of the structural image from the same scan: skip scans whose reconstruction failed, and let the coregistration command find the matching T1 image. EasyQC calls this a result association.
+- **Checks build on each other.** The ratings of a structural image can be brought to the row of the functional image of the same subject, for a joint decision or to skip subjects whose reconstruction failed. EasyQC calls this a [result association](docs/manual/08-results.md).
 - **Several raters.** Their ratings are stored apart and shown side by side.
 - **Your data stays with you.** Lists are CSV files and ratings are JSON files. There is no database, no network access and no upload.
 
@@ -30,7 +30,28 @@ EasyQC does not judge images by itself and does not display them itself. Metrics
 
 ![Prepare a list and constants, configure a module, rate in the QC window, get a table of results](docs/manual/images/logic-en.png)
 
-Suppose a module has the command `freeview -v ${subjects_dir}/${subses}/mri/orig/001.mgz`. For the item `002_anat01`, EasyQC replaces `${subjects_dir}` by a constant and `${subses}` by the value in that row of the list, and runs `freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz`. You rate the image and choose “Save and next”; EasyQC closes it and opens the next one.
+| Step | What you do | Chapter |
+|---|---|---|
+| 1 Prepare | Import a **list** with one row per item to check; store shared paths as **constants** | [Projects and constants](docs/manual/03-projects-constants.md), [QC lists](docs/manual/04-lists.md) |
+| 2 Configure | Create one **module** per check: which items, what to rate, which command opens them | [QC modules](docs/manual/05-modules.md), [Viewers and cases](docs/manual/06-viewers.md) |
+| 3 Rate | Look, rate, next | [Rating](docs/manual/07-run-qc.md) |
+| 4 Results | Find missing ratings, compare raters, apply your rule, export | [Results](docs/manual/08-results.md) |
+
+The command in step 2 is the key. Suppose a module has the command `freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz`. For the item `002_anat01`, EasyQC replaces `${subjects_dir}` by a constant and `${sub}` by the value in that row of the list, and runs `freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz`. You rate the image and choose “Save and next”; EasyQC closes it and opens the next one.
+
+## What you can view
+
+Anything you can open with a command in a terminal. For the programs below, the manual starts from the shortest command and adds a few parameters at a time, with a picture of every step:
+
+| To look at | Program |
+|---|---|
+| Raw images, masks on top | [MRIcroGL](docs/manual/06-viewers.md#63-mricrogl), [FSLeyes](docs/manual/06-viewers.md#66-fsleyes) |
+| FreeSurfer surfaces and parcellations | [Freeview](docs/manual/06-viewers.md#62-freeview) |
+| HCP-style surface data, the same layout for every item | [wb_view](docs/manual/06-viewers.md#65-connectome-workbenchwb_view) |
+| Segmentations, with editing | [ITK-SNAP](docs/manual/06-viewers.md#67-itk-snap) |
+| White-matter bundles | [mrview, Surf Ice, DSI Studio](docs/manual/06-viewers.md#68-白质纤维mrviewsurf-icedsi-studio) |
+| Reports of fMRIPrep, QSIPrep and MRIQC, check images, result folders | [The browser and programs of your system](docs/manual/06-viewers.md#69-文件夹图片和网页) |
+| Your own plots | [Python, MATLAB and R code](docs/manual/06-viewers.md#612-用自己的代码画图) |
 
 ## Install
 
@@ -54,6 +75,19 @@ cd easyqc
 ```
 
 Install your image viewers separately; EasyQC does not include them.
+
+## Example data
+
+The whole manual uses one example: T1 and resting-state images of five subjects from the ISYB dataset, with the results of FreeSurfer, CCS and the HCP pipelines. The finished project `easyqc_ISYB` comes in the same folder as the data; unpack it, import it, and it runs. It has four modules:
+
+| Module | What is checked | Viewed in |
+|---|---|---|
+| `anatomy` | Only opens the raw T1 image; good for a first try | Freeview |
+| `anatprep` | Head motion, skull stripping, surface reconstruction | MRIcroGL and Freeview |
+| `coregistrationHCP` | Coregistration of the functional image and the surfaces | wb_view |
+| `checkSFC` | Quality of the functional connectivity maps | wb_view |
+
+The data will be published separately; the address will be given here.
 
 ## Where to start
 

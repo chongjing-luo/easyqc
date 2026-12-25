@@ -14,15 +14,15 @@
 
 ISYB 的名单把结构像和功能像放在一起，共 10 行，用 `mod` 列区分，再由各模块筛选自己要的行：
 
-| easyqcid | subses | mod | moddir | run | fsrecon_dir | filename |
-|---|---|---|---|---|---|---|
-| 001_anat01 | 001 | anat | anat | 01 | 001 | sub-001_T1w.nii.gz |
-| 001_rest01 | 001 | func | rest | 01 |  | sub-001_task-rest_bold.nii.gz |
-| 002_anat01 | 002 | anat | anat | 01 | 002 | sub-002_T1w.nii.gz |
+| easyqcid | sub | mod | moddir | path2file | filename |
+|---|---|---|---|---|---|
+| 001_anat01 | 001 | anat | anat | sub-001/anat | sub-001_T1w.nii.gz |
+| 001_rest01 | 001 | func | rest | sub-001/func | sub-001_task-rest_bold.nii.gz |
+| 002_anat01 | 002 | anat | anat | sub-002/anat | sub-002_T1w.nii.gz |
 
 `easyqcid` 必须每行都有、不重复（大小写不同也算重复），只用英文字母、数字和 `_ . -`，最长 128 个字符。其余的列自己定，够用就行，通常是：
 
-- 拼路径要用的，例如 `subses`、`moddir`；
+- 拼路径要用的，例如 `sub`、`moddir`、`filename`；
 - 筛选要用的，例如 `mod`、站点、批次、MRIQC 算出的头动指标。
 
 列名会出现在命令和公式里，用简短的英文名，不能含点号（点号留给评分结果的列），不能和常量同名。
@@ -71,7 +71,7 @@ ISYB 的名单把结构像和功能像放在一起，共 10 行，用 `mod` 列�
 
 目录规则复杂，或者要同时从文件名里拆出几列时，用“代码生成”最省事。选 Python 或 Shell，写代码，点“读取并预览”（Ctrl+Enter）。
 
-**Python**：把表赋给 `df`。`const` 是项目常量，`pd`、`np`、`re`、`os`、`glob`、`Path` 可以直接用。ISYB 的名单可以这样从 CCS 的输出目录生成：
+**Python**：把表赋给 `df`。`const` 是项目常量，`pd`、`np`、`re`、`os`、`glob`、`Path` 可以直接用。原始数据按 BIDS 存放时直接用后面的内置模板；其他结构自己写几行。例如从 CCS 的输出目录生成：
 
 ```python
 root = Path(const["ccs_dir"])          # /data/ISYB/CCS_DIR/001/anat/T1.nii.gz 这样的结构
@@ -79,14 +79,14 @@ rows = []
 for nii in sorted(root.glob("*/*/*.nii.gz")):
     if nii.name not in ("T1.nii.gz", "rest.nii.gz"):
         continue
-    subses, moddir = nii.parts[-3], nii.parts[-2]
+    sub, moddir = nii.parts[-3], nii.parts[-2]
     anat = moddir == "anat"
     rows.append({
-        "easyqcid": f"{subses}_{moddir}01",
-        "subses": subses,
+        "easyqcid": f"{sub}_{moddir}01",
+        "sub": sub,
         "mod": "anat" if anat else "func",
         "moddir": moddir,
-        "fsrecon_dir": subses if anat else None,
+        "fsrecon_dir": sub if anat else None,
         "relpath2ccs": str(nii.relative_to(root)),
     })
 df = pd.DataFrame(rows)
@@ -96,14 +96,14 @@ print(len(df), "行")
 **Shell**：打印的内容就是名单。第一行有逗号或制表符时按表格读取，否则每行一个值。常量写 `{ccs_dir}`，也可以用同名环境变量 `$ccs_dir`：
 
 ```bash
-echo easyqcid,subses
+echo easyqcid,sub
 ls {ccs_dir} | while read s; do echo "${s}_anat01,$s"; done
 ```
 
 Windows 上这种语言叫**批处理（cmd）**，写法和 `.bat` 文件一样，可以写多行，环境变量写 `%ccs_dir%`，循环写 `for %%i`：
 
 ```bat
-echo easyqcid,subses
+echo easyqcid,sub
 for /f "delims=" %%i in ('dir /b /ad "{ccs_dir}"') do echo %%i_anat01,%%i
 ```
 
@@ -202,7 +202,7 @@ for /f "delims=" %%i in ('dir /b /ad "{ccs_dir}"') do echo %%i_anat01,%%i
 
 **列显示**（Ctrl+Shift+C）：勾选要显示的列，拖动改变顺序，或固定在左侧。`easyqcid` 始终在最左。
 
-要把几列放到最前面：在“搜索列”里输入列名的一部分，例如 `anat`，用 Ctrl 或 Shift 选中要的几列，点“移到最前”，再点“应用”。只挪一列时，直接在表格里拖它的表头也行。
+要把几列放到最前面：在“搜索列”里输入列名的一部分，例如 `anatprep`，用 Ctrl 或 Shift 选中要的几列，点“移到最前”，再点“应用”。只挪一列时，直接在表格里拖它的表头也行。
 
 **这些设置会保留**：质控总名单和质控结果的筛选、排序、列的顺序、显示、固定和宽度，关掉 EasyQC 再打开还在，每个项目各记各的。它们存在你自己的电脑账号里，不写进项目，所以几个人共用一个项目时互不影响。要恢复默认，在“筛选”“排序”“列显示”里点“重置”。筛选用到的列以后没有了，这个条件会去掉，并在表格下方说明。
 
@@ -226,10 +226,10 @@ for /f "delims=" %%i in ('dir /b /ad "{ccs_dir}"') do echo %%i_anat01,%%i
 | 模板 | 例子 | 结果 |
 |---|---|---|
 | 固定值 | 文本 `batch1` | 每行都是 `batch1` |
-| 连接两列 | `subses`、中间文本 `_`、`moddir` | `001_anat` |
+| 连接两列 | `sub`、中间文本 `_`、`moddir` | `001_anat` |
 | 按分隔符提取 | `easyqcid`，分隔符 `_`，保留之后 | `anat01` |
 | 条件生成 | `mod` = `func` 时填 `看配准`，否则填 `看重建` | `看重建` |
-| 条件生成，按评分 | `reconstruction.rater1.score3` >= `2` 时填 `include`，否则填 `exclude` | `include` |
+| 条件生成，按评分 | `anatprep.rater1.score3` >= `2` 时填 `include`，否则填 `exclude` | `include` |
 | 文本清理与大小写 | 去首尾空格、转大写或小写 | `Site-A ` → `site-a` |
 | 数值计算 | `age_months` ÷ `12` | `30` → `2.5` |
 | 随机数 | 种子 `2026` | 0–1 之间；再筛选小于 `0.1`，就抽出约 10% 复查 |
@@ -254,7 +254,7 @@ for /f "delims=" %%i in ('dir /b /ad "{ccs_dir}"') do echo %%i_anat01,%%i
 - **只要有一行出错，整列都不写**，避免留下算了一半的列。允许出错时用 `IFERROR(公式, 替代值)`。
 - 新列保存的是算出来的值，不是公式。源数据变了要更新时，勾选“覆盖同名列”再生成一次。
 - 表格设了筛选时，可以勾选“只计算筛选出的 N 行”，其余行留空，或在覆盖时保留原值。
-- 公式里能引用评分结果，例如 `IF([reconstruction.rater1.score3] = "0", "exclude", "include")`。
+- 公式里能引用评分结果，例如 `IF([anatprep.rater1.score3] = "0", "exclude", "include")`。
 
 ## 4.8 新增列的 Python
 

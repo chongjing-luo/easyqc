@@ -11,7 +11,7 @@
 ```text
 [easyqcid]
 [t1_path]
-[reconstruction.rater1.score1]
+[anatprep.rater1.score1]
 ```
 
 列名中含 `]` 时写成 `]]`。引用不存在的列时，公式框下方提示错误。
@@ -315,16 +315,16 @@ IFERROR(VALUE([age_text]), BLANK())
 
 ### 多人评分的汇总
 
-评分结果列可以直接用于公式（[4.7 节](04-lists.md)）。评分保存为文字，例如 `"3"`，数值计算前用 `VALUE` 转换。三位质控员的评分选项为 `0-4` 时：
+评分结果列可以直接用于公式（[4.7 节](04-lists.md)）。评分保存为文字，例如 `"3"`，数值计算前用 `VALUE` 转换。三位质控员的评分选项为 `0-3` 时：
 
 | 目标 | 公式 |
 |---|---|
-| 最差分 | `MIN(VALUE([reconstruction.rater1.score1]), VALUE([reconstruction.rater2.score1]), VALUE([reconstruction.rater3.score1]))` |
-| 中位数 | `MEDIAN(VALUE([reconstruction.rater1.score1]), VALUE([reconstruction.rater2.score1]), VALUE([reconstruction.rater3.score1]))` |
-| 分歧大小 | `STDEV(VALUE([reconstruction.rater1.score1]), VALUE([reconstruction.rater2.score1]), VALUE([reconstruction.rater3.score1]))` |
-| 已评人数 | `COUNT([reconstruction.rater1.score1], [reconstruction.rater2.score1], [reconstruction.rater3.score1])` |
+| 最差分 | `MIN(VALUE([anatprep.rater1.score1]), VALUE([anatprep.rater2.score1]), VALUE([anatprep.rater3.score1]))` |
+| 中位数 | `MEDIAN(VALUE([anatprep.rater1.score1]), VALUE([anatprep.rater2.score1]), VALUE([anatprep.rater3.score1]))` |
+| 分歧大小 | `STDEV(VALUE([anatprep.rater1.score1]), VALUE([anatprep.rater2.score1]), VALUE([anatprep.rater3.score1]))` |
+| 已评人数 | `COUNT([anatprep.rater1.score1], [anatprep.rater2.score1], [anatprep.rater3.score1])` |
 
-统计函数跳过空值，某位质控员未评时不影响其他人的结果。文字选项（例如 `Poor,Fair,Good`）用比较判断，例如 `[reconstruction.rater1.score1] = "Poor"`。
+统计函数跳过空值，某位质控员未评时不影响其他人的结果。文字选项（例如 `Poor,Fair,Good`）用比较判断，例如 `[anatprep.rater1.score1] = "Poor"`。
 
 ## 13.6 自定义函数
 

@@ -61,10 +61,10 @@
 
 | 写法 | 意思 |
 |---|---|
-| `fs_recon = 2` | 原来没评，评为 2 |
-| `fs_recon: 2 → 3` | 从 2 改成 3 |
-| `fs_recon: 3 → null` | 清空，回到未评 |
-| `+ checkdone`、`- checkdone` | 勾选、取消勾选标签 |
+| `fsrecon = 2` | 原来没评，评为 2 |
+| `fsrecon: 2 → 3` | 从 2 改成 3 |
+| `fsrecon: 3 → null` | 清空，回到未评 |
+| `+ needreview`、`- needreview` | 勾选、取消勾选标签 |
 | `notes = "…"`、`notes: "…" → "…"` | 写了备注、改了备注 |
 
 `enter`、`leave`、`duration` 是进入、离开和停留（分:秒），`save` 是保存的时间。
@@ -142,9 +142,9 @@
 
 | 安排 | 做法 | 适合 |
 |---|---|---|
-| 每人一个模块 | “另存为新模块”，例如 `recon_r1`、`recon_r2`，各填自己的代号 | 共用一个项目文件夹 |
+| 每人一个模块 | “另存为新模块”，例如 `anatprep_r1`、`anatprep_r2`，各填自己的代号 | 共用一个项目文件夹 |
 | 各自一份项目副本 | 每人复制项目文件夹，改模块里的质控员；评完把各自的 `RatingFiles/模块名/质控员/` 复制回来 | 各在自己的电脑上评 |
-| 命令行指定 | `easyqc ISYB reconstruction rater2 001_anat01`，命令行里的代号优先 | 给每人做一个快捷方式 |
+| 命令行指定 | `easyqc ISYB anatprep rater2 001_anat01`，命令行里的代号优先 | 给每人做一个快捷方式 |
 
 ### 分配任务
 
