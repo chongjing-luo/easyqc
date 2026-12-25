@@ -86,9 +86,10 @@ A project consists of ordinary CSV and JSON files that any program can read. The
 
 | File | Content |
 |---|---|
-| `settings_<project name>.json` | constants, the order of the modules, code templates of this project, result associations |
+| `settings_<project name>.json` | constants, the order of the modules, code templates of this project, result associations, columns added to the results |
 | `modules/*.json` | one file per module, ready for “Import module” in another project |
 | `Table/easyqc_all.csv`, `.types.json` | the list and the types of its columns; **keep both together** |
+| `Table/result_columns.csv`, `.types.json` | the values of Python columns in the results, from their last run; exists only if there are such columns, and running them again brings it back |
 | `RatingFiles/<module>/<rater>/*.json` | ratings, one file each |
 | `journal.json` | the work journal |
 
@@ -212,6 +213,7 @@ When you give rating files to someone, the history goes with them, including ear
 EasyQC runs the commands of modules, list code, column code and your own functions with your permissions and does not limit what they can do. Therefore:
 
 - **Look at modules, code templates and functions of other people before you use them.** The debug window shows the complete command.
+- **Opening a project runs none of its code.** Python columns in the results run only when you choose “Run again”; “Manage added columns” shows their code.
 - **A list from someone else cannot carry commands.** Its values are treated only as data when they are put into a command ([section 5.5](05-modules.md#55-how-to-write-a-command)).
 - The code for the environment in the settings is stored as plain text, so do not write passwords into it. Values that look like passwords are hidden when you view the variables.
 - EasyQC itself does not use the network and uploads nothing. Whether the programs in your commands do is up to them.

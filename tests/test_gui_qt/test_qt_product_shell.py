@@ -629,28 +629,6 @@ def test_stretched_last_column_width_is_not_stored_in_the_view(qtbot, tmp_path) 
     assert "site" in captured or last == "site"
 
 
-def test_results_python_tab_adds_view_only_columns_until_refresh(qtbot, tmp_path) -> None:
-    window, services = _window(qtbot, tmp_path)
-    results = window.results_page
-    dialog = results.table_workspace.open_derived_column_dialog()
-    page = _run_python_tab(qtbot, dialog, "df['id_len'] = df['easyqcid'].str.len()")
-    assert dialog.generate_button.text() == "添加到结果视图"
-    with qtbot.waitSignal(dialog.pythonApplied, timeout=5000):
-        qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)
-    assert "id_len" in {profile.name for profile in results.wide_service.profiles}
-    assert results.python_columns == ("id_len",)
-    assert "id_len" not in services.configuration_service.subjects().columns
-    assert results.table_workspace.derive_status_label.text().startswith("已添加到结果视图：id_len")
-
-    assert window.refresh_results()
-    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=5000)
-    assert "id_len" not in {profile.name for profile in results.wide_service.profiles}
-    assert results.python_columns == ()
-    assert results.table_workspace.derive_status_label.text().startswith(
-        "结果已刷新，Python 添加的列（id_len）已清除"
-    )
-
-
 def test_opening_settings_refreshes_stale_template_lists(qtbot, tmp_path) -> None:
     window, services = _window(qtbot, tmp_path)
     page = window.cross_project_settings_page
@@ -778,8 +756,11 @@ def test_results_navigation_owns_direct_shared_results_page(
     assert isinstance(window.results_page, QtQcResultsPage)
     assert window.results_workspace is window.results_page.table_workspace
     assert window.results_workspace is not window.table_workspace
-    assert window.results_workspace.service is window.current_context.table_view_service
-    assert window.results_page.wide_service is window.current_context.table_view_service
+    assert (
+        window.results_workspace.service
+        is window.results_page.wide_service
+        is window.current_context.results_table_view_service
+    )
     assert (
         window.results_page.long_service
         is window.current_context.long_results_table_view_service
@@ -932,6 +913,7 @@ def test_results_page_derive_dialog_offers_rating_columns_and_persists(
     assert "site" in combo_columns
     assert "AnatQC.rater1.score1" in combo_columns
 
+    dialog.list_button.click()
     dialog.name_edit.setText("site_from_results")
     dialog.editor.set_formula("[site]")
     qtbot.mouseClick(dialog.generate_button, Qt.LeftButton)

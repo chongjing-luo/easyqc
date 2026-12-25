@@ -1,34 +1,27 @@
 # 8 Results
 
-The page “QC results” joins the current list and all rating files into one table. The table is **made again at every refresh** and is not stored, so it always agrees with the rating files. Ratings are changed in the QC window; here you look, filter, add columns and export.
+The page “QC results” joins the current list and all rating files into one table. The table is **made again at every refresh** and is not stored, so it always agrees with the rating files. Ratings are changed in the QC window; here you filter, add columns, compare and export.
 
 ![QC results](images/results.png)
 
 ### How it differs from the Master QC list
 
-**The master list is data you maintain, stored in a file. The results are computed and have no file of their own.** The two pages look alike because the default wide view and the page of the master list show the same combined table: the columns of the list, the ratings of every module, and the columns brought over by result associations. They differ in where the data comes from and what you can change.
+**The master list is data you maintain, stored in a file. The results are computed and have no file of their own.** By default the page of the master list shows only the columns of the list and those brought over by result associations. The results add the ratings of every module and the columns that you make there.
 
 | | Master QC list | QC results |
 |---|---|---|
 | Answers | which items to check | how the check went |
 | Data | `Table/easyqc_all.csv` | combined from the list and the ratings in `RatingFiles/` |
 | Changes when | you import, add or rename columns, delete rows or columns | a rating is saved, or you refresh |
-| You can change | the list itself | nothing in the rows and columns of the list; ratings are changed in the QC window |
+| You can change | the list itself | columns you added; not the rows and columns of the list, and ratings only in the QC window |
 | One row is | an item | wide view: an item; long view: a rating record |
 | Used to | prepare and tidy the data | find missing ratings, compare raters, export for statistics |
 
 Three points are easy to mix up:
 
-1. **The rating columns on the page of the master list are not in the file of the list.** They are only added for display. “Rename column” and “Delete columns” work only on the list's own columns.
-2. **Where a new column is stored depends on how you make it.**
-
-   | Way | In the Master QC list | In the QC results |
-   |---|---|---|
-   | Quick templates, Advanced formula | written to the list | written to the list |
-   | Python | written to the list | shown only on this page, gone after a refresh |
-
-   A column in the list keeps the values from the moment it was made. It does not follow later changes of the ratings.
-3. **Commands and filters of modules cannot use rating columns directly**, only columns of the list and columns brought over by result associations. To choose functional images by the ratings of the structural image, first set up a result association ([section 8.5](#85-result-associations-use-data-from-another-row)).
+1. **Rating columns are not in the file of the list.** You can tick them under “Columns” on the page of the master list, but they are only added for display. “Rename column” and “Delete columns” work only on the list's own columns.
+2. **A column added in the results stays in the results by default** and follows the ratings. You write it to the master list once it is final. See [section 8.3](#where-a-new-column-goes).
+3. **Commands and filters of modules cannot use rating columns directly**, only columns of the list and columns brought over by result associations. Columns that exist only in the results cannot be used either. To choose functional images by the ratings of the structural image, first set up a result association ([section 8.5](#85-result-associations-use-data-from-another-row)).
 
 If you delete a row of the list, its ratings disappear from both pages, but the rating files stay. They return when you add the item again.
 
@@ -67,13 +60,34 @@ Filtering, sorting, choosing columns, new columns and export work as in the Mast
 | how much each rater has done | the progress table on the project page, or filter the long view by `module_name` and `rater` and read the number of rows |
 | which data to use in the end | “New column › Conditional value”, or the formula `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`. For a decision from several items see [section 10.8](10-worked-example.md#108-get-the-inclusion-list) |
 
-A new column is written to the Master QC list and keeps the ratings of that moment. After the ratings change, check “Overwrite existing column” and create it again.
+### Where a new column goes
 
-“New column › Python” is a little different on this page: you can only add columns, and they exist only here, for looking and exporting, until the next refresh. This is the difference between two raters:
+When you choose “New column” on this page, you can choose where to keep it, whether you use a formula, a quick template or Python:
+
+![New column, kept in the results table](images/newcol-results.png)
+
+| | Results table only (default) | Write to master list |
+|---|---|---|
+| What is kept | the formula or the code | the values of this moment |
+| After ratings change | a formula is computed again by itself; Python has to be run again | nothing changes; to update it, check “Overwrite existing column” and create it again |
+| Can commands and filters of modules use it? | no | yes |
+| Good for | differences, means, a decision you want to follow | the final inclusion list |
+
+Both are recorded in the work journal, and both are still there after a restart.
+
+**A Python column never runs by itself.** After the table has changed, a line above it names the columns that still have the values of their last run; choose “Run again” to update them. Code can be slow or fail, and opening a project from someone else should not run the code in it.
+
+For example, the difference between two raters:
 
 ```python
 df["diff"] = df["anatprep_r1.rater1.score3"].astype(float) - df["anatprep_r2.rater2.score3"].astype(float)
 ```
+
+**Manage added columns**: click the small arrow to the right of “New column” and choose “Manage added columns…”. The window shows the formula or code of each column and its state. There you can change it, run it again, delete it, or write its present values to the master list. It then becomes one of the list's own columns.
+
+- With “Compute only the filtered rows”, EasyQC keeps **the condition**, not the rows: if other rows meet it later, the column follows.
+- A column can use the columns added before it. A column that a formula uses can be deleted only after you change that formula.
+- A column cannot be created while a row fails. If a row fails later, its cell stays empty and a line above the table says so.
 
 Right-click a row to return to the images, open the rating as it was, or see its rating history ([section 7.5](07-run-qc.md#75-review-from-the-tables-back-to-the-images)).
 
@@ -122,7 +136,7 @@ These columns are read-only. When the structural image is rated again, they foll
 
 ### What to do with them
 
-**In formulas, for a joint decision.** Use them like any other column when you create a new one; the result keeps the values of that moment. The following formula decides only for functional images and leaves structural rows empty. A missing rating counts as 0:
+**In formulas, for a joint decision.** Use them like any other column when you create a new one. The following formula decides only for functional images and leaves structural rows empty. A missing rating counts as 0:
 
 ```text
 IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([fsrecon], "0")) >= 2, "include", "exclude"))

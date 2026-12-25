@@ -27,6 +27,25 @@ build each text.
 from __future__ import annotations
 
 EXACT: dict[str, str] = {
+    # core/result_column_service.py, core/configuration_service.py,
+    # core/project_context_service.py: columns added to the results table
+    '新增的列已经变了，请重新打开窗口': 'The added columns have changed; open the window again',
+    '未打开项目': 'No project is open',
+    '没有可以保存的列': 'There is no column to keep',
+    '筛选出的行已经变了，请重新打开窗口': 'The filtered rows have changed; open the window again',
+    '不知道这些行是按什么条件筛选的，请重新筛选后再试': 'It is not known which filter chose these rows; filter again and retry',
+    '这一列还是以前的值，请先重新运行': 'This column still has earlier values; run it again first',
+    '别人刚刚改过结果表里的列，请再试一次': 'Somebody has just changed the columns of the results table; try again',
+    # gui_qt/derived_column_dialog.py, gui_qt/qc_results_page.py
+    '只在结果表': 'Results table only',
+    '写进总名单': 'Write to master list',
+    '存到': 'Keep in',
+    '存现在的值，以后评分改了也不变': 'Keeps the present values; later ratings do not change them',
+    '评分改了以后，点一下重新运行': 'After ratings change, run it again with one click',
+    '评分改了会自动重算': 'Follows the ratings by itself',
+    '修改列': 'Change column',
+    '保存修改': 'Save changes',
+    '管理新增列…': 'Manage added columns…',
     # core/project_context_service.py: shown after the result links left out
     '可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选': 'You can change these links, or untick them, under “Result associations” in the Master QC list or QC results',
     # core/configuration_service.py, gui_qt/derived_column_dialog.py
@@ -1311,4 +1330,18 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('命令输出没有日志文件，这次运行的输出放在临时位置: {problem}', 'There is no command output log; the output of this run is kept in a temporary place: {problem}'),
     ('没有清理过期的命令输出（{error}）', 'Expired command output was not cleaned up ({error})'),
     ('有过期的命令输出文件删不掉（{error}）', 'An expired command output file could not be removed ({error})'),
+    # columns added to the results table
+    ('结果表里已有同名的列: {name}', 'The results table already has a column of this name: {name}'),
+    ('{names}：没有符合筛选条件的行', '{names}: no row meets the filter'),
+    ('{names} 重新运行出错：{msg_reason}', '{names}: running it again failed: {msg_reason}'),
+    ('代码没有生成这些列：{names}', 'The code did not make these columns: {names}'),
+    ('结果表里已经有新增的列 {name}；要改它，请到“管理新增列”', 'The results table already has an added column {name}; to change it, use “Manage added columns”'),
+    ('{name} 是结果长表自带的列名，请换一个', '{name} is a column name of the long results table; choose another'),
+    ('{names} 用到了 {used}，请先改掉或删除它', '{names} uses {used}; change or delete it first'),
+    ('现在的筛选不能用在结果宽表上：{msg_exc}。请切换为宽表再筛选，或取消“只计算筛选出的行”', 'The present filter cannot be used on the wide results table: {msg_exc}. Switch to the wide table and filter there, or untick “Compute only the filtered rows”'),
+    ('有 {count} 行算不出来，暂时留空：{msg_reason}', '{count} rows cannot be worked out and are blank for now: {msg_reason}'),
+    ('与表里已有的列重名，没有显示：{names}', 'Not shown, because the table has columns of the same name: {names}'),
+    ('只算符合这个筛选条件的行（现在 {n} 行），其余 {m} 行留空；以后按同样的条件重新判断。', 'Computes only the rows that meet this filter ({n} now); the other {m} stay blank. The same condition is applied again later.'),
+    ('df 只含符合这个筛选条件的行（现在 {n} 行），其余 {m} 行留空；重新运行时按同样的条件再选一次。', 'df holds only the rows that meet this filter ({n} now); the other {m} stay blank. Running it again applies the same condition again.'),
+    ('列已存在: {name}。要改结果表里新增的列，请到“管理新增列”', 'The column exists: {name}. To change a column added to the results table, use “Manage added columns”'),
 )

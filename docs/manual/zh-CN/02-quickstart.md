@@ -248,7 +248,7 @@ wb_view -no-recent-files-dialog ${surfmodalL} ${surfmodalR} ${sfc_dir}/${easyqci
 
 ### 第 10 步：标记合格的功能像
 
-合格的条件：五项评分都不低于 2 分。点“新增列”，选“Python”，粘贴下面的代码，点“运行”，再点“添加到结果视图”：
+合格的条件：五项评分都不低于 2 分。点“新增列”，选“Python”，粘贴下面的代码，点“运行”，再点“加到结果表”：
 
 ```python
 cols = ["headmotion", "skullstrip", "fsrecon",
@@ -262,7 +262,7 @@ df["passQC"] = (scores >= 2).all(axis=1).where(done)
 
 ![结果表和 passQC](images/quickstart-results.png)
 
-这一列只在结果表里，刷新后要再运行一次。想写进总名单长期保留，[改用公式](10-worked-example.md#108-得到纳入名单)。
+这一列留在结果表里，重开软件还在。以后评分改了，表格上方会提示，点“重新运行”就更新。结果定下来后，可以[写进总名单](08-results.md#新增列存到哪里)。
 
 详细说明：[查漏评和其他常用操作](08-results.md#83-常用操作)、[新增列的几种方法](04-lists.md#47-新增列)、[公式和函数](13-formula.md)、[比较几个评分人](08-results.md#84-比较几个评分人)。
 

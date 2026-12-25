@@ -6,7 +6,7 @@
 
 ```text
 easyqc_ISYB/
-├── settings_ISYB.json                项目设置：常量、模块顺序、结果关联、本项目的代码模板
+├── settings_ISYB.json                项目设置：常量、模块顺序、结果关联、结果表里新增的列、本项目的代码模板
 ├── modules/                          每个模块一个 JSON 文件
 ├── Table/
 │   ├── easyqc_all.csv                质控总名单

@@ -248,7 +248,7 @@ Details: [what result associations can do](08-results.md#85-result-associations-
 
 ### Step 10: mark the functional images that pass
 
-An image passes if none of its five ratings is below 2. Choose “New column”, then “Python”, paste this code, choose “Run” and then “Add to results view”:
+An image passes if none of its five ratings is below 2. Choose “New column”, then “Python”, paste this code, choose “Run” and then “Add to results table”:
 
 ```python
 cols = ["headmotion", "skullstrip", "fsrecon",
@@ -262,7 +262,7 @@ The table gets a column `passQC`: `True` for images that pass, `False` for those
 
 ![The results with passQC](images/quickstart-results.png)
 
-This column exists only in the results table; after a refresh, run the code again. To keep it in the Master QC list, [use a formula](10-worked-example.md#108-get-the-inclusion-list) instead.
+This column stays in the results table, also after a restart. If ratings change later, a line above the table says so; choose “Run again” to update it. Once the result is final, you can [write it to the master list](08-results.md#where-a-new-column-goes).
 
 Details: [find missing ratings and other common tasks](08-results.md#83-common-tasks), [ways to make a new column](04-lists.md#47-new-columns), [formulas and functions](13-formula.md), [compare raters](08-results.md#84-compare-raters).
 

@@ -6,7 +6,7 @@ A project holds everything about one QC task: the list, the constants, the modul
 
 ```text
 easyqc_ISYB/
-├── settings_ISYB.json                settings: constants, module order, result associations, code templates of this project
+├── settings_ISYB.json                settings: constants, module order, result associations, columns added to the results, code templates of this project
 ├── modules/                          one JSON file per module
 ├── Table/
 │   ├── easyqc_all.csv                the Master QC list

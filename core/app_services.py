@@ -13,6 +13,7 @@ from core.project_context_service import ProjectContextService
 from core.project_service import ProjectService
 from core.project_template_service import ProjectTemplateService
 from core.rating_service import RatingService
+from core.result_column_service import ResultColumnService
 from core.session_state import SessionState
 from core.table_service import TableService
 from core.table_transform import TableTransformEngine
@@ -37,6 +38,7 @@ class AppServices:
     template_service: TemplateService
     project_template_service: ProjectTemplateService
     journal_service: JournalService
+    result_column_service: ResultColumnService
 
 
 def build_app_services(registry_path: Path) -> AppServices:
@@ -90,6 +92,7 @@ def build_app_services(registry_path: Path) -> AppServices:
         template_service=template_service,
         project_template_service=project_template_service,
         journal_service=journal_service,
+        result_column_service=ResultColumnService(project_context_service),
     )
 
 

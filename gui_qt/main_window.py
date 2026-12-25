@@ -42,6 +42,7 @@ from core.project_context_service import (
     ProjectContextSnapshot,
 )
 from core.qc_workflow_service import QcWorkflowService
+from core.result_column import ResultColumn
 from core.table_export_service import ExportReceipt
 from core.table_view_service import TableViewService
 from core.template_service import TemplateServiceError
@@ -52,6 +53,7 @@ from gui_qt.command_output_panel import CommandFailureWatcher
 from gui_qt.code_templates import COLUMN_CODE_KIND, CodeTemplates
 from gui_qt.journal_window import JOURNAL_AUTHOR_KEY, QtJournalWindow
 from gui_qt.manual_window import QtManualWindow
+from gui_qt.derived_column_dialog import ResultsTarget
 from gui_qt.python_column_page import PythonTabConfig, python_change_summary as _python_summary
 from gui_qt.brand import brand_pixmap
 from gui_qt.icons import glyph_icon, glyph_pixmap
@@ -669,17 +671,21 @@ class QtMainWindow(QMainWindow):
             derive_column_callback=(
                 None
                 if self._injected_preview
-                else self._persist_derived_subject_column
+                else partial(self._persist_derived_subject_column, from_results=True)
             ),
             derive_preview_source=(
                 None
                 if self._injected_preview
-                else self._derived_subject_preview
+                else self.services.result_column_service.frame
             ),
             on_derived_column_committed=(
                 None
                 if self._injected_preview
                 else self._derived_subject_column_committed
+            ),
+            list_columns=lambda: tuple(self.current_context.subjects.columns),
+            column_service=(
+                None if self._injected_preview else self.services.result_column_service
             ),
             language=self.language,
             parent=self.workspace_stack,
@@ -705,6 +711,13 @@ class QtMainWindow(QMainWindow):
         self.results_workspace.deriveBusyChanged.connect(
             lambda _busy: self._update_context_controls()
         )
+        self.results_page.columnsBusyChanged.connect(
+            lambda _busy: self._update_context_controls()
+        )
+        if not self._injected_preview:
+            self.results_page.columnsChanged.connect(
+                self.services.configuration_service.publish_subjects_changed
+            )
 
         self.cross_project_settings_page = QtCrossProjectSettingsPage(
             self.services.template_service,
@@ -1013,13 +1026,15 @@ class QtMainWindow(QMainWindow):
             COLUMN_CODE_KIND,
         )
 
-    def _master_python_tab(self) -> PythonTabConfig:
+    def _list_python_tab(self, *, from_results: bool) -> PythonTabConfig:
+        """Python that writes to the list, opened on the list or the results page."""
+
         context = self.services.project_context_service
         config = self.services.configuration_service
-        workspace = self.table_workspace
+        workspace = self.results_workspace if from_results else self.table_workspace
 
         def source():
-            frame, readonly, revision = context.python_master_source()
+            frame, readonly, revision = context.python_master_source(from_results=from_results)
             return frame, PythonTableRules.master(readonly), revision
 
         def apply(result, code: str, revision):
@@ -1055,34 +1070,40 @@ class QtMainWindow(QMainWindow):
             templates=self._column_code_templates(),
         )
 
-    def _results_python_tab(self) -> PythonTabConfig:
-        page = self.results_page
-        frame, version = page.wide_frame()
+    def _results_target(self, editing: ResultColumn | None) -> ResultsTarget:
+        """A new column that stays in the results table, or a change to one."""
+
+        service = self.services.result_column_service
+        config = self.services.configuration_service
+        workspace = self.results_workspace
 
         def source():
-            return frame, PythonTableRules.results(), version
+            frame = service.frame(editing)
+            return frame, PythonTableRules.results(), frame
 
-        def apply(result, code: str, token):
-            return result.frame, result.changes.added, token, code
-
-        def on_applied(payload) -> None:
-            new_frame, added, token, code = payload
-            page.add_python_columns(new_frame, added, token, code)
-            sep = self.language.list_separator()
-            page.table_workspace.derive_status_label.setText(
-                self.language.tr("python.applied.results", columns=sep.join(added))
+        def on_applied(names) -> None:
+            shown = self.language.list_separator().join(names)
+            workspace.derive_status_label.setText(
+                self.language.tr("python.applied.results", columns=shown)
             )
-            if added:
-                page.table_workspace.reveal_column(str(added[0]))
+            workspace.reveal_column(str(names[0]))
+            config.publish_subjects_changed()
 
-        return PythonTabConfig(
-            target="results",
-            source=source,
-            apply=apply,
-            on_applied=on_applied,
-            constants=self.services.configuration_service.constant_values,
-            columns=frame.columns,
-            templates=self._column_code_templates(),
+        return ResultsTarget(
+            save_formula=lambda request, rows: service.save_formula(
+                request, rows=rows, replacing=editing
+            ),
+            python=PythonTabConfig(
+                target="results",
+                source=source,
+                apply=lambda result, _code, frame: service.save_python(
+                    result, frame, replacing=editing
+                ),
+                on_applied=on_applied,
+                constants=config.constant_values,
+                templates=self._column_code_templates(),
+            ),
+            editing=editing,
         )
 
     def _expanded_navigation_width(self) -> int:
@@ -1553,17 +1574,21 @@ class QtMainWindow(QMainWindow):
     def _show_tables(self, snapshot: ProjectContextSnapshot, *, keep_views: bool) -> None:
         """Fill both tables: with the views they have, or with the remembered ones."""
 
-        tables = (snapshot.table_view_service, snapshot.long_results_table_view_service)
+        results = (snapshot.results_table_view_service, snapshot.long_results_table_view_service)
         if keep_views:
-            self.table_workspace.replace_service(tables[0], preserve_state=True)
-            self.results_page.replace_services(*tables, preserve_state=True)
+            self.table_workspace.replace_service(snapshot.table_view_service, preserve_state=True)
+            self.results_page.replace_services(
+                *results, preserve_state=True, result_columns=snapshot.result_columns
+            )
             return
         project, memory = snapshot.project_path, self.table_view_memory
         known = snapshot.has_project
         view = memory.load(project, QC_LIST) if known else None
         self.table_workspace.hide_empty_columns = view is None or view.hide_empty
         self.table_workspace.replace_service(
-            tables[0], preserve_state=False, preferred_state=view and view.state,
+            snapshot.table_view_service,
+            preserve_state=False,
+            preferred_state=view and view.state,
         )
         views = {
             mode: memory.load(project, table) if known else None
@@ -1573,8 +1598,9 @@ class QtMainWindow(QMainWindow):
             view is None or view.hide_empty for view in views.values()
         )
         self.results_page.replace_services(
-            *tables,
+            *results,
             preserve_state=False,
+            result_columns=snapshot.result_columns,
             states={mode: view and view.state for mode, view in views.items()},
             start_mode=memory.results_mode(project) if known else "wide",
         )
@@ -1641,10 +1667,13 @@ class QtMainWindow(QMainWindow):
         self.results_page.table_workspace.score_options = score_options
         python_enabled = snapshot.has_project and not self._injected_preview
         self.table_workspace.python_tab_factory = (
-            self._master_python_tab if python_enabled else None
+            partial(self._list_python_tab, from_results=False) if python_enabled else None
         )
         self.results_page.table_workspace.python_tab_factory = (
-            self._results_python_tab if python_enabled else None
+            partial(self._list_python_tab, from_results=True) if python_enabled else None
+        )
+        self.results_page.table_workspace.results_target = (
+            self._results_target if python_enabled else None
         )
         if self.journal_window is not None:
             self.journal_window.context_changed()
@@ -1797,7 +1826,7 @@ class QtMainWindow(QMainWindow):
             # Taken when the export starts: the project may be switched meanwhile.
             project = self.services.configuration_service.current_project
             name = table()
-            runs = self.results_page.python_runs if name != "QC list" else ()
+            made = self.results_page.column_states if name != "QC list" else ()
             return lambda receipt: journal.record_table_export(
                 project,
                 table=name,
@@ -1806,7 +1835,7 @@ class QtMainWindow(QMainWindow):
                 columns=receipt.columns,
                 expression=state.effective_filter,
                 sort_rules=state.sort_rules,
-                python_runs=runs,
+                made=made,
             )
 
         return prepare
@@ -1816,10 +1845,13 @@ class QtMainWindow(QMainWindow):
         request: DerivedColumnFormula,
         overwrite: bool = False,
         rows: tuple[str, ...] | None = None,
+        *,
+        from_results: bool = False,
     ) -> str:
         """Worker-side Core call; event publication stays on the GUI thread.
 
-        ``rows`` (easyqcids the table filter showed) computes only those rows.
+        ``rows`` (easyqcids the table filter showed) computes only those rows;
+        ``from_results``: the columns of the results page may be used.
         """
 
         return (
@@ -1830,6 +1862,7 @@ class QtMainWindow(QMainWindow):
                 overwrite=overwrite,
                 notify=False,
                 rows=rows,
+                from_results=from_results,
             )
         )
 
@@ -2509,6 +2542,7 @@ class QtMainWindow(QMainWindow):
         """Windows that act on one project close when another project opens."""
 
         self.config_workspace.close_project_windows()
+        self.results_page.leave_project()
         if self.association_dialog is not None:
             self.association_dialog.reject()
             self.association_dialog = None
@@ -2790,6 +2824,7 @@ class QtMainWindow(QMainWindow):
         derive_busy = (
             self.table_workspace.derive_busy
             or self.results_workspace.derive_busy
+            or self.results_page.column_tasks.busy
             or self.config_workspace.subjects_tab.derive_busy
         )
         mutation_busy = self.table_workspace.mutation_busy

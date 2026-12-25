@@ -484,6 +484,9 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "journal.tag.module.filter": {"zh_CN": "模块名单筛选", "en": "Module list filter"},
     "journal.tag.module.delete": {"zh_CN": "删除模块", "en": "Delete module"},
     "journal.tag.association.change": {"zh_CN": "结果关联", "en": "Result associations"},
+    "journal.tag.result_column.add": {"zh_CN": "结果表加列", "en": "Add results column"},
+    "journal.tag.result_column.change": {"zh_CN": "结果表改列", "en": "Change results column"},
+    "journal.tag.result_column.delete": {"zh_CN": "结果表删列", "en": "Delete results column"},
     "journal.tag.table.export": {"zh_CN": "导出表格", "en": "Export table"},
     "journal.tag.project.create": {"zh_CN": "新建项目", "en": "Create project"},
     "journal.tag.project.import": {"zh_CN": "导入项目", "en": "Import project"},
@@ -528,15 +531,13 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "python.help.results": {
         "zh_CN": (
-            "df 是质控结果宽表的副本，还可用 pd、np、re、math、const（项目常量）和自定义函数。只能增加新列；"
-            "新列只出现在结果视图中，用于导出，不会写入评分文件或总名单；结果刷新后需要重新运行。"
-            "代码以本机 Python 的完整权限运行。"
+            "df 是质控结果宽表的副本，还可用 pd、np、re、math、const（项目常量）和自定义函数。"
+            "只能增加新列。代码以本机 Python 的完整权限运行。"
         ),
         "en": (
             "df is a copy of the wide QC results table; pd, np, re, math, const (project constants) and "
-            "custom functions are also available. You can only add columns; they appear in the results view "
-            "for export and are not written to rating files or the master list. Run again after the results "
-            "are refreshed. The code runs with the full rights of Python on this computer."
+            "custom functions are also available. You can only add columns. "
+            "The code runs with the full rights of Python on this computer."
         ),
     },
     "python.placeholder.master": {
@@ -553,7 +554,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     },
     "python.apply.master": {"zh_CN": "应用到总名单", "en": "Apply to master list"},
     "python.apply.draft": {"zh_CN": "应用到临时表", "en": "Apply to draft"},
-    "python.apply.results": {"zh_CN": "添加到结果视图", "en": "Add to results view"},
+    "python.apply.results": {"zh_CN": "加到结果表", "en": "Add to results table"},
     "python.run": {"zh_CN": "运行", "en": "Run"},
     "python.run_tip": {"zh_CN": "运行代码（Ctrl+Enter）", "en": "Run the code (Ctrl+Enter)"},
     "python.stop": {"zh_CN": "停止", "en": "Stop"},
@@ -599,17 +600,46 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "python.applied.master": {"zh_CN": "已应用 Python：{summary}", "en": "Python applied: {summary}"},
     "python.applied.draft": {"zh_CN": "已在临时表应用 Python：{summary}；尚未写入", "en": "Python applied to the draft: {summary}; not written yet"},
     "python.applied.results": {
-        "zh_CN": "已添加到结果视图：{columns}（只用于查看和导出，刷新结果后需重新运行）",
-        "en": "Added to the results view: {columns} (for viewing and export only; run again after refreshing results)",
+        "zh_CN": "已加到结果表：{columns}",
+        "en": "Added to the results table: {columns}",
     },
-    "python.results_cleared": {
-        "zh_CN": "结果已刷新，Python 添加的列（{columns}）已清除；需要时在新增列 › Python 中重新运行",
-        "en": "Results refreshed; the columns added by Python ({columns}) were cleared. Run the code again under New column › Python if you need them",
+    "resultcols.title": {"zh_CN": "管理新增列", "en": "Manage added columns"},
+    "resultcols.name": {"zh_CN": "列", "en": "Column"},
+    "resultcols.how": {"zh_CN": "方式", "en": "Made by"},
+    "resultcols.state": {"zh_CN": "状态", "en": "State"},
+    "resultcols.formula": {"zh_CN": "公式", "en": "Formula"},
+    "resultcols.live": {"zh_CN": "自动更新", "en": "Updates by itself"},
+    "resultcols.fresh": {"zh_CN": "最新", "en": "Up to date"},
+    "resultcols.stale": {"zh_CN": "需重新运行", "en": "Run again"},
+    "resultcols.rows": {"zh_CN": "只算这些行：{filter}", "en": "Only rows that meet: {filter}"},
+    "resultcols.change": {"zh_CN": "修改…", "en": "Change…"},
+    "resultcols.run": {"zh_CN": "重新运行", "en": "Run again"},
+    "resultcols.run_help": {
+        "zh_CN": "用现在的结果重新运行保存的 Python 代码。代码有本机 Python 的完整权限，可以先在“管理新增列”里看。",
+        "en": "Runs the kept Python code on the present results. It has the full rights of Python on this computer; you can read it under “Manage added columns” first.",
     },
-    "python.results_stale": {
-        "zh_CN": "结果在运行后已刷新，请重新运行后再添加",
-        "en": "The results were refreshed after the run; run the code again before adding",
+    "resultcols.stop": {"zh_CN": "停止", "en": "Stop"},
+    "resultcols.running": {"zh_CN": "正在处理新增的列…", "en": "Working on the added columns…"},
+    "resultcols.show": {"zh_CN": "查看…", "en": "Show…"},
+    "resultcols.notice_stale": {
+        "zh_CN": "表已经变了，这些 Python 列还是上次运行的值：{names}",
+        "en": "The table has changed; these Python columns still have the values of their last run: {names}",
     },
+    "resultcols.notice_broken": {
+        "zh_CN": "这些新增的列有问题：{names}",
+        "en": "Something is wrong with these added columns: {names}",
+    },
+    "resultcols.list": {"zh_CN": "写进总名单…", "en": "Write to master list…"},
+    "resultcols.list_question": {
+        "zh_CN": "把 {names} 现在的值写进总名单？它会变成名单自己的列，以后评分改了也不变。",
+        "en": "Write the present values of {names} to the master list? It becomes one of the list’s own columns and no longer changes with the ratings.",
+    },
+    "resultcols.delete": {"zh_CN": "删除…", "en": "Delete…"},
+    "resultcols.delete_question": {
+        "zh_CN": "从结果表删除 {names}？评分和总名单不变。",
+        "en": "Delete {names} from the results table? Ratings and the master list stay as they are.",
+    },
+    "resultcols.close": {"zh_CN": "关闭", "en": "Close"},
     "journal.step.python": {
         "zh_CN": "运行 Python（{summary}）：\n{code}",
         "en": "Run Python ({summary}):\n{code}",
@@ -2191,8 +2221,8 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": 'Keeps rows where the column is not blank; no value needed. For example t1_path is not blank.',
     },
     'help.derive.generate': {
-        "zh_CN": '按当前设置计算全部行（勾选“只计算筛选出的行”时只算这些行），把结果写进质控总名单的新列，并记入工作日志。公式只要有一行出错，整列都不写入，并显示出错的例子；可以先点「预览结果」查看，或用 IFERROR 处理。',
-        "en": 'Computes every row with the current settings (only the filtered rows when that box is ticked), writes the result into a new column of the master QC list and records it in the work journal. If the formula fails on any row, nothing is written and examples of the failures are shown; preview first, or handle them with IFERROR.',
+        "zh_CN": '按当前设置计算全部行（勾选“只计算筛选出的行”时只算这些行），把结果写进质控总名单的新列；在结果页可以选择只留在结果表里。都会记入工作日志。公式只要有一行出错，整列都不生成，并显示出错的例子；可以先点「预览结果」查看，或用 IFERROR 处理。',
+        "en": 'Computes every row with the current settings (only the filtered rows when that box is ticked), writes the result into a new column of the master QC list, or on the results page keeps it in the results table if you choose so, and records it in the work journal. If the formula fails on any row, no column is made and examples of the failures are shown; preview first, or handle them with IFERROR.',
     },
     'help.filter.enabled': {
         "zh_CN": '取消勾选时，这条条件暂时不起作用，但会保留，之后可以再勾上，不用重新填写。',

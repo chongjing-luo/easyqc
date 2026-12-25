@@ -268,6 +268,13 @@ class PythonColumnPage(CodeEditor):
         self.controller.submit(self._revision, work)
         return True
 
+    def set_config(self, config: PythonTabConfig) -> None:
+        """Go on with the same code for another table; its result is dropped."""
+
+        self.config = config
+        self.clear_result()
+        self.retranslate_ui()
+
     def clear_result(self) -> None:
         """Forget the last run, e.g. after the rows to compute changed."""
 

@@ -7,6 +7,8 @@ created only after the complete ordered position result and counts exist.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
+from copy import copy
 from dataclasses import replace
 import threading
 from typing import Any
@@ -138,6 +140,7 @@ class TableViewService:
         self._formula_values: dict[tuple[str, int], pd.Series] = {}
         self._filled_masks: dict[str, np.ndarray] = {}
         self._distinct_value_limit = distinct_value_limit
+        self._default_hidden: frozenset[str] = frozenset()
         # Profiling every column (one nunique each) is the expensive part of
         # building a service, and only the GUI needs most of it. The profiles
         # are computed by the first ``.profiles`` reader instead.
@@ -166,6 +169,13 @@ class TableViewService:
                 self._profiles = self._profile_columns()
             return self._profiles
 
+    def hiding(self, columns: Iterable[str]) -> "TableViewService":
+        """The same table (shared, not copied), whose default view hides ``columns``."""
+
+        twin = copy(self)
+        twin._default_hidden = frozenset(columns)
+        return twin
+
     @property
     def source_total(self) -> int:
         return len(self._source)
@@ -182,7 +192,14 @@ class TableViewService:
             column for column in source_order if column not in pinned
         )
         return TableViewState(
-            columns=ColumnViewState(order=order, pinned=pinned),
+            columns=ColumnViewState(
+                order=order,
+                hidden=tuple(
+                    column for column in order
+                    if column in self._default_hidden and column not in pinned
+                ),
+                pinned=pinned,
+            ),
             page_size=page_size,
         )
 

@@ -141,7 +141,7 @@ def test_stop_and_custom_functions(qtbot):
     custom_function_registry.install([compile_custom_function("def SITE(t):\n    return t[:2]")])
     target = _Target(target="results", rules=PythonTableRules.results())
     dialog = _dialog(qtbot, target)
-    assert dialog.generate_button.text() == "添加到结果视图"
+    assert dialog.generate_button.text() == "加到结果表"
     page = dialog.python_page
     page.code_edit.setPlainText("while True:\n    pass")
     assert page.run()

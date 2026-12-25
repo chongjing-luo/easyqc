@@ -45,6 +45,7 @@ from core.table_export_service import (
     TableExportError,
     TableExportService,
 )
+from core.result_column import ResultColumn
 from core.row_scope import FilteredRows, SelectedRows
 from core.table_view_service import (
     QcIdentityError,
@@ -60,7 +61,7 @@ from gui_qt.columns_panel import ColumnsPanel
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
 from gui_qt.rename_column_dialog import RenameColumnDialog
 from gui_qt.delete_rows_dialog import DeleteRowsDialog
-from gui_qt.derived_column_dialog import DerivedColumnDialog
+from gui_qt.derived_column_dialog import DerivedColumnDialog, ResultsTarget
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.filter_panel import FilterPanel, operator_label
 from gui_qt.i18n import LanguageController, translate_ui_text
@@ -367,6 +368,9 @@ class QtTableWorkspace(QWidget):
         self.on_write_journal: Callable[[str], None] | None = None
         # Optional Python page in "新增列"; the owner decides table and rules.
         self.python_tab_factory: Callable[[], PythonTabConfig | None] | None = None
+        # Results page: how a new column stays in this table (or, given one of
+        # its columns, how that is changed).
+        self.results_target: Callable[[ResultColumn | None], ResultsTarget] | None = None
         # The options of the score columns among the given ones, by column.
         self.score_options: Callable[[Iterable[str]], Mapping[str, tuple[str, ...]]] | None = None
         self.active_row_context_menu: QMenu | None = None
@@ -1360,6 +1364,11 @@ class QtTableWorkspace(QWidget):
             column
             for column in previous.columns.hidden
             if column in available and column not in pinned
+        ) + tuple(
+            # New columns are shown or hidden as in the table's default view.
+            column
+            for column in appended
+            if column in default.columns.hidden and column not in previous.columns.order
         )
         widths = tuple(
             (column, width)
@@ -1612,8 +1621,27 @@ class QtTableWorkspace(QWidget):
         if self.derive_action is not None:
             self.derive_action.setEnabled(bool(enabled) and not self._derive_busy)
 
+    def change_result_column(
+        self, column: ResultColumn, frame: pd.DataFrame, rows: FilteredRows | None
+    ) -> DerivedColumnDialog | None:
+        """Open the window on a column of the results table, to change it.
+
+        ``frame`` has the columns it may use, ``rows`` those its filter chooses.
+        """
+
+        return self._open_derive_dialog(column, frame, rows)
+
     def open_derived_column_dialog(self) -> DerivedColumnDialog | None:
-        """Open one modal one-time calculation over a bounded source preview."""
+        """Open the window that computes a new column over this table."""
+
+        return self._open_derive_dialog(None, None, None)
+
+    def _open_derive_dialog(
+        self,
+        editing: ResultColumn | None,
+        preview_source: pd.DataFrame | None,
+        filtered_rows: FilteredRows | None,
+    ) -> DerivedColumnDialog | None:
 
         if self.derive_column_callback is None:
             self._set_error("当前表格不能写入新增列")
@@ -1626,7 +1654,9 @@ class QtTableWorkspace(QWidget):
             self.derived_column_dialog.activateWindow()
             return self.derived_column_dialog
         try:
-            if self.derive_preview_source is not None:
+            if preview_source is not None:
+                pass
+            elif self.derive_preview_source is not None:
                 preview_source = self.derive_preview_source()
                 if not isinstance(preview_source, pd.DataFrame):
                     raise TypeError("新增列预览来源必须是表格")
@@ -1638,7 +1668,11 @@ class QtTableWorkspace(QWidget):
                 if self.python_tab_factory is not None
                 else None
             )
-            filtered_rows = self.derive_filtered_rows()
+            results = self.results_target(editing) if self.results_target is not None else None
+            # The rows of a column's own filter do not follow the table's.
+            follows_table = filtered_rows is None
+            if follows_table:
+                filtered_rows = self.derive_filtered_rows()
         except Exception as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return None
@@ -1647,7 +1681,7 @@ class QtTableWorkspace(QWidget):
             self.derive_column_callback,
             self,
             row_count=self.service.source_total,
-            existing_columns=tuple(profile.name for profile in self.service.profiles),
+            existing_columns=self._own_columns(),
             assignment_handler=self.rater_assignment_callback,
             allow_overwrite=True,
             python=python,
@@ -1657,8 +1691,9 @@ class QtTableWorkspace(QWidget):
                 if self.score_options is not None
                 else None
             ),
+            results=results,
         )
-        self._derive_opened_rows = filtered_rows
+        self._derive_opened_rows = filtered_rows if follows_table else None
         dialog.busyChanged.connect(self._set_derive_busy)
         dialog.columnCommitted.connect(self._derived_column_committed)
         dialog.finished.connect(

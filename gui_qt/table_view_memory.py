@@ -22,7 +22,8 @@ from models.table_view_state import (
 )
 from utils.logger import log_warning
 
-QC_LIST = "qc_list"
+# Not "qc_list": views kept under that name show the ratings beside the list.
+QC_LIST = "master_list"
 RESULTS = {"wide": "results_wide", "long": "results_long"}
 _RESULTS_MODE = "results_mode"
 

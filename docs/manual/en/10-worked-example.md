@@ -253,7 +253,7 @@ Go to the page “QC results” and press F5. Each item is a row, with the ratin
 
 First look for missing ratings: filter `mod` equals `func` and see whether any of the five rating columns has empty cells.
 
-Then write the rule of [section 10.2](#102-think-first-what-to-check-and-what-passes) as a formula. Choose “New column”, enter the name `final` and choose “Advanced formula”:
+Then write the rule of [section 10.2](#102-think-first-what-to-check-and-what-passes) as a formula. Choose “New column”, enter the name `final`, choose “Advanced formula” and leave “Keep in” at “Results table only”:
 
 ```text
 IF([mod] <> "func", BLANK(),
@@ -277,7 +277,7 @@ With the ratings above the result is:
 
 Choose the cut-off for your own study. You can add other conditions, such as a mean head motion of at most 0.2: write `AND [fd_mean] <= 0.2` after `>= 2`.
 
-`final` keeps the values from the moment it was made. If ratings change later, check “Overwrite existing column” and create it again.
+If ratings change, `final` is computed again by itself. Once everything is settled, click the small arrow to the right of “New column”, choose “Manage added columns…”, select `final` and choose “Write to master list…”. It becomes one of the list's own columns and no longer changes.
 
 At the end:
 
@@ -291,7 +291,7 @@ After one person has rated everything, let another one rate a part of it. Only t
 
 1. In the module `anatprep` choose “Save as new module”, with the name `anatprep_r2` and the rater `rater2`.
 2. Let the second person rate this module without seeing the scores of the first.
-3. On the page “QC results” choose “New column” and compute the difference between the two ratings of the reconstruction:
+3. On the page “QC results” choose “New column” and compute the difference between the two ratings of the reconstruction. It follows when either person changes a rating:
 
    ```text
    ABS(VALUE([anatprep.rater1.score3]) - VALUE([anatprep_r2.rater2.score3]))

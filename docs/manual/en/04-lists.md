@@ -200,7 +200,7 @@ With a filter, **columns that are empty in all remaining rows are hidden**, and 
 
 **Sort** (Ctrl+Shift+S): you can set several rules; the second one decides where the first one gives equal values. The last entry, “Sort by formula…”, sorts by a computed value such as `ABS([fd_mean] - 0.3)`. Empty values come last. To sort by one column, click its header: once for ascending, twice for descending, a third time to stop. Hold Shift and click another header to add it to the existing order.
 
-**Columns** (Ctrl+Shift+C): choose which columns are shown, drag them into another order, or pin them at the left. `easyqcid` is always the first column.
+**Columns** (Ctrl+Shift+C): choose which columns are shown, drag them into another order, or pin them at the left. `easyqcid` is always the first column. The Master QC list does not show rating columns by default; tick them here to see them. Columns that are not shown can still be used to filter, sort and write formulas.
 
 To bring several columns to the front, type part of their names into “Search columns”, for example `anatprep`, select them with Ctrl or Shift, choose “Move to front” and then “Apply”. To move a single column, drag its header in the table.
 
@@ -209,6 +209,8 @@ To bring several columns to the front, type part of their names into “Search c
 Also useful: drag the line between two headers to change a width; select cells and press Ctrl+C to paste them into Excel; “Find” (Ctrl+F) jumps to an `easyqcid`.
 
 ## 4.7 New columns
+
+A column added here is written to the Master QC list. On the page “QC results” you can also keep a new column in the results only ([section 8.3](08-results.md#where-a-new-column-goes)).
 
 A new column is computed from existing ones (Ctrl+Shift+D). Enter its name at the top; the four tabs below are four ways to compute it:
 

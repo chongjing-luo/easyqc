@@ -42,6 +42,7 @@ from core.list_generator import (
 from core.module_filter import normalize_module_filter, resolve_module_filter_identities
 from core.module_order import ModuleOrder
 from core.module_progress import ModuleProgress
+from core.result_column import ResultColumn, parse_result_columns
 from core.project_service import (
     ProjectDiskStateConflictError,
     ProjectService,
@@ -93,6 +94,9 @@ from models.table_view_state import (
 )
 from utils.file_utils import FileUtils
 
+
+# The project setting that keeps the columns added to the results table.
+RESULT_COLUMNS = "result_columns"
 
 
 class ConfigurationError(ValueError):
@@ -1027,6 +1031,9 @@ class ConfigurationService:
             for column in aggregated.columns
             if str(column) not in frame.columns and str(column) != "easyqcid"
         ]
+        if column_name in rating_columns:
+            # Replaced here, it would be in the table twice.
+            raise ConfigurationError(f"结果表里已有同名的列: {column_name}")
         if column_name in frame.columns and not overwrite:
             raise ConfigurationError(
                 f"列已存在: {column_name}(如需以当前评分重新计算并覆盖,请勾选覆盖同名列)"
@@ -1586,6 +1593,41 @@ class ConfigurationService:
         from core.result_association import parse_association_rules
 
         return parse_association_rules(self.project_service.settings.get("result_associations", []))
+
+    def result_columns(self) -> tuple[ResultColumn, ...]:
+        """The columns people added to the results table, in order."""
+
+        return parse_result_columns(self.project_service.settings.get(RESULT_COLUMNS, []))
+
+    def save_result_column(
+        self, column: ResultColumn | None, *, replacing: ResultColumn | None = None
+    ) -> None:
+        """Add ``column``, put it in the place of ``replacing``, or (None) remove that.
+
+        One settings write; the caller has checked the column and refreshes the
+        pages. ``replacing`` must still be there as it was read.
+        """
+
+        expected, candidate = self._settings_candidate_with_state()
+        columns = list(parse_result_columns(candidate.get(RESULT_COLUMNS, [])))
+        made = () if column is None else (column,)
+        if replacing is None:
+            columns.extend(made)
+        elif replacing in columns:
+            place = columns.index(replacing)
+            columns[place:place + 1] = made
+        else:
+            raise ConfigurationError("新增的列已经变了，请重新打开窗口")
+        candidate[RESULT_COLUMNS] = [item.to_dict() for item in columns]
+        try:
+            parse_result_columns(candidate[RESULT_COLUMNS])
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved", notify=False
+        )
+        if self.journal is not None:
+            self.journal.record_result_column(self.current_project, replacing, column)
 
     def _validate_association_list_candidate(self, frame: pd.DataFrame) -> None:
         """Protect rule dependencies before a list write, without reading ratings.

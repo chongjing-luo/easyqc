@@ -136,6 +136,8 @@ These are the main names in both languages of the interface, for groups that use
 | New column | 新增列 |
 | Quick templates / Advanced formula / Rater assignment | 快捷模板 / 高级公式 / 评分者分配 |
 | Overwrite existing column | 覆盖同名列 |
+| Keep in: Results table only / Write to master list | 存到：只在结果表 / 写进总名单 |
+| Manage added columns… | 管理新增列… |
 | Compute only the filtered rows | 只计算筛选出的行 |
 | Open QC page | 打开质控页 |
 | Execute command only | 仅执行命令 |

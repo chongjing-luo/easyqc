@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 from core.custom_functions import custom_function_registry
 from core.formula_parser import FormulaError, FormulaParser
 from core.module_order import ORDER_RANDOM, module_order
+from core.result_column import FORMULA, ResultColumn
 from core.script_command import parse_script
 from models.qcmodule import QCModule, ordered_command_groups
 from models.result_association import ResultAssociationRule
@@ -359,6 +360,20 @@ def association_change_lines(
     return summary, lines
 
 
+def result_column_lines(column: ResultColumn) -> list[str]:
+    """How a column of the results table is made: formula or code, and its rows."""
+
+    lines = (
+        [f"Formula: {column.source}", *function_lines(column.source)]
+        if column.kind == FORMULA
+        else ["Python code:", *indent(column.source.strip("\n"))]
+    )
+    if filter_text(column.filter):
+        lines.append(f"Only rows that meet: {filter_text(column.filter)}")
+        lines.extend(function_lines(*filter_formulas(column.filter)))
+    return lines
+
+
 # ---------------------------------------------------------------------- files
 def file_text(path: str | Path) -> str:
     """Size and time of a file, to tell later whether it is still the same one."""
@@ -385,6 +400,7 @@ __all__ = [
     "item_lines",
     "module_items",
     "names",
+    "result_column_lines",
     "sort_text",
     "value_change_lines",
     "value_text",

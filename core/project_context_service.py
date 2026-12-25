@@ -16,7 +16,11 @@ from pandas.api import types as ptypes
 
 from core.code_executor import CodeExecutor
 from core.command_output import ViewerExecutionContext
-from core.configuration_service import ConfigurationError, ConfigurationService
+from core.configuration_service import (
+    RESULT_COLUMNS,
+    ConfigurationError,
+    ConfigurationService,
+)
 from core.constant_values import PROJECT_DIR, find_circle, resolve_constants
 from core.event_bus import EventBus
 from core.module_progress import ModuleProgress, module_progress
@@ -38,7 +42,7 @@ from core.rating_identity import (
 )
 from core.rating_service import LoadedRatingsState, RatingRecordCache, RatingService
 from core.project_service import PreparedProjectLoad, Project, ProjectService
-from core.table_service import TABLE_ALL
+from core.table_service import TABLE_ALL, TableServiceError
 from core.table_view_service import TableViewService
 from models.derived_formula import DerivedColumnFormula
 from models.qcmodule import QCModule
@@ -49,13 +53,23 @@ from models.qc_row_context import (
 )
 from models.rating import Rating
 from models.result_association import AssociationSource, ResultAssociationRule
+from core.result_column import PYTHON, ResultColumn, parse_result_columns
+from core.result_columns import (
+    RESULT_VALUES,
+    ResultColumnState,
+    ResultTable,
+    add_result_columns,
+)
 from core.result_association import (
     CONFLICT_NAMES,
+    RESULT_COLUMN,
     association_table,
     conflict_message,
     parse_association_rules,
     project_usable_associations,
 )
+from utils.logger import log_warning
+from utils.record_text import english_text
 
 
 class ProjectContextError(RuntimeError):
@@ -80,6 +94,9 @@ class ProjectContextSnapshot:
     long_results_table_view_service: TableViewService
     association_rules: tuple[ResultAssociationRule, ...] = ()
     association_sources: Mapping[str, tuple[AssociationSource, ...]] = field(default_factory=dict)
+    # The wide results table: ``table_view_service`` with the added columns.
+    results_table_view_service: TableViewService | None = None
+    result_columns: tuple[ResultColumnState, ...] = ()
     view_revision: int = 0
     load_warnings: tuple[str, ...] = ()
     # Columns "结果关联" brings onto the entries, by name, and the table module
@@ -99,6 +116,8 @@ class ProjectContextSnapshot:
         # Without associated columns the list itself is the module table.
         if self.module_table is None:
             object.__setattr__(self, "module_table", self.subjects)
+        if self.results_table_view_service is None:
+            object.__setattr__(self, "results_table_view_service", self.table_view_service)
 
     @property
     def association_values(self) -> pd.DataFrame:
@@ -129,6 +148,8 @@ class PreparedProjectContext:
     long_results_table_view_service: TableViewService
     association_rules: tuple[ResultAssociationRule, ...] = ()
     association_sources: Mapping[str, tuple[AssociationSource, ...]] = field(default_factory=dict)
+    results_table_view_service: TableViewService | None = None
+    result_columns: tuple[ResultColumnState, ...] = ()
     association_columns: tuple[str, ...] = ()
     module_table: pd.DataFrame | None = None
     module_progress: tuple[ModuleProgress, ...] = ()
@@ -331,6 +352,8 @@ class ProjectContextService:
             ),
             association_rules=prepared.association_rules,
             association_sources=prepared.association_sources,
+            results_table_view_service=prepared.results_table_view_service,
+            result_columns=prepared.result_columns,
             association_columns=prepared.association_columns,
             module_table=module_table,
             module_progress=prepared.module_progress,
@@ -439,6 +462,24 @@ class ProjectContextService:
                 "用到它们的命令会出错，请在“常量设置”里改正"
             )
         missing_modules = prepared.missing_modules
+        # Made columns are the results page's own: the list page, modules and
+        # associations do not see them.
+        results = self._with_result_columns(
+            project, table_source, parse_result_columns(settings.get(RESULT_COLUMNS, [])),
+            constants,
+        )
+        list_view = self._with_profiles(TableViewService(table_source))
+        wide_view = list_view
+        if results.names:
+            wide_view = self._with_profiles(TableViewService(results.table))
+            made = results.table.set_index("easyqcid")[list(results.names)]
+            for column in made.columns:
+                long_results[column] = long_results["easyqcid"].map(made[column])
+        # The list page shows the list; the ratings are one tick away.
+        rating_columns = [
+            column for column in map(str, table_source.columns)
+            if RESULT_COLUMN.fullmatch(column) and column not in subjects.columns
+        ]
         return PreparedProjectContext(
             project_load=prepared,
             project_names=tuple(self.configuration_service.project_service.list_all()),
@@ -448,12 +489,14 @@ class ProjectContextService:
             modules=typed_modules,
             ratings=ratings,
             rating_positions_by_easyqcid=self._index_rating_positions(ratings),
-            table_view_service=self._with_profiles(TableViewService(table_source)),
+            table_view_service=list_view.hiding(rating_columns),
             long_results_table_view_service=self._with_profiles(
                 TableViewService(long_results)
             ),
             association_rules=rules,
             association_sources=association_sources,
+            results_table_view_service=wide_view,
+            result_columns=results.states,
             association_columns=(
                 ()
                 if association_values is None
@@ -468,6 +511,47 @@ class ProjectContextService:
             missing_modules=missing_modules,
             missing_list_notice=missing_list_notice,
         )
+
+    def _with_result_columns(
+        self,
+        project: Project,
+        table: pd.DataFrame,
+        columns: tuple[ResultColumn, ...],
+        constants: Mapping[str, Any],
+    ) -> ResultTable:
+        """``table`` with the columns people added to the results table."""
+
+        values = None
+        if any(column.kind == PYTHON for column in columns):
+            try:
+                values = self.configuration_service.table_service.load_table(
+                    project, RESULT_VALUES
+                )
+            except TableServiceError as exc:
+                # They can be made again: no reason to keep the project shut.
+                log_warning(f"The kept values of Python columns cannot be read: {english_text(str(exc))}")
+        return add_result_columns(
+            table, columns, values=values, constants=resolve_constants(constants, project.path)
+        )
+
+    def results_frame(self, before: ResultColumn | None = None) -> pd.DataFrame:
+        """The wide results table now; only the added columns before ``before``."""
+
+        configuration = self.configuration_service
+        project = configuration.current_project
+        if project is None:
+            raise ProjectContextError("未打开项目")
+        columns = configuration.result_columns()
+        if before is not None:
+            if before not in columns:
+                raise ProjectContextError("新增的列已经变了，请重新打开窗口")
+            columns = columns[: columns.index(before)]
+        return self._with_result_columns(
+            project,
+            self._derive_table(project, configuration.subjects()),
+            columns,
+            configuration.constants(),
+        ).table
 
     def _missing_file_warnings(
         self,
@@ -612,6 +696,7 @@ class ProjectContextService:
         overwrite: bool = False,
         notify: bool = True,
         rows: tuple[str, ...] | None = None,
+        from_results: bool = False,
     ) -> str:
         """Persist one master column derived from the current rating results.
 
@@ -622,6 +707,8 @@ class ProjectContextService:
         previewed against; the evaluation frame is rebuilt from current
         subjects and ratings inside Core, never trusted from the GUI.
         ``rows`` (easyqcids a table filter showed) computes only those rows.
+        ``from_results``: the formula may also use the columns added to the
+        results table.
         Output: the persisted column name.
         Side effects: revision-checked write of the master list via
         ConfigurationService; optional subjects-changed publication.
@@ -644,8 +731,10 @@ class ProjectContextService:
         project = self.configuration_service.current_project
         if project is None:
             raise ProjectContextError("未打开项目,无法按结果派生名单列")
-        subjects = self.configuration_service.subjects()
-        aggregated = self._derive_table(project, subjects)
+        if from_results:
+            aggregated = self.results_frame()
+        else:
+            aggregated = self._derive_table(project, self.configuration_service.subjects())
         return self.configuration_service.derive_subject_column_from_results(
             request,
             aggregated,
@@ -677,19 +766,20 @@ class ProjectContextService:
         return table
 
     def python_master_source(
-        self,
+        self, *, from_results: bool = False
     ) -> tuple[pd.DataFrame, frozenset[str], str | None]:
         """Return master list plus read-only result columns for a Python run.
 
         Output: the full frame, the names of the rating result and associated
         columns (read-only for the script) and the master-list revision a
-        later write must match.
+        later write must match. ``from_results`` adds the columns made in the
+        results table, read-only too.
         """
         project = self.configuration_service.current_project
         if project is None:
             raise ProjectContextError("未打开项目，无法运行 Python")
         subjects, revision = self.configuration_service.python_session_source()
-        frame = self._derive_table(project, subjects)
+        frame = self.results_frame() if from_results else self._derive_table(project, subjects)
         subject_columns = {str(column) for column in subjects.columns}
         readonly = frozenset(
             str(column) for column in frame.columns if str(column) not in subject_columns

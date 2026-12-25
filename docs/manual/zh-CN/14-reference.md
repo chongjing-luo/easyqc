@@ -136,6 +136,8 @@ macOS 上 Ctrl 对应 Cmd（按 Qt 的默认行为，未在 macOS 实机核对�
 | 新增列 | New column |
 | 快捷模板 / 高级公式 / 评分者分配 | Quick templates / Advanced formula / Rater assignment |
 | 覆盖同名列 | Overwrite existing column |
+| 存到：只在结果表 / 写进总名单 | Keep in: Results table only / Write to master list |
+| 管理新增列… | Manage added columns… |
 | 只计算筛选出的行 | Compute only the filtered rows |
 | 打开质控页 | Open QC page |
 | 仅执行命令 | Execute command only |

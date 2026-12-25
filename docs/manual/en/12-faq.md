@@ -91,6 +91,9 @@ Look for what you see, and find the reason and what to do.
 |---|---|---|
 | A rating you just saved is not there | The page was not refreshed | F5 |
 | Items are missing in the long view | It only has rated items | Switch to the wide view |
+| The master list shows no rating columns | They are hidden by default | Tick them under “Columns”, or look at the page “QC results” |
+| “These Python columns still have the values of their last run” | Ratings or the list changed; Python columns do not run by themselves | Choose “Run again” ([section 8.3](08-results.md#where-a-new-column-goes)) |
+| “Something is wrong with these added columns” | A column they use is gone, the list has a column of the same name, or a row cannot be computed | Choose “Show…” to see the reason, then “Change…” or “Delete…” |
 | `MIN` or `AVERAGE` “requires numeric values” | Ratings are stored as text | `VALUE([…])` |
 | The exported CSV shows wrong characters in Excel | Excel does not open it as UTF-8 by default | “Data › From Text/CSV”, then UTF-8 |
 | A column used by a result link is not in the results table | The list does not have it, often after cloning a project without its list | Import a list with these columns, or change the association; clear its check mark to do without it for now |

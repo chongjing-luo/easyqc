@@ -49,6 +49,7 @@ from core.journal_text import (
     item_lines,
     module_items,
     names,
+    result_column_lines,
     sort_text,
     value_change_lines,
     value_text,
@@ -58,6 +59,8 @@ from core.rating_write_lock import (
     RatingWriteLockError,
     rating_write_lock,
 )
+from core.result_column import ResultColumn
+from core.result_columns import ResultColumnState
 from core.row_scope import SelectedRows
 from models.project import Project
 from models.result_association import ResultAssociationRule
@@ -86,6 +89,9 @@ AUTO_TAGS: tuple[str, ...] = (
     "module.filter",
     "module.delete",
     "association.change",
+    "result_column.add",
+    "result_column.change",
+    "result_column.delete",
     "table.export",
     "project.create",
     "project.import",
@@ -761,6 +767,28 @@ class JournalService:
             project, "python.run", f"Python: {names([*added, *modified])}", "\n".join(lines)
         )
 
+    def record_result_column(
+        self,
+        project: Project | None,
+        before: ResultColumn | None,
+        after: ResultColumn | None,
+    ) -> JournalEntry | None:
+        """Record a column kept in the results table only: added, changed, run again, deleted."""
+
+        shown = after or before
+        if shown is None:
+            return None
+        action = "change" if before and after else "add" if after else "delete"
+        lines = ["Shown in the QC results table only"]
+        if before and after and before.with_run("") == after.with_run(""):
+            lines.append("Run again on the present results")
+        elif before and after and before.names != after.names:
+            lines.append(f"Was: {names(before.names)}")
+        lines.extend(result_column_lines(shown))
+        return self.record(
+            project, f"result_column.{action}", names(shown.names), "\n".join(lines)
+        )
+
     def record_rater_assignment(
         self,
         project: Project | None,
@@ -830,12 +858,12 @@ class JournalService:
         columns: Sequence[str],
         expression: FilterExpression | None = None,
         sort_rules: Sequence[SortRule] = (),
-        python_runs: Sequence[tuple[Sequence[str], str]] = (),
+        made: Sequence[ResultColumnState] = (),
     ) -> JournalEntry | None:
         """Record what an exported CSV file holds; ``table`` names its source.
 
-        ``python_runs`` are (columns, code) of columns that Python made in the
-        results window only: the exported file is the one place they are kept.
+        ``made`` are the columns added to the results table: the file has their
+        values, the entry how they were made and whether they were up to date.
         """
 
         condition = filter_text(expression)
@@ -850,11 +878,12 @@ class JournalService:
             lines.append(f"Sorted by: {sort_text(sort_rules)}")
             lines.extend(function_lines(*(rule.formula for rule in sort_rules if rule.is_formula)))
         lines.append(f"Columns ({len(columns):,}): {names(columns)}")
-        for made, code in python_runs:
-            shown = [column for column in made if column in columns]
+        for state in made:
+            shown = [column for column in state.shown if column in columns]
             if shown:
-                lines.append(f"Columns made by Python for this table: {names(shown)}. Code:")
-                lines.extend(indent(str(code).strip("\n")))
+                late = " (values of an earlier run)" if state.stale else ""
+                lines.append(f"Added in the results table: {names(shown)}{late}")
+                lines.extend(result_column_lines(state.column))
         return self.record(project, "table.export", Path(path).name, "\n".join(lines))
 
     # ------------------------------------------------------- settings changes
