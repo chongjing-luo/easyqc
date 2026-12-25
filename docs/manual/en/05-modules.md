@@ -424,7 +424,7 @@ For someone else, or for yourself in half a year, to see the same picture:
 | Discard changes | Returns to the last saved state |
 | Save as template | Puts the module into “Settings › QC module templates”; every project on this computer can then use “Add from template” |
 
-If something is not saved, EasyQC asks before you go to another module or project or close the program.
+If something is not saved, EasyQC asks before you go to another module, create a new one, start QC or close the program: save, don’t save or keep editing. If you choose “Save” and saving fails, you stay on the module and see the reason. Before you change projects, save or discard the changes.
 
 To give a module to someone, choose “Export module”. The JSON file contains the filter, rating items, tags, commands and software versions, **but no constants**. After importing it, the other person creates the constants used by the commands, checks that the list has the columns used by the commands and the filter, and tries one item in the debug window.
 

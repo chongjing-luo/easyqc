@@ -58,6 +58,7 @@ from gui_qt.theme import (
     configure_data_grid,
     set_button_role,
 )
+from gui_qt.unsaved_changes import ask_unsaved
 from models.qcmodule import QCModule
 
 
@@ -91,6 +92,8 @@ class QtCrossProjectSettingsPage(QWidget):
         self._editing_module_id: str | None = None
         # The template editor's controls as last loaded, saved or discarded.
         self._module_template_baseline: tuple | None = None
+        # The template to show once the edited one is saved.
+        self._template_after_save: str | None = None
         self.setObjectName("crossProjectSettingsPage")
         self._build_ui()
         self.language.languageChanged.connect(self.retranslate_ui)
@@ -564,14 +567,27 @@ class QtCrossProjectSettingsPage(QWidget):
         item = self.module_list.item(row) if row >= 0 else None
         if item is None:
             return
-        if not self.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并切换到所选模板？"
-        ):
-            # The list selects the reached row right after this signal, so the
-            # edited template is selected again on the next pass of the event loop.
-            QTimer.singleShot(0, self._reselect_editing_module)
-            return
+        if self.has_unsaved_module_template_edits():
+            choice = self._ask_unsaved_template()
+            if choice != "discard":
+                # Saving rebuilds the list, which is still handling this row
+                # and selects it right after this signal: both wait for the
+                # next pass of the event loop.
+                self._template_after_save = (
+                    item.data(self.MODULE_ID_ROLE) if choice == "save" else None
+                )
+                QTimer.singleShot(0, self._leave_or_reselect_editing_module)
+                return
         self._load_module_template(row)
+
+    def _leave_or_reselect_editing_module(self) -> None:
+        """Save the edited template and show the one chosen; else stay on it."""
+
+        target, self._template_after_save = self._template_after_save, None
+        if target is not None and self.module_editor.save_now():
+            self.module_list.setCurrentRow(self._module_row_of(target))
+        else:
+            self._reselect_editing_module()
 
     def _load_module_template(self, row: int) -> None:
         """Show the listed template in the editor; it starts out saved."""
@@ -647,27 +663,31 @@ class QtCrossProjectSettingsPage(QWidget):
             and self._module_template_signature() != self._module_template_baseline
         )
 
-    def confirm_discard_module_template_edits(
-        self,
-        question: str,
-        parent: QWidget | None = None,
-    ) -> bool:
-        """Ask before unsaved template edits are dropped; ``No`` keeps them.
+    def _ask_unsaved_template(self) -> str:
+        """Ask about the editor's edits: "save", "discard" or "cancel"."""
 
-        Returns True when the caller may go on (nothing unsaved, or the edits
-        are dropped) and False when the person keeps editing.
+        edited = self.module_list.item(self._module_row_of(self._editing_module_id))
+        return ask_unsaved(
+            self.window(),
+            self.language,
+            edited.text()
+            if edited is not None
+            else self.module_editor.module_name.text().strip()
+            or self.language.tr("unsaved.new_template"),
+        )
+
+    def confirm_leaving_module_template_edits(self) -> bool:
+        """Before the edited template is left: save or drop its edits, or stay.
+
+        Returns True when the caller may go on (nothing unsaved, saved, or to
+        be dropped) and False when the person keeps editing or the save
+        failed; the reason of a failed save is shown on the page.
         """
 
         if not self.has_unsaved_module_template_edits():
             return True
-        answer = QMessageBox.question(
-            parent or self,
-            translate_ui_text("尚未保存"),
-            translate_ui_text(question),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        return answer == QMessageBox.Yes
+        choice = self._ask_unsaved_template()
+        return self.module_editor.save_now() if choice == "save" else choice == "discard"
 
     def discard_module_template_edits(self) -> None:
         """Show the stored template again, as the editor's own Discard does."""
@@ -679,9 +699,7 @@ class QtCrossProjectSettingsPage(QWidget):
     def _confirm_new_module_template(self) -> None:
         """The "新建" button: unsaved edits are dropped only after a "Yes"."""
 
-        if not self.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并新建模板？"
-        ):
+        if not self.confirm_leaving_module_template_edits():
             return
         self.new_module_template()
 
@@ -792,9 +810,7 @@ class QtCrossProjectSettingsPage(QWidget):
         if not path:
             return
         # Ask before the template library is written: "No" must not import.
-        if not self.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并导入模板？"
-        ):
+        if not self.confirm_leaving_module_template_edits():
             return
         try:
             saved = self.templates.import_module(path)

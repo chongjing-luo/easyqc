@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from threading import Event, get_ident
 from uuid import uuid4
 
@@ -2468,40 +2469,73 @@ def test_project_switch_is_refused_while_the_module_page_has_unsaved_edits(
 def test_main_close_asks_before_unsaved_module_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     window, _services = _window(qtbot, tmp_path)
     workspace = window.config_workspace
     workspace._refresh_modules("AnatQC")
     workspace.module_label.setText("Edited but not saved")
-    questions = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: questions.append((args, kwargs)) or QMessageBox.No,
-    )
 
     assert not window.close()
 
     assert window.isVisible()
-    assert len(questions) == 1
-    assert questions[0][0][1] == "尚未保存"
-    assert questions[0][0][2] == "放弃当前未保存的模块修改并关闭 EasyQC？"
+    assert unsaved_question.asked == ["AnatQC 的修改还没有保存。要保存吗？"]
     assert workspace.module_label.text() == "Edited but not saved"
     assert workspace.has_unsaved_module_edits()
 
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    unsaved_question.answer = "discard"
     assert window.close()
+
+
+def test_main_close_can_save_the_module_edits(qtbot, tmp_path, unsaved_question) -> None:
+    window, services = _window(qtbot, tmp_path)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    stored = lambda: services.configuration_service.modules()[0].label  # noqa: E731
+    before = stored()
+    window.navigation.setCurrentRow(window.project_page_index)
+    unsaved_question.answer = "save"
+
+    # It cannot be saved: the window stays, on the page that says why.
+    workspace.module_label.setText("Edited")
+    workspace.module_name.setText("")
+    assert not window.close()
+    assert window.navigation.currentRow() == window.modules_page_index
+    assert workspace.error_label.text()
+    assert stored() == before
+
+    workspace.module_name.setText("AnatQC")
+    assert window.close()
+    assert stored() == "Edited"
+
+
+def test_start_qc_after_saving_from_the_question_runs_the_saved_module(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+    viewer_launches,
+) -> None:
+    """The save refreshes the project; QC starts once that is read in."""
+
+    window, _services = _window(qtbot, tmp_path)
+    workspace = window.config_workspace
+    workspace._refresh_modules("AnatQC")
+    workspace.module_label.setText("Edited")
+    unsaved_question.answer = "save"
+
+    workspace.module_start_buttons["AnatQC"].click()
+
+    qtbot.waitUntil(lambda: bool(viewer_launches), timeout=5000)
+    assert len(unsaved_question.asked) == 1
+    assert len(window.qc_controllers) == 1
+    assert [module.label for module in window.current_context.modules] == ["Edited"]
+    assert window._queued_qc_start is None
 
 
 def test_main_close_asks_before_new_module_input_is_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     """N-4a: input in the "new module" form is unsaved work like any other."""
 
@@ -2509,27 +2543,15 @@ def test_main_close_asks_before_new_module_input_is_dropped(
     workspace = window.config_workspace
     workspace._prepare_new_module()
     workspace.module_name.setText("DraftQC")
-    questions = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: questions.append((args, kwargs)) or QMessageBox.No,
-    )
 
     assert not window.close()
 
     assert window.isVisible()
-    assert len(questions) == 1
-    assert questions[0][0][1] == "尚未保存"
-    assert questions[0][0][2] == "放弃当前未保存的模块修改并关闭 EasyQC？"
+    assert unsaved_question.asked == ["DraftQC 的修改还没有保存。要保存吗？"]
     assert workspace.module_name.text() == "DraftQC"
     assert workspace.has_unsaved_module_edits()
 
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    unsaved_question.answer = "discard"
     assert window.close()
 
 
@@ -2599,34 +2621,22 @@ def _open_settings_with_a_template(window, services, qtbot):
 def test_opening_settings_again_asks_before_unsaved_template_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     window, services = _window(qtbot, tmp_path)
     page = _open_settings_with_a_template(window, services, qtbot)
     editor = page.module_editor
     editor.module_label.setText("Edited but not saved")
-    questions = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: questions.append(args) or QMessageBox.No,
-    )
 
-    # "设置" once more while the page is open: "否" keeps the edits.
+    # "设置" once more while the page is open: "继续编辑" keeps the edits.
     qtbot.mouseClick(window.settings_button, Qt.LeftButton)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模板修改并刷新设置页？"
+    assert unsaved_question.asked == ["AnatQC — 解剖模板 的修改还没有保存。要保存吗？"]
     assert window.workspace_stack.currentWidget() is page
     assert editor.module_label.text() == "Edited but not saved"
     assert page.has_unsaved_module_template_edits()
 
-    # "放弃": the page refreshes and shows the stored template.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the page refreshes and shows the stored template.
+    unsaved_question.answer = "discard"
     qtbot.mouseClick(window.settings_button, Qt.LeftButton)
     assert window.workspace_stack.currentWidget() is page
     assert editor.module_label.text() == "解剖模板"
@@ -2636,23 +2646,15 @@ def test_opening_settings_again_asks_before_unsaved_template_edits_are_dropped(
 def test_leaving_settings_asks_before_unsaved_template_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     window, services = _window(qtbot, tmp_path)
     page = _open_settings_with_a_template(window, services, qtbot)
     editor = page.module_editor
     editor.module_label.setText("Edited but not saved")
-    questions = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: questions.append(args) or QMessageBox.No,
-    )
 
     window.navigation.setCurrentRow(window.project_page_index)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模板修改并离开设置页？"
+    assert unsaved_question.asked == ["AnatQC — 解剖模板 的修改还没有保存。要保存吗？"]
     qtbot.waitUntil(lambda: window.navigation.currentRow() == -1)
     assert window.workspace_stack.currentWidget() is page
     assert editor.module_label.text() == "Edited but not saved"
@@ -2663,61 +2665,42 @@ def test_leaving_settings_asks_before_unsaved_template_edits_are_dropped(
         window.navigation.item(window.project_page_index)
     )
     qtbot.mouseClick(window.navigation.viewport(), Qt.LeftButton, pos=row.center())
-    assert len(questions) == 2
+    assert len(unsaved_question.asked) == 2
     qtbot.waitUntil(lambda: window.navigation.currentRow() == -1)
     assert window.navigation.selectedItems() == []
     assert window.workspace_stack.currentWidget() is page
     assert editor.module_label.text() == "Edited but not saved"
 
-    # "放弃": the other page opens and the editor shows the stored template again.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the other page opens and the editor shows the stored template again.
+    unsaved_question.answer = "discard"
     window.navigation.setCurrentRow(window.project_page_index)
     assert window.workspace_stack.currentWidget() is window.project_page
     assert not page.has_unsaved_module_template_edits()
     # "设置" from another page: nothing unsaved, nothing to ask.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: pytest.fail("a clean template editor must not ask"),
-    )
+    asked = len(unsaved_question.asked)
     qtbot.mouseClick(window.settings_button, Qt.LeftButton)
     assert window.workspace_stack.currentWidget() is page
     assert editor.module_label.text() == "解剖模板"
+    assert len(unsaved_question.asked) == asked
 
 
 def test_main_close_asks_before_unsaved_template_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     window, _services = _window(qtbot, tmp_path)
     qtbot.mouseClick(window.settings_button, Qt.LeftButton)
     editor = window.cross_project_settings_page.module_editor
     editor.module_name.setText("DraftQC")
-    questions = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: questions.append(args) or QMessageBox.No,
-    )
 
     assert not window.close()
 
     assert window.isVisible()
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模板修改并关闭 EasyQC？"
+    assert unsaved_question.asked == ["DraftQC 的修改还没有保存。要保存吗？"]
     assert editor.module_name.text() == "DraftQC"
 
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    unsaved_question.answer = "discard"
     assert window.close()
 
 
@@ -3368,6 +3351,8 @@ def test_user_refresh_rereads_modules_and_constants_from_disk(
         "prepare_initial",
         refuse_in_memory_candidate,
     )
+    # The question about FuncQC, whose file goes, has its own test.
+    monkeypatch.setattr(window, "_ask_about_missing_modules", lambda: None)
     workspace = window.config_workspace
     module_names = lambda: [
         window.module_combo.itemData(index)
@@ -3407,7 +3392,9 @@ def test_user_refresh_rereads_modules_and_constants_from_disk(
     ) == ["AnatQC", "ExtraQC"]
     assert dict(reopened.project_service.settings["constants"]) == {"SITE": "B"}
     assert window.shell_status_label.text() == "已加载项目：SAMPLE"
-    assert window.shell_error_label.text() == ""
+    assert window.shell_error_label.text() == (
+        f"模块文件不见了：FuncQC（{window.current_context.project_path / 'modules'}）。"
+    )
 
 
 def test_user_refresh_is_refused_while_the_module_form_has_unsaved_edits(
@@ -3491,7 +3478,9 @@ def test_failed_start_leaves_the_project_selector_unselected(qtbot, tmp_path) ->
     services = build_app_services(tmp_path / "projects.json")
     _add_project(services, tmp_path, "SAMPLE")
     reopened = _reopen(tmp_path)
-    reopened.project_service.registry.projects["SAMPLE"].settings_path.unlink()
+    # An emptied folder, as an unmounted disk leaves it.
+    shutil.rmtree(reopened.project_service.registry.projects["SAMPLE"].path)
+    reopened.project_service.registry.projects["SAMPLE"].path.mkdir()
     window = build_product_window(reopened)
     qtbot.addWidget(window)
     window.show()
@@ -3506,48 +3495,84 @@ def test_failed_start_leaves_the_project_selector_unselected(qtbot, tmp_path) ->
     assert not window.reload_action.isEnabled()
 
 
-def test_opening_a_project_whose_module_files_vanished_shows_a_notice(
+@pytest.mark.parametrize("answer", [QMessageBox.Yes, QMessageBox.No])
+@pytest.mark.parametrize("whole_folder", [True, False])
+def test_opening_a_project_whose_modules_vanished_offers_the_copy_in_the_settings(
     qtbot,
     tmp_path,
+    monkeypatch,
+    whole_folder,
+    answer,
 ) -> None:
-    """R-8：``modules/`` 里的文件被删光、目录还在。项目照常打开、0 个模块，错误区
-    有一条提示：设置里记录着几个、目录在哪里；文件放回去、刷新成功后提示清掉。"""
+    """``modules/`` 里的文件或整个文件夹被删：项目照常打开，问要不要用设置里留的那份恢复。
+    选“是”模块回来，选“否”从项目里去掉；之后都不再问，也不留提示。"""
     services = build_app_services(tmp_path / "projects.json")
-    _add_project(services, tmp_path, "SAMPLE")
+    _add_project(services, tmp_path, "SAMPLE", second_module=True)
     modules_dir = services.configuration_service.current_project.path / "modules"
-    module_files = {
-        path.name: path.read_bytes() for path in sorted(modules_dir.glob("*.json"))
-    }
-    assert module_files
-    for name in module_files:
-        (modules_dir / name).unlink()
-    reopened = _reopen(tmp_path)
-    window = build_product_window(reopened)
+    if whole_folder:
+        shutil.rmtree(modules_dir)
+    else:
+        for path in modules_dir.glob("*.json"):
+            path.unlink()
+    asked = []
+
+    def question(_parent, title, text, *_args, **_kwargs):
+        asked.append((title, text))
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", question)
+    window = build_product_window(_reopen(tmp_path))
     qtbot.addWidget(window)
     window.show()
-    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    expected = 2 if answer == QMessageBox.Yes else 0
 
+    def settled():
+        assert asked
+        assert not window.context_task_controller.busy
+        assert window.current_context.missing_modules == ()
+        assert window.module_combo.count() == expected
+
+    qtbot.waitUntil(lambda: bool(asked), timeout=3000)
+    qtbot.waitUntil(settled, timeout=3000)
     assert window.initialization_succeeded is True
-    assert window.module_combo.count() == 0
-    assert reopened.project_service.current_project.path / "modules" == modules_dir
-    notice = (
-        f"模块文件不见了：设置里记录着 {len(module_files)} 个模块，"
-        f"modules 目录里一个都没有（{modules_dir}）。"
-    )
-    assert window.current_context.load_warnings == (notice,)
-    assert window.shell_error_label.text() == notice
-    assert window.shell_error_label.isVisibleTo(window)
-
-    for name, payload in module_files.items():
-        (modules_dir / name).write_bytes(payload)
-    window.reload_action.trigger()
-    qtbot.waitUntil(
-        lambda: window.module_combo.count() == len(module_files),
-        timeout=3000,
-    )
-    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
-    assert window.current_context.load_warnings == ()
+    title, text = asked[0]
+    assert title == "模块文件不见了"
+    assert text.splitlines()[0] == "这些模块的文件不见了：AnatQC、FuncQC。"
     assert window.shell_error_label.text() == ""
+
+    window.reload_action.trigger()
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+    qtbot.wait(50)
+    assert len(asked) == 1
+    assert len(list(modules_dir.glob("*.json"))) == expected
+
+
+def test_a_list_file_deleted_during_qc_leaves_the_qc_window_open(qtbot, tmp_path) -> None:
+    """评分途中名单文件被删：评分照常保存，质控窗口不会自己关掉，主窗口写明缺了什么。"""
+    window, services = _window(qtbot, tmp_path)
+    controller = _start_module_qc(window, qtbot)
+    window_list = window.current_context.subjects.copy()
+    list_file = services.configuration_service.current_project.path / "Table" / "easyqc_all.csv"
+    list_file.unlink()
+
+    qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
+    qtbot.mouseClick(window.qc_workspace.save_button, Qt.LeftButton)
+    qtbot.waitUntil(lambda: bool(window.current_context.missing_list_notice), timeout=3000)
+    qtbot.waitUntil(lambda: not window.context_task_controller.busy, timeout=3000)
+
+    assert isValid(controller) and controller.isVisible()
+    assert controller in window.qc_controllers
+    assert not controller.workflow.dirty
+    assert len(window.current_context.ratings) == 1
+    notice = window.current_context.missing_list_notice
+    assert notice.startswith(f"质控总名单的文件不见了：{list_file}。")
+    # On the project page, and on the list page that is empty now.
+    assert window.shell_error_label.text() == notice
+    assert window.table_workspace.error_text == notice
+
+    services.configuration_service.replace_subjects(window_list)
+    qtbot.waitUntil(lambda: not window.current_context.missing_list_notice, timeout=3000)
+    assert window.table_workspace.error_text == ""
 
 
 def test_rating_save_refresh_does_not_reread_the_project_from_disk(
@@ -3873,7 +3898,9 @@ def test_failed_start_keeps_the_project_selector_unselected_after_a_language_swi
     services = build_app_services(tmp_path / "projects.json")
     _add_project(services, tmp_path, "SAMPLE")
     reopened = _reopen(tmp_path)
-    reopened.project_service.registry.projects["SAMPLE"].settings_path.unlink()
+    # An emptied folder, as an unmounted disk leaves it.
+    shutil.rmtree(reopened.project_service.registry.projects["SAMPLE"].path)
+    reopened.project_service.registry.projects["SAMPLE"].path.mkdir()
     window = build_product_window(reopened)
     qtbot.addWidget(window)
     window.show()

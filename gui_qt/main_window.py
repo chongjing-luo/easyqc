@@ -915,10 +915,7 @@ class QtMainWindow(QMainWindow):
     def _open_cross_project_settings(self) -> None:
         # Opening the settings refreshes the template library, which would
         # drop unsaved template edits.
-        if not self.cross_project_settings_page.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并刷新设置页？",
-            self,
-        ):
+        if not self.cross_project_settings_page.confirm_leaving_module_template_edits():
             return
         self.navigation.blockSignals(True)
         self.navigation.setCurrentRow(-1)
@@ -940,12 +937,12 @@ class QtMainWindow(QMainWindow):
         self._raise_detached_page(row)
 
     def _confirm_leaving_cross_project_settings(self) -> bool:
-        """Before another page replaces the settings page: drop its unsaved
-        template edits, or stay on the settings page.
+        """Before another page replaces the settings page: save or drop its
+        unsaved template edits, or stay on the settings page.
 
         Returns True when the page may change (the settings page is not the
-        one shown, nothing unsaved, or the edits are dropped) and False when
-        the person keeps editing.
+        one shown, nothing unsaved, or the edits are saved or dropped) and
+        False when the person keeps editing or the save failed.
         """
 
         if self.workspace_stack.currentIndex() != self.cross_project_settings_page_index:
@@ -953,10 +950,7 @@ class QtMainWindow(QMainWindow):
         page = self.cross_project_settings_page
         if not page.has_unsaved_module_template_edits():
             return True
-        if not page.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并离开设置页？",
-            self,
-        ):
+        if not page.confirm_leaving_module_template_edits():
             return False
         page.discard_module_template_edits()
         return True
@@ -1466,6 +1460,37 @@ class QtMainWindow(QMainWindow):
         if initial_operation:
             self._finish_initialization(True)
         self.language.localize_widget_tree(self)
+        if snapshot.missing_modules:
+            # After this slot, when the window can take the refresh that follows.
+            QTimer.singleShot(0, self._ask_about_missing_modules)
+
+    def _ask_about_missing_modules(self) -> None:
+        """Restore modules whose files are gone, or take them off the project.
+
+        Asked before anything can be saved: the next save would replace the
+        copy in the settings file, which is the last one.
+        """
+
+        names = self.current_context.missing_modules
+        if self._closing or not names:
+            return
+        answer = QMessageBox.question(
+            self,
+            translate_ui_text("模块文件不见了"),
+            translate_ui_text(f"这些模块的文件不见了：{'、'.join(names)}。")
+            + "\n"
+            + translate_ui_text(
+                "设置里还留着一份，要恢复吗？选“否”就从项目里去掉它们。两种选择都不动评分。"
+            ),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        try:
+            self.services.configuration_service.settle_missing_modules(
+                restore=answer == QMessageBox.Yes
+            )
+        except (OSError, ValueError) as exc:
+            self._set_error(str(exc))
 
     @Slot(int, object)
     def _handle_context_error(self, revision: int, error: object) -> None:
@@ -1574,6 +1599,9 @@ class QtMainWindow(QMainWindow):
         self._remember_table_views()
         self.current_context = snapshot
         self._show_tables(snapshot, keep_views=bool(preserve_qc and same_project))
+        if snapshot.missing_list_notice or previous.missing_list_notice:
+            # An empty list page would not say why it is empty.
+            self.table_workspace.show_error(snapshot.missing_list_notice)
         self.table_workspace.on_open_qc = (
             lambda identity, context_revision=snapshot.context_revision: self._open_table_qc(
                 identity,
@@ -1638,7 +1666,12 @@ class QtMainWindow(QMainWindow):
             keep_unsaved_module_edits=same_project,
         )
 
-        if not snapshot.has_project or snapshot.subjects.empty or not snapshot.modules:
+        # A QC window has its own entries: it stays when the list file vanished
+        # while someone was rating.
+        no_entries = snapshot.subjects.empty and not (
+            snapshot.missing_list_notice and preserve_qc and same_project
+        )
+        if not snapshot.has_project or no_entries or not snapshot.modules:
             if not self._clear_qc_workspace():
                 self._set_error(
                     "有质控窗口未关闭（未保存草稿或筛选正在进行），已保留；"
@@ -2084,6 +2117,18 @@ class QtMainWindow(QMainWindow):
         """
 
         requested = str(module_name).strip()
+        if self._pending_context is not None and self._pending_context[1] == "facts_refresh":
+            # The module was saved just before: start once that is read in.
+            self._queued_qc_start = (
+                requested,
+                {
+                    "initial_easyqcid": initial_easyqcid,
+                    "launch_viewer": launch_viewer,
+                    "rater_override": rater_override,
+                    "initial_read_only": initial_read_only,
+                },
+            )
+            return True
         if (
             self._injected_preview
             or self.context_task_controller.busy
@@ -2888,22 +2933,14 @@ class QtMainWindow(QMainWindow):
                 event.ignore()
                 return
         if self.config_workspace.has_unsaved_module_edits():
-            answer = QMessageBox.question(
-                self,
-                translate_ui_text("尚未保存"),
-                translate_ui_text("放弃当前未保存的模块修改并关闭 EasyQC？"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
+            # The edits asked about, and the reason if they cannot be saved.
+            self.navigation.setCurrentRow(self.modules_page_index)
+            if not self.config_workspace.confirm_leaving_module_edits():
                 event.ignore()
                 return
         page = self.cross_project_settings_page
         if page.has_unsaved_module_template_edits():
-            if not page.confirm_discard_module_template_edits(
-                "放弃当前未保存的模板修改并关闭 EasyQC？",
-                self,
-            ):
+            if not page.confirm_leaving_module_template_edits():
                 event.ignore()
                 return
             page.discard_module_template_edits()

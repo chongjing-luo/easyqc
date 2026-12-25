@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QMessageBox
 
 from core.code_executor import CodeExecutor
 
@@ -76,3 +77,30 @@ def viewer_launches(monkeypatch):
 
     monkeypatch.setattr(CodeExecutor, "start_commands", record)
     return launches
+
+
+class UnsavedQuestion:
+    """Answers the "save, do not save, keep editing" question; logs its text."""
+
+    BUTTONS = {
+        "save": QMessageBox.StandardButton.Save,
+        "discard": QMessageBox.StandardButton.Discard,
+        "cancel": QMessageBox.StandardButton.Cancel,
+    }
+
+    def __init__(self) -> None:
+        self.answer = "cancel"
+        self.asked: list[str] = []
+
+    def exec(self, box: QMessageBox) -> QMessageBox.StandardButton:
+        self.asked.append(box.text())
+        return self.BUTTONS[self.answer]
+
+
+@pytest.fixture
+def unsaved_question(monkeypatch) -> UnsavedQuestion:
+    """No real dialog is left behind when an assertion fails."""
+
+    question = UnsavedQuestion()
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: question.exec(box))
+    return question

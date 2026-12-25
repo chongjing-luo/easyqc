@@ -102,6 +102,7 @@ Look for what you see, and find the reason and what to do.
 
 | What you see | Reason | What to do |
 |---|---|---|
+| EasyQC says that the settings file, module files or the list file is missing | Files of the project were deleted or moved | Put a backup back and choose “Refresh project”; without one, see [When files were deleted or moved](09-mechanisms.md#when-files-were-deleted-or-moved) |
 | A project cannot be imported | You chose the wrong folder, or `settings_*.json` is missing, damaged or there more than once | Choose the folder `easyqc_<project name>` itself; restore the file from a backup |
 | Project settings must use schema_version 3 | The project was made by a very old version | Convert it as described in [migrating old projects](../../migration.md) (in Chinese); a backup is made first |
 | “The project settings were changed before this save began” | Another EasyQC or another program changed the file | Press Ctrl+R to read it again, then repeat the change |

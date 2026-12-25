@@ -1376,7 +1376,10 @@ def test_user_refresh_rereads_the_open_project_from_disk(tmp_path) -> None:
 
     assert [module.name for module in refreshed.modules] == ["AnatQC", "ExtraQC"]
     assert refreshed.constants == {"SITE": "B"}
-    assert refreshed.load_warnings == ()
+    assert refreshed.missing_modules == ("FuncQC",)
+    assert refreshed.load_warnings == (
+        f"模块文件不见了：FuncQC（{loaded.project_path / 'modules'}）。",
+    )
     service_modules = sorted(
         module.name for module in services.project_service.get_modules().values()
     )
@@ -1398,7 +1401,7 @@ def test_user_refresh_without_an_open_project_prepares_the_last_one(tmp_path) ->
 
 def test_load_reports_module_files_that_vanished_without_blocking(tmp_path) -> None:
     """R-8：``modules/`` 里的模块文件被删光、目录还在。项目照常加载、0 个模块，
-    快照带着一条提示：设置里记录着几个、目录在哪里。"""
+    快照带着一条提示：是哪几个模块、目录在哪里。"""
     registry = tmp_path / "projects.json"
     services = build_app_services(registry)
     project = _add_project(services, tmp_path, "SAMPLE", second_module=True)
@@ -1411,7 +1414,7 @@ def test_load_reports_module_files_that_vanished_without_blocking(tmp_path) -> N
 
     assert snapshot.modules == ()
     assert snapshot.load_warnings == (
-        f"模块文件不见了：设置里记录着 2 个模块，modules 目录里一个都没有（{modules_dir}）。",
+        f"模块文件不见了：AnatQC、FuncQC（{modules_dir}）。",
     )
 
 

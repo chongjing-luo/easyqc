@@ -59,24 +59,6 @@ def test_project_create_publishes_one_file_per_module(tmp_path) -> None:
     assert len(list(repository.root.glob("*.json"))) == 1
 
 
-def test_project_load_rejects_schema_v3_project_without_module_directory(
-    tmp_path,
-) -> None:
-    registry = tmp_path / "projects.json"
-    creator = ProjectService(registry)
-    project = creator.create("SAMPLE", tmp_path)
-    shutil.rmtree(project.path / "modules")
-    settings_before = project.settings_path.read_bytes()
-
-    loader = ProjectService(registry)
-    with pytest.raises(ValueError, match="缺少模块目录"):
-        loader.load("SAMPLE")
-
-    assert loader.current_project is None
-    assert project.settings_path.read_bytes() == settings_before
-    assert not (project.path / "modules").exists()
-
-
 class _ProcessDied(BaseException):
     """代替进程死在 ``ModuleRepository._replace_records`` 两次 ``os.replace``
     之间：它不是 ``Exception``，进程内的回滚管不到，备份目录留在原处。"""
@@ -142,23 +124,6 @@ def test_project_load_missing_module_dir_names_parked_backup_and_recovery_steps(
     } == backup_bytes_before
     assert not (project.path / "modules").exists()
     assert project.settings_path.read_bytes() == settings_before
-
-
-def test_project_load_missing_module_dir_without_backup_keeps_plain_message(
-    tmp_path,
-) -> None:
-    """没有备份时，报错消息与以前一字不差。"""
-
-    registry = tmp_path / "projects.json"
-    project = ProjectService(registry).create("SAMPLE", tmp_path)
-    shutil.rmtree(project.path / "modules")
-
-    with pytest.raises(ValueError) as refused:
-        ProjectService(registry).load("SAMPLE")
-
-    assert str(refused.value) == (
-        f"schema-v3 项目缺少模块目录: {project.path / 'modules'}"
-    )
 
 
 def test_project_load_names_every_parked_backup_beside_missing_module_dir(
@@ -267,7 +232,9 @@ def test_commit_load_refuses_module_dir_taken_away_after_prepare(
         assert str(parked) in message
         assert f"请先关闭所有 EasyQC 窗口，再把 {parked} 改名为 modules" in message
     else:
-        assert message == f"schema-v3 项目缺少模块目录: {project.path / 'modules'}"
+        assert message == (
+            f"schema-v3 项目缺少模块目录: {project.path / 'modules'}\n请先点“刷新项目”，再保存。"
+        )
     # 没有接受空记录：当前项目没有切换，之后的保存写不出空的 modules/。
     assert loader.current_project is None
     loader.save()
@@ -388,7 +355,9 @@ def test_module_save_after_the_module_dir_vanished_reports_the_missing_dir(
         assert str(parked) in message
         assert f"请先关闭所有 EasyQC 窗口，再把 {parked} 改名为 modules" in message
     else:
-        assert message == f"schema-v3 项目缺少模块目录: {project.path / 'modules'}"
+        # 被别的文件占着时，刷新也没有用，不给这句建议。
+        hint = "" if taken_away == "occupied-by-file" else "\n请先点“刷新项目”，再保存。"
+        assert message == f"schema-v3 项目缺少模块目录: {project.path / 'modules'}{hint}"
     # 拒绝得干干净净：目录没有被重建，设置、模块、评分都没动。
     assert sorted(path.name for path in project.path.iterdir()) == entries_before
     assert project.settings_path.read_bytes() == settings_before
@@ -1557,7 +1526,7 @@ def test_damaged_registry_message_names_the_file_once(tmp_path) -> None:
 
 
 def test_project_load_names_the_missing_project_folder_or_settings_file(tmp_path) -> None:
-    """项目文件夹整个不在，或文件夹在而设置文件不在：报错说清是哪一种、该怎么办，
+    """项目文件夹整个不在，或文件夹里连设置文件和 modules 都没有：报错说清是哪一种、该怎么办，
     不再只有一个路径；异常类型仍是 FileNotFoundError。"""
 
     def service_with_missing(case: str) -> tuple[ProjectService, Path, Path]:
@@ -1569,6 +1538,7 @@ def test_project_load_names_the_missing_project_folder_or_settings_file(tmp_path
             project_path.rename(folder / "moved")
         else:
             settings_path.unlink()
+            shutil.rmtree(project_path / "modules")
         return ProjectService(folder / "projects.json"), project_path, settings_path
 
     gone, gone_path, _ = service_with_missing("folder")
@@ -1583,5 +1553,6 @@ def test_project_load_names_the_missing_project_folder_or_settings_file(tmp_path
     with pytest.raises(FileNotFoundError) as settings_missing:
         half.prepare_load("SAMPLE")
     assert str(settings_missing.value) == (
-        f"找不到项目的设置文件：{half_settings}。请到“项目管理”里重新导入这个项目。"
+        f"找不到项目的设置文件：{half_settings}。"
+        "文件可能被移走了，或磁盘没有挂上。放回去以后再打开项目。"
     )

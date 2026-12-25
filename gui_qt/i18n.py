@@ -691,11 +691,13 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "The name {name} does not match def {code} in the code",
     },
     "func.saved": {"zh_CN": "已保存 {name}，所有项目的高级公式都可以使用", "en": "Saved {name}; advanced formulas in every project can use it"},
-    "func.unsaved_title": {"zh_CN": "尚未保存", "en": "Not saved"},
-    "func.unsaved_text": {"zh_CN": "{name} 的修改还没有保存。要保存吗？", "en": "Changes to {name} are not saved yet. Save them?"},
-    "func.unsaved_save": {"zh_CN": "保存", "en": "Save"},
-    "func.unsaved_discard": {"zh_CN": "不保存", "en": "Don't save"},
-    "func.unsaved_keep": {"zh_CN": "继续编辑", "en": "Keep editing"},
+    "unsaved.title": {"zh_CN": "尚未保存", "en": "Not saved"},
+    "unsaved.text": {"zh_CN": "{name} 的修改还没有保存。要保存吗？", "en": "Changes to {name} are not saved yet. Save them?"},
+    "unsaved.save": {"zh_CN": "保存", "en": "Save"},
+    "unsaved.discard": {"zh_CN": "不保存", "en": "Don't save"},
+    "unsaved.keep": {"zh_CN": "继续编辑", "en": "Keep editing"},
+    "unsaved.new_module": {"zh_CN": "新模块", "en": "the new module"},
+    "unsaved.new_template": {"zh_CN": "新模板", "en": "the new template"},
     "func.delete": {"zh_CN": "删除", "en": "Delete"},
     "func.delete_confirm": {
         "zh_CN": "删除自定义函数 {name}？用它生成过的列不受影响，但以后的公式不能再用它。",
@@ -3007,30 +3009,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     ),
     "放弃当前未保存的质控修改并关闭？": (
         "Discard the unsaved QC changes and close?"
-    ),
-    "放弃当前未保存的模块修改并切换到所选模块？": (
-        "Discard the unsaved module changes and switch to the selected module?"
-    ),
-    "放弃当前未保存的模块修改并关闭 EasyQC？": (
-        "Discard the unsaved module changes and close EasyQC?"
-    ),
-    "放弃当前未保存的模板修改并切换到所选模板？": (
-        "Discard the unsaved template changes and switch to the selected template?"
-    ),
-    "放弃当前未保存的模板修改并刷新设置页？": (
-        "Discard the unsaved template changes and refresh the settings page?"
-    ),
-    "放弃当前未保存的模板修改并离开设置页？": (
-        "Discard the unsaved template changes and leave the settings page?"
-    ),
-    "放弃当前未保存的模板修改并关闭 EasyQC？": (
-        "Discard the unsaved template changes and close EasyQC?"
-    ),
-    "放弃当前未保存的模板修改并新建模板？": (
-        "Discard the unsaved template changes and start a new template?"
-    ),
-    "放弃当前未保存的模板修改并导入模板？": (
-        "Discard the unsaved template changes and import the template?"
     ),
     "请先保存或放弃当前质控修改，再打开其他名单": (
         "Save or discard the current QC changes before opening another list."

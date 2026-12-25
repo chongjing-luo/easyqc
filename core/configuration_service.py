@@ -2250,6 +2250,24 @@ class ConfigurationService:
         if self.journal is not None:
             self.journal.record_module_delete(self.current_project, removed[0])
 
+    def settle_missing_modules(self, *, restore: bool) -> None:
+        """Restore the modules whose files are gone, or take them off the project.
+
+        The settings of those taken off stay in the work journal, like those
+        of a module deleted in EasyQC.
+        """
+
+        for payload in self.project_service.settle_missing_modules(restore=restore):
+            if self.journal is None:
+                continue
+            if restore:
+                self.journal.record_module_add(
+                    self.current_project, payload, source="the settings file; the module file was missing"
+                )
+            else:
+                self.journal.record_module_delete(self.current_project, payload)
+        self.publish_modules_changed()
+
     def move_module(self, name: str, delta: int) -> bool:
         expected = self.capture_settings_state()
         payloads = [module.to_legacy_dict() for module in self.modules()]

@@ -41,6 +41,7 @@ from core.custom_functions import (
 from core.template_service import TemplateService
 from gui_qt.i18n import LanguageController, protect_user_text
 from gui_qt.theme import CONTROL_SPACING, code_font, set_button_role, set_label_tone
+from gui_qt.unsaved_changes import ask_unsaved
 from models.formula_function import FORMULA_FUNCTION_CATALOG, FormulaFunctionSpec
 
 
@@ -590,31 +591,9 @@ class CustomFunctionPanel(QWidget):
     def _ask_unsaved(self) -> str:
         """Ask what to do with unsaved edits: "save", "discard" or "cancel"."""
 
-        tr = self.language.tr
         key = self.expanded_key
         name = self.name_edit.text().strip() if key and key[0] != "builtin" else (key[1] if key else "")
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle(tr("func.unsaved_title"))
-        box.setText(tr("func.unsaved_text", name=name or "—"))
-        box.setStandardButtons(
-            QMessageBox.StandardButton.Save
-            | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel
-        )
-        box.setDefaultButton(QMessageBox.StandardButton.Save)
-        for button, text in (
-            (QMessageBox.StandardButton.Save, "func.unsaved_save"),
-            (QMessageBox.StandardButton.Discard, "func.unsaved_discard"),
-            (QMessageBox.StandardButton.Cancel, "func.unsaved_keep"),
-        ):
-            box.button(button).setText(tr(text))
-        answer = box.exec()
-        if answer == QMessageBox.StandardButton.Save:
-            return "save"
-        if answer == QMessageBox.StandardButton.Discard:
-            return "discard"
-        return "cancel"
+        return ask_unsaved(self, self.language, name or "—")
 
     def confirm_leave(self) -> bool:
         """Before the open card is left: save or discard its edits, or stay.

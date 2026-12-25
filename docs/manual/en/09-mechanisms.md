@@ -92,7 +92,23 @@ A project consists of ordinary CSV and JSON files that any program can read. The
 | `RatingFiles/<module>/<rater>/*.json` | ratings, one file each |
 | `journal.json` | the work journal |
 
-Do not change `easyqc_all.csv` outside EasyQC. If it no longer agrees with the record of types, the project does not open. To change the list elsewhere, save a copy, edit it and bring it back through “QC list import”.
+To change the list elsewhere, save a copy, edit it and bring it back through “QC list import”. A project whose `easyqc_all.csv` was changed directly still opens, but the work journal has no record of the change.
+
+### When files were deleted or moved
+
+A project still opens when some of its files are gone, and the page “Project management” says which file is missing. If you have a backup, put it back first and choose “Refresh project”.
+
+| What is gone | What EasyQC does |
+|---|---|
+| `settings_<project name>.json` | The list, the modules and the ratings work as before. While EasyQC is open, the constants and other settings are still in memory and are written again the next time you save a setting; after it was closed, you have to set them again |
+| Files in `modules`, or the whole folder | The settings file keeps a copy, and EasyQC asks whether to restore it. With “No” the module is taken off the project, and its settings go into the work journal |
+| `Table` or the list file | The list is empty. Import it again, and the ratings with the same `easyqcid` match again |
+| Files in `RatingFiles` | These items count as not rated. EasyQC has no other copy |
+| `journal.json` | The journal starts again from now |
+| Image files | The list and the ratings stay as they are. When you open the item, EasyQC says that the file was not found ([section 7.6](07-run-qc.md#76-when-a-command-fails)) |
+| Both the settings file and `modules` | The project is not opened and nothing is written into the folder. Most often a disk is not connected |
+
+When you delete files while EasyQC is open, choose “Refresh project” to read them again; until then you may still see what was read before. The same holds for a viewer that is already open: it goes on showing the image after the file was deleted, and only opening the item again shows that the file is gone.
 
 ## 9.6 What is in a rating file
 

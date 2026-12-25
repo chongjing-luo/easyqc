@@ -1196,6 +1196,11 @@ class QtTableWorkspace(QWidget):
     def error_text(self) -> str:
         return self.error_label.text()
 
+    def show_error(self, message: str) -> None:
+        """Show a message from outside the page in its error line ("" clears)."""
+
+        self._set_error(message)
+
     @property
     def filter_count(self) -> int:
         return len(self.applied_state.conditions)

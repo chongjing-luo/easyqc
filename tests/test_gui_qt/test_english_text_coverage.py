@@ -104,6 +104,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ('core/project_service.py', '、'): (
         'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
     ),
+    ('gui_qt/main_window.py', '、'): (
+        'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
+    ),
     ('gui_qt/project_config_workspace.py', '、'): (
         'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
     ),
@@ -556,14 +559,14 @@ def f(name, exc):
             "not changed: /data/demo/journal.json (line 2: Expecting value)). "
             'Open the "Work journal" window for details.',
         ),
-        # The project folder is still there but its settings file is gone
+        # The project folder has neither its settings file nor its modules
         # (ProjectService._prepare_project).
         (
             "找不到项目的设置文件：/p/easyqc_demo/settings_easyqc_demo.json。"
-            "请到“项目管理”里重新导入这个项目。",
-            "Cannot find the project settings file: "
-            "/p/easyqc_demo/settings_easyqc_demo.json. Import this project "
-            'again in "Project management".',
+            "文件可能被移走了，或磁盘没有挂上。放回去以后再打开项目。",
+            "Cannot find the settings file of the project: "
+            "/p/easyqc_demo/settings_easyqc_demo.json. It may have been moved, or the "
+            "disk is not connected. Put it back, then open the project again.",
         ),
         # A save that finds the settings, or the modules folder, changed on
         # disk before it began.

@@ -525,6 +525,9 @@ EXACT: dict[str, str] = {
     '这个文件不是模块文件': 'This is not a module file',
     '质控总名单有重复的列': 'The Master QC list has duplicate columns',
     '项目内容已经更新，请刷新项目后再试': 'The project has been updated; refresh it and try again',
+    '请先点“刷新项目”，再保存。': 'Choose “Refresh project” first, then save again.',
+    '模块文件不见了': 'Module files are missing',
+    '设置里还留着一份，要恢复吗？选“否”就从项目里去掉它们。两种选择都不动评分。': 'The settings still have a copy. Restore them? “No” takes them off the project. Ratings are not touched either way.',
     '找不到这条质控记录，请刷新结果后再试': 'This QC record was not found; refresh the results and try again',
     '质控模块没有查看器命令': 'The QC module has no viewer command',
     '查看器命令是空的': 'The viewer command is empty',
@@ -1186,8 +1189,13 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('命令以错误退出 (exit={returncode}): {detail}', 'The command exited with an error (exit={returncode}): {detail}'),
     ('以下常量没有作为环境变量传入（与系统变量同名或不是英文名）：{names_list}；请用 {{名字}} 引用', 'These constants were not passed as environment variables (a system variable has the same name, or the name is not plain English): {names_list}; refer to them as {{NAME}}'),
     # core/project_context_service.py
-    ('模块文件不见了：设置里记录着 {n} 个模块，modules 目录里一个都没有（{path}）。',
-     'Module files are missing: the settings record {n} modules, but the modules directory has none ({path}).'),
+    ('模块文件不见了：{names_list}（{path}）。', 'Module files are missing: {names_list} ({path}).'),
+    ('设置文件不见了：{path}。名单、模块和评分都还在；常量、结果关联和本项目的代码模板请检查一遍。有备份就放回去，再点“刷新项目”；没有的话，下次保存设置时会重新写出这个文件。',
+     'The settings file is missing: {path}. The list, the modules and the ratings are still there; please check the constants, the result associations and the code templates of this project. If you have a backup, put it back and choose “Refresh project”; otherwise the file is written again the next time you save a setting.'),
+    ('质控总名单的文件不见了：{path}。请把备份放回去再点“刷新项目”，或重新导入名单。评分没有动，easyqcid 相同的会自动对上。',
+     'The file of the Master QC list is missing: {path}. Put a backup back and choose “Refresh project”, or import the list again. The ratings are untouched; those with the same easyqcid match again.'),
+    # gui_qt/main_window.py
+    ('这些模块的文件不见了：{names_list}。', 'The files of these modules are missing: {names_list}.'),
     # core/module_repository.py
     ('模块目录里有不认识的文件：{name}。EasyQC 只认文件名是模块编号的小写 .json 文件；备份或副本请移出这个目录，改过名的模块文件请改回原名', "The modules folder has a file EasyQC does not recognize: {name}. EasyQC reads only lowercase .json files named after a module's own ID; move backups and copies out of this folder, and give a renamed module file its original name back"),
     # core/project_service.py, core/module_repository.py
@@ -1216,7 +1224,8 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # gui_qt/main_window.py
     ('工作日志文件无法写入，本次运行不会自动记录（{msg_reason}）。打开“工作日志”窗口可查看详情。', 'The journal file cannot be written, so nothing is recorded automatically in this session ({msg_reason}). Open the "Work journal" window for details.'),
     # core/project_service.py
-    ('找不到项目的设置文件：{path}。请到“项目管理”里重新导入这个项目。', 'Cannot find the project settings file: {path}. Import this project again in "Project management".'),
+    ('找不到项目的设置文件：{path}。文件可能被移走了，或磁盘没有挂上。放回去以后再打开项目。', 'Cannot find the settings file of the project: {path}. It may have been moved, or the disk is not connected. Put it back, then open the project again.'),
+
     # core/rating_service.py
     ('没有覆盖评分文件 {path}：{msg_reason}', 'Rating file {path} was not overwritten: {msg_reason}'),
     # core/rating_service.py

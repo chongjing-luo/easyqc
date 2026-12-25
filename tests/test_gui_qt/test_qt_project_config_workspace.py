@@ -2492,7 +2492,7 @@ def test_same_project_refresh_keeps_unsaved_module_edits(qtbot, tmp_path) -> Non
 def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     workspace, _config = _workspace(qtbot, tmp_path)
     workspace.resize(640, 520)
@@ -2502,19 +2502,10 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     workspace.module_list.setCurrentRow(0)
     edited = _edit_module_form(workspace)
     assert workspace._module_form_signature() != workspace._module_form_baseline
-    questions: list[tuple] = []
 
-    def refuse(*args, **kwargs):
-        questions.append(args)
-        return QMessageBox.No
-
-    monkeypatch.setattr(QMessageBox, "question", refuse)
-
-    # "否": the edited module stays selected and nothing is lost.
+    # "继续编辑": the edited module stays selected and nothing is lost.
     workspace.module_list.setCurrentRow(1)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模块修改并切换到所选模块？"
+    assert unsaved_question.asked == ["example 的修改还没有保存。要保存吗？"]
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
     assert _module_form_values(workspace) == edited
     assert workspace.has_unsaved_module_edits()
@@ -2529,7 +2520,7 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
         Qt.LeftButton,
         pos=QPoint(target.left() + 12, target.center().y()),
     )
-    assert len(questions) == 2
+    assert len(unsaved_question.asked) == 2
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
     assert workspace.module_list.currentRow() == 0
     assert workspace.module_list.selectedItems() == [workspace.module_list.item(0)]
@@ -2538,18 +2529,14 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     # So is moving down with the keyboard.
     workspace.module_list.setFocus()
     qtbot.keyClick(workspace.module_list, Qt.Key_Down)
-    assert len(questions) == 3
+    assert len(unsaved_question.asked) == 3
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
     assert workspace.module_list.currentRow() == 0
     assert workspace.module_list.selectedItems() == [workspace.module_list.item(0)]
     assert _module_form_values(workspace) == edited
 
-    # "放弃": the switch goes through and the form shows the other module.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the switch goes through and the form shows the other module.
+    unsaved_question.answer = "discard"
     workspace.module_list.setCurrentRow(1)
     assert workspace.module_list.currentRow() == 1
     assert workspace._selected_module_name == "FuncQC"
@@ -2557,19 +2544,143 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     assert not workspace.has_unsaved_module_edits()
 
 
-def test_saving_or_discarding_clears_the_gate_and_a_clean_form_switches_freely(
+def test_saving_from_the_question_stores_the_edits_and_shows_the_chosen_module(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    workspace.resize(640, 520)
+    workspace.show()
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    assert workspace.add_module("FuncQC", "功能质控")
+    workspace.module_list.setCurrentRow(0)
+    _edit_module_form(workspace)
+    # A new name too: the list is rebuilt and the chosen module found again.
+    workspace.module_name.setText("renamed")
+    unsaved_question.answer = "save"
+
+    target = workspace.module_list.visualItemRect(workspace.module_list.item(1))
+    qtbot.mouseClick(
+        workspace.module_list.viewport(),
+        Qt.LeftButton,
+        pos=QPoint(target.left() + 12, target.center().y()),
+    )
+
+    qtbot.waitUntil(lambda: workspace._selected_module_name == "FuncQC")
+    assert len(unsaved_question.asked) == 1
+    assert [(module.name, module.label) for module in config.modules()] == [
+        ("renamed", "未保存的模块标签"),
+        ("FuncQC", "功能质控"),
+    ]
+    assert workspace.module_label.text() == "功能质控"
+    assert not workspace.has_unsaved_module_edits()
+    assert _selected_module_rows(workspace) == [1]
+
+
+def test_a_failed_save_from_the_question_stays_on_the_edited_module(
+    qtbot,
+    tmp_path,
+    unsaved_question,
 ) -> None:
     workspace, config = _workspace(qtbot, tmp_path)
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
     assert workspace.add_module("FuncQC", "功能质控")
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: pytest.fail("a clean module form must not ask"),
+    workspace.module_list.setCurrentRow(0)
+    before = config.modules()
+    workspace.module_name.setText("FuncQC")
+    edited = _module_form_values(workspace)
+    unsaved_question.answer = "save"
+
+    workspace.module_list.setCurrentRow(1)
+
+    qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
+    assert workspace.error_label.text() == "模块名重复"
+    assert config.modules() == before
+    assert _module_form_values(workspace) == edited
+    assert workspace._selected_module_name == "example"
+
+    # Creating a module instead is refused the same way.
+    workspace.new_module_button.click()
+    assert _module_form_values(workspace) == edited
+    assert workspace._selected_module_name == "example"
+
+    # Once the edits are dropped, their error does not stay on the next module.
+    unsaved_question.answer = "discard"
+    workspace.module_list.setCurrentRow(1)
+    assert workspace._selected_module_name == "FuncQC"
+    assert workspace.error_label.text() == ""
+
+
+def test_new_module_button_asks_before_unsaved_edits_are_dropped(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    edited = _edit_module_form(workspace)
+
+    workspace.new_module_button.click()
+    assert unsaved_question.asked == ["example 的修改还没有保存。要保存吗？"]
+    assert _module_form_values(workspace) == edited
+    assert workspace._selected_module_name == "example"
+
+    unsaved_question.answer = "save"
+    workspace.new_module_button.click()
+    assert config.modules()[0].label == "未保存的模块标签"
+    assert workspace._selected_module_name is None
+    assert workspace.module_name.text() == ""
+
+    # The refresh that follows a save leaves the empty form: what is typed
+    # next must not end up in another module.
+    workspace.refresh(config.snapshot())
+    assert workspace._selected_module_name is None
+    assert workspace.module_name.text() == ""
+    assert _selected_module_rows(workspace) == []
+    workspace.new_module_button.click()
+    assert len(unsaved_question.asked) == 2
+
+
+@pytest.mark.parametrize("answer", ["save", "discard", "cancel"])
+def test_starting_qc_asks_about_unsaved_edits_first(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+    answer: str,
+) -> None:
+    launched: list[tuple[str, str]] = []
+    workspace, config = _workspace(
+        qtbot,
+        tmp_path,
+        module_launcher=lambda name: launched.append((name, config.modules()[0].label)) or True,
     )
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    stored = config.modules()[0].label
+    edited = _edit_module_form(workspace)
+    unsaved_question.answer = answer
+
+    workspace.module_start_buttons["example"].click()
+
+    assert len(unsaved_question.asked) == 1
+    if answer == "cancel":
+        assert launched == []
+        assert _module_form_values(workspace) == edited
+        return
+    expected = "未保存的模块标签" if answer == "save" else stored
+    assert launched == [("example", expected)]
+    assert workspace.module_label.text() == expected
+    assert not workspace.has_unsaved_module_edits()
+
+
+def test_saving_or_discarding_clears_the_gate_and_a_clean_form_switches_freely(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    assert workspace.add_module("FuncQC", "功能质控")
 
     # Clean form: rows switch and a refresh reloads the stored module, as before.
     workspace.module_list.setCurrentRow(1)
@@ -2599,6 +2710,7 @@ def test_saving_or_discarding_clears_the_gate_and_a_clean_form_switches_freely(
 
     workspace.module_list.setCurrentRow(1)
     assert workspace._selected_module_name == "FuncQC"
+    assert unsaved_question.asked == []
 
 
 # ---- N-4a (R3, T20): the remaining gaps of the dirty-form gate -------------
@@ -2644,28 +2756,19 @@ def _importable_project_dir(tmp_path) -> Path:
 def test_new_module_input_asks_before_another_module_is_selected(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     workspace, _config = _workspace(qtbot, tmp_path)
     workspace.resize(640, 520)
     workspace.show()
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
     assert workspace.add_module("FuncQC", "功能质控")
-    questions: list[tuple] = []
-
-    def refuse(*args, **kwargs):
-        questions.append(args)
-        return QMessageBox.No
-
-    # Installed before anything can ask: a failed assertion must not leave a
-    # real dialog behind when pytest-qt closes the widgets.
-    monkeypatch.setattr(QMessageBox, "question", refuse)
 
     # A pristine new-module form has nothing to lose: rows switch without asking.
     workspace._prepare_new_module()
     assert not workspace.has_unsaved_module_edits()
     workspace.module_list.setCurrentRow(1)
-    assert questions == []
+    assert unsaved_question.asked == []
     assert workspace._selected_module_name == "FuncQC"
 
     typed = _type_new_module_name(workspace)
@@ -2673,11 +2776,9 @@ def test_new_module_input_asks_before_another_module_is_selected(
     assert workspace._selected_module_name is None
     assert workspace.module_list.currentRow() == -1
 
-    # "否": the input stays and the list selects no module.
+    # "继续编辑": the input stays and the list selects no module.
     workspace.module_list.setCurrentRow(0)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模块修改并切换到所选模块？"
+    assert unsaved_question.asked == ["DraftQC 的修改还没有保存。要保存吗？"]
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == -1)
     assert _module_form_values(workspace) == typed
     assert workspace.has_unsaved_module_edits()
@@ -2691,18 +2792,14 @@ def test_new_module_input_asks_before_another_module_is_selected(
         Qt.LeftButton,
         pos=QPoint(target.left() + 12, target.center().y()),
     )
-    assert len(questions) == 2
+    assert len(unsaved_question.asked) == 2
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == -1)
     assert _module_form_values(workspace) == typed
     assert workspace.has_unsaved_module_edits()
     assert _selected_module_rows(workspace) == []
 
-    # "放弃": the switch goes through and the form shows that module.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the switch goes through and the form shows that module.
+    unsaved_question.answer = "discard"
     workspace.module_list.setCurrentRow(1)
     assert workspace.module_list.currentRow() == 1
     assert workspace._selected_module_name == "FuncQC"
@@ -2731,14 +2828,15 @@ def test_new_module_input_survives_a_same_project_refresh(
     assert _module_form_values(workspace) == typed
     assert workspace.has_unsaved_module_edits()
 
-    # A clean new-module form has nothing to keep: the refresh shows the
-    # stored modules again, as before.
+    # The form stays while it is still empty too: another module must not
+    # take its place just before the person types.
     workspace.discard_module_button.click()
     assert not workspace.has_unsaved_module_edits()
     workspace.refresh(config.snapshot())
     assert not workspace.has_unsaved_module_edits()
-    assert workspace._selected_module_name == "example"
-    assert workspace.module_list.currentRow() == 0
+    assert workspace._selected_module_name is None
+    assert workspace.module_name.text() == ""
+    assert workspace.module_list.currentRow() == -1
 
 
 def test_refresh_and_move_keep_unsaved_module_edits_and_rebuild_the_list(
@@ -4291,7 +4389,7 @@ def _drag_module(qtbot, workspace, row: int, target_y: int, *, hold: int = 0) ->
     assert not modules.drop_line.isVisible()
 
 
-def test_modules_are_reordered_by_dragging(qtbot, tmp_path, monkeypatch) -> None:
+def test_modules_are_reordered_by_dragging(qtbot, tmp_path, unsaved_question) -> None:
     names = [f"M{number:02d}" for number in range(20)]
     workspace, config = _module_page(qtbot, tmp_path, *names)
     modules = workspace.module_list
@@ -4327,11 +4425,11 @@ def test_modules_are_reordered_by_dragging(qtbot, tmp_path, monkeypatch) -> None
 
     # Unsaved edits: whoever keeps them keeps the order too.
     workspace.module_label.setText("edited")
-    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: QMessageBox.No)
     top = modules.visualItemRect(modules.item(3)).center().y()
     qtbot.mousePress(modules.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(30, top))
     qtbot.mouseRelease(modules.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(30, top))
     qtbot.waitUntil(lambda: workspace._selected_module_name == before[1])
+    assert len(unsaved_question.asked) == 1
     assert workspace.module_label.text() == "edited"
     assert stored() == before
 

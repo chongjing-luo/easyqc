@@ -39,7 +39,6 @@ from core.rating_identity import (
 from core.rating_service import LoadedRatingsState, RatingRecordCache, RatingService
 from core.project_service import PreparedProjectLoad, Project, ProjectService
 from core.table_service import TABLE_ALL
-from utils.file_utils import FileUtils
 from core.table_view_service import TableViewService
 from models.derived_formula import DerivedColumnFormula
 from models.qcmodule import QCModule
@@ -91,6 +90,10 @@ class ProjectContextSnapshot:
     module_progress: tuple[ModuleProgress, ...] = ()
     # The constants with their references worked out, and ``project_dir``.
     constant_values: dict[str, Any] = field(default_factory=dict)
+    # Modules whose files are gone; the settings file still has a copy.
+    missing_modules: tuple[str, ...] = ()
+    # What to say when the list file is gone, which is not an empty list.
+    missing_list_notice: str = ""
 
     def __post_init__(self) -> None:
         # Without associated columns the list itself is the module table.
@@ -132,6 +135,8 @@ class PreparedProjectContext:
     # The constants with their references worked out, and ``project_dir``.
     constant_values: dict[str, Any] = field(default_factory=dict)
     load_warnings: tuple[str, ...] = ()
+    missing_modules: tuple[str, ...] = ()
+    missing_list_notice: str = ""
 
 
 def module_variable_table(
@@ -330,6 +335,8 @@ class ProjectContextService:
             module_table=module_table,
             module_progress=prepared.module_progress,
             load_warnings=prepared.load_warnings,
+            missing_modules=prepared.missing_modules,
+            missing_list_notice=prepared.missing_list_notice,
         )
 
     def _prepare_context(self, prepared: PreparedProjectLoad) -> PreparedProjectContext:
@@ -347,8 +354,10 @@ class ProjectContextService:
         )
         for module in typed_modules:
             self._validate_module_identity(module)
-        subjects = self.configuration_service.table_service.load_table(project, TABLE_ALL)
-        if subjects is None:
+        table_service = self.configuration_service.table_service
+        subjects = table_service.load_table(project, TABLE_ALL)
+        no_list_file = subjects is None
+        if no_list_file:
             subjects = pd.DataFrame(columns=["easyqcid"])
         subjects = self._validate_subjects(subjects, constants)
         loaded_ratings = self._load_rating_state(project, subjects)
@@ -356,6 +365,16 @@ class ProjectContextService:
         # (a session on an old rating copies its payload), and copying all of
         # them took longer than loading them.
         ratings = tuple(loaded_ratings.ratings)
+        # A new project has no list either; ratings or the list's type record
+        # show that this one had a list.
+        missing_list_notice = (
+            f"质控总名单的文件不见了：{table_service.table_path(project, TABLE_ALL)}。"
+            "请把备份放回去再点“刷新项目”，或重新导入名单。"
+            "评分没有动，easyqcid 相同的会自动对上。"
+            if no_list_file
+            and (ratings or table_service.has_type_record(project, TABLE_ALL))
+            else ""
+        )
         table_source = self._professional_table_source(subjects, loaded_ratings.qctable)
         long_results = RatingService.attach_master_columns_to_long(
             RatingService.professional_long_results(
@@ -371,7 +390,7 @@ class ProjectContextService:
             # Rules read the results table itself (list + result columns),
             # never another rule's output.
             projection, unusable = project_usable_associations(table_source, ratings, rules)
-            if unusable:
+            if unusable and not missing_list_notice:
                 association_warnings.extend(unusable)
                 association_warnings.append(
                     "可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选"
@@ -419,6 +438,7 @@ class ProjectContextService:
                 f"常量互相引用成了一圈，算不出值：{' → '.join(circle)}。"
                 "用到它们的命令会出错，请在“常量设置”里改正"
             )
+        missing_modules = prepared.missing_modules
         return PreparedProjectContext(
             project_load=prepared,
             project_names=tuple(self.configuration_service.project_service.list_all()),
@@ -442,38 +462,32 @@ class ProjectContextService:
             module_table=module_table,
             module_progress=module_progress(typed_modules, module_table, ratings),
             load_warnings=(
-                self._missing_module_files_warning(project, typed_modules)
+                self._missing_file_warnings(project, missing_modules, missing_list_notice)
                 + tuple(association_warnings)
             ),
+            missing_modules=missing_modules,
+            missing_list_notice=missing_list_notice,
         )
 
-    def _missing_module_files_warning(
+    def _missing_file_warnings(
         self,
         project: Project,
-        modules: tuple[QCModule, ...],
+        missing_modules: tuple[str, ...],
+        missing_list_notice: str,
     ) -> tuple[str, ...]:
-        """Report a catalog that lost every module file while the mirror lists some.
+        """Say which files of the project are gone; what is left still opens."""
 
-        ``modules/`` is authoritative and the ``qcmodule`` section of the
-        settings JSON only mirrors it; deleting the files by hand leaves that
-        mirror intact. Such a project still loads, without any module, and the
-        user is told why. A new project has an empty mirror and says nothing.
-        """
-
-        if modules:
-            return ()
-        raw_settings = FileUtils.safe_json_load(project.settings_path)
-        mirror = (
-            raw_settings.get("qcmodule")
-            if isinstance(raw_settings, dict)
-            else None
-        )
-        if not isinstance(mirror, dict) or not mirror:
-            return ()
-        modules_dir = ProjectService._module_repository(project).root
-        return (
-            f"模块文件不见了：设置里记录着 {len(mirror)} 个模块，modules 目录里一个都没有（{modules_dir}）。",
-        )
+        warnings = []
+        if not project.settings_path.exists():
+            warnings.append(
+                f"设置文件不见了：{project.settings_path}。名单、模块和评分都还在；常量、结果关联和本项目的代码模板请检查一遍。"
+                "有备份就放回去，再点“刷新项目”；没有的话，下次保存设置时会重新写出这个文件。"
+            )
+        if missing_modules:
+            warnings.append(ProjectService.missing_modules_message(project, missing_modules))
+        if missing_list_notice:
+            warnings.append(missing_list_notice)
+        return tuple(warnings)
 
     @staticmethod
     def _with_profiles(service: TableViewService) -> TableViewService:

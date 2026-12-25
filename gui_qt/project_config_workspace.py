@@ -116,6 +116,7 @@ from gui_qt.theme import (
     set_button_role,
     set_label_tone,
 )
+from gui_qt.unsaved_changes import ask_unsaved
 from models.qcmodule import (
     QCModule,
     Score,
@@ -258,6 +259,8 @@ class QtProjectConfigWorkspace(QWidget):
         self._editing_constant_name: str | None = None
         self._constant_project_path: str | None = None
         self._module_form_baseline: tuple | None = None
+        # The module to show once the edited one is saved.
+        self._module_after_save: str | None = None
         # What the module form shows: the listed module it was loaded from
         # (None for a new module) and the project it belongs to (name, path).
         # Unsaved edits are kept across a refresh only while that project is
@@ -767,7 +770,7 @@ class QtProjectConfigWorkspace(QWidget):
             self.module_list_toolbar,
             "新建模块",
             QKeySequence("Ctrl+Shift+N"),
-            self._prepare_new_module,
+            self._confirm_new_module,
         )
         self.import_module_action, self.import_module_button = self._add_toolbar_action(
             self.module_list_toolbar,
@@ -1207,7 +1210,9 @@ class QtProjectConfigWorkspace(QWidget):
             # The list follows the snapshot. Whether the form is reloaded or
             # keeps its unsaved edits is decided inside _refresh_modules, by
             # the project the form belongs to.
-            self._refresh_modules(self._selected_module_name, snapshot.modules)
+            self._refresh_modules(
+                self._selected_module_name, snapshot.modules, keep_new_form=True
+            )
         finally:
             self._loading = False
 
@@ -1480,6 +1485,7 @@ class QtProjectConfigWorkspace(QWidget):
         modules: tuple | None = None,
         *,
         reload_form: bool = False,
+        keep_new_form: bool = False,
     ) -> None:
         """Rebuild the module list from ``modules``, then show ``selected_name``.
 
@@ -1487,13 +1493,19 @@ class QtProjectConfigWorkspace(QWidget):
         still open: it keeps them, and the module they belong to is selected
         again (no row for a new module), whatever ``selected_name`` names.
         Callers that must show what is stored (after a save, a delete or
-        "放弃更改") pass ``reload_form=True``.
+        "放弃更改") pass ``reload_form=True``. A refresh from outside passes
+        ``keep_new_form=True``: a new module's form also stays while it is
+        empty, or what is typed next would go into another module.
         """
 
         modules = self.configuration.modules() if modules is None else modules
+        new_form = (
+            self._module_form_baseline is not None
+            and self._module_form_module_name is None
+        )
         keep_form = (
             not reload_form
-            and self.has_unsaved_module_edits()
+            and (self.has_unsaved_module_edits() or (keep_new_form and new_form))
             and self._module_form_project == self._current_project_identity()
         )
         self._debug_modules = {module.name: module for module in modules}
@@ -2305,6 +2317,17 @@ class QtProjectConfigWorkspace(QWidget):
         )
 
     def _start_module_from_row(self, module_name: str) -> bool:
+        # QC runs the stored module: ask first, or it would run without the
+        # edits that are still on the form.
+        if self.has_unsaved_module_edits():
+            edited = self._selected_module_name
+            if not self.confirm_leaving_module_edits():
+                return False
+            if self.has_unsaved_module_edits():
+                self._discard_module_form()
+            elif module_name == edited:
+                # The save may have renamed it.
+                module_name = self._selected_module_name
         selected_label = module_name
         for row in range(self.module_list.count()):
             item = self.module_list.item(row)
@@ -2756,8 +2779,20 @@ class QtProjectConfigWorkspace(QWidget):
         if self._loading or row < 0:
             return
         modules = self.configuration.modules()
-        if row < len(modules) and self._confirm_leaving_module_edits():
-            self._load_module_form(modules[row])
+        if row >= len(modules):
+            return
+        if self.has_unsaved_module_edits():
+            choice = self._ask_unsaved_module()
+            if choice != "discard":
+                # Saving rebuilds the list, which is still handling this row
+                # and selects it right after this signal: both wait for the
+                # next pass of the event loop.
+                self._module_after_save = modules[row].name if choice == "save" else None
+                QTimer.singleShot(0, self._leave_or_reselect_edited_module)
+                return
+            # The reason of a failed save belongs to the edits just dropped.
+            self._set_error("")
+        self._load_module_form(modules[row])
 
     def select_module(self, name: str) -> None:
         """Select one module's row, as a click on it would."""
@@ -2778,29 +2813,48 @@ class QtProjectConfigWorkspace(QWidget):
             -1,
         )
 
-    def _confirm_leaving_module_edits(self) -> bool:
-        """Before the edited module is left: drop its edits, or stay on it.
+    def _ask_unsaved_module(self) -> str:
+        """Ask about the form's edits: "save", "discard" or "cancel"."""
 
-        Returns True when the row switch may go on (nothing unsaved, or the
-        edits are dropped) and False when the person keeps editing: the list
-        then selects the edited module again instead of the row just reached.
+        return ask_unsaved(
+            self.window(),
+            self.language,
+            self._selected_module_name
+            or self.module_name.text().strip()
+            or self.language.tr("unsaved.new_module"),
+        )
+
+    def confirm_leaving_module_edits(self) -> bool:
+        """Before the edited module is left: save or drop its edits, or stay.
+
+        Returns True when the caller may go on (nothing unsaved, saved, or to
+        be dropped) and False when the person keeps editing or the save
+        failed; the reason of a failed save is shown on the page.
         """
 
         if not self.has_unsaved_module_edits():
             return True
-        answer = QMessageBox.question(
-            self,
-            translate_ui_text("尚未保存"),
-            translate_ui_text("放弃当前未保存的模块修改并切换到所选模块？"),
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer == QMessageBox.Yes:
-            return True
-        # The list selects the reached row right after this signal, so the
-        # edited module is selected again on the next pass of the event loop.
-        QTimer.singleShot(0, self._reselect_edited_module)
-        return False
+        choice = self._ask_unsaved_module()
+        return self._save_module_form() if choice == "save" else choice == "discard"
+
+    def _leave_or_reselect_edited_module(self) -> None:
+        """Save the edited module and show the one chosen; else stay on it."""
+
+        target, self._module_after_save = self._module_after_save, None
+        if target is not None and self._save_module_form():
+            self.select_module(target)
+        else:
+            self._reselect_edited_module()
+
+    @Slot()
+    def _confirm_new_module(self) -> None:
+        """The "新建模块" button: unsaved edits are not dropped unasked."""
+
+        if self.has_unsaved_module_edits():
+            if not self.confirm_leaving_module_edits():
+                return
+            self._set_error("")
+        self._prepare_new_module()
 
     def _reselect_edited_module(self) -> None:
         self.module_list.blockSignals(True)
