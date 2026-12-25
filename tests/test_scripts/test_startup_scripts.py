@@ -684,7 +684,7 @@ def test_readme_leads_a_new_user_to_the_program_and_the_manual(easyqc_root: Path
     """Both front pages name every installer and link to the manual."""
 
     release = (easyqc_root / "packaging/build_native_installer.py").read_text(encoding="utf-8")
-    for name, contents in (("README.md", "README.md"), ("README.en.md", "README.en.md")):
+    for name, contents in (("README.md", "en/README.md"), ("README.zh-CN.md", "zh-CN/README.md")):
         readme = (easyqc_root / name).read_text(encoding="utf-8")
         for ending in ("linux-x86_64.deb", "windows-x86_64-setup.exe", "macos-arm64.dmg"):
             assert ending in readme and ending in release, (name, ending)

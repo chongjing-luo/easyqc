@@ -27,10 +27,12 @@ import build as build_script
 
 DOCUMENTS = (
     "README.md",
-    "README.en.md",
-    "docs/manual/README.md",
-    "docs/manual/11-install.md",
-    "docs/manual/images/project.png",
+    "README.zh-CN.md",
+    "docs/manual/en/README.md",
+    "docs/manual/en/11-install.md",
+    "docs/manual/zh-CN/README.md",
+    "docs/manual/zh-CN/images/project.png",
+    "docs/manual/images/view-web.png",
 )
 PRODUCT_VERSION_ENV = "EASYQC_PRODUCT_VERSION"
 _REAL_FIND_SPEC = importlib.util.find_spec
@@ -164,7 +166,7 @@ def test_spec_bundles_the_documentation_where_its_links_expect_it(
     assert placed == set(DOCUMENTS)
 
 
-@pytest.mark.parametrize("name", ["README.md", "README.en.md", "docs/manual/README.md"])
+@pytest.mark.parametrize("name", ["README.md", "README.zh-CN.md", "docs/manual/en/README.md"])
 def test_spec_fails_without_the_front_pages_of_the_documentation(
     spec_project: _SpecProject, name: str
 ) -> None:

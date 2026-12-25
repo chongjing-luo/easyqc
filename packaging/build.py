@@ -162,7 +162,8 @@ _EXPLICIT_BUILD_ROLES = {
 }
 # The documentation window reads these; easyqc.spec collects them.
 _BUNDLED_DOCUMENT = re.compile(
-    r"_internal/(README(?:\.en)?\.md|docs/manual/(?:images/[^/]+\.png|[^/]+\.md))"
+    r"_internal/(README(?:\.zh-CN)?\.md"
+    r"|docs/manual/(?:(?:(?:en|zh-CN)/)?images/[^/]+\.png|(?:en|zh-CN)/[^/]+\.md))"
 )
 
 

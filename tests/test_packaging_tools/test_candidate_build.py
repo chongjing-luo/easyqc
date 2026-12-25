@@ -1023,7 +1023,7 @@ def _explicit_build_role_fixture(
     elif problem == "extra":
         paths.append("_internal/unmatched.bin")
     elif problem == "documents":
-        paths += ["_internal/README.md", "_internal/docs/manual/images/project.png"]
+        paths += ["_internal/README.md", "_internal/docs/manual/en/images/project.png"]
     elif problem == "other-document":
         paths.append("_internal/docs/development.md")
     for path in paths:
@@ -1184,10 +1184,10 @@ def test_the_documentation_pages_belong_to_the_easyqc_component(tmp_path: Path) 
         for item in assignments
     }
     assert len(found) == 5
-    assert found["_internal/docs/manual/images/project.png"] == (
+    assert found["_internal/docs/manual/en/images/project.png"] == (
         "application:easyqc@1.0.0",
         "easyqc-source-file",
-        "easyqc-source/docs/manual/images/project.png",
+        "easyqc-source/docs/manual/en/images/project.png",
     )
     assert found["_internal/README.md"][2] == "easyqc-source/README.md"
 
@@ -1197,12 +1197,12 @@ def test_bundled_documentation_must_match_the_authenticated_source(
 ) -> None:
     source = tmp_path / "source"
     _write(source / "README.md", b"same\n")
-    _write(source / "docs/manual/11-install.md", b"source\n")
+    _write(source / "docs/manual/zh-CN/11-install.md", b"source\n")
     artifact = tmp_path / "artifact"
     _write(artifact / "_internal/README.md", b"same\n")
     build_script._verify_bundled_documents(source, create_artifact_manifest(artifact))
 
-    _write(artifact / "_internal/docs/manual/11-install.md", b"other\n")
+    _write(artifact / "_internal/docs/manual/zh-CN/11-install.md", b"other\n")
     with pytest.raises(ReleaseContractError, match="11-install.md"):
         build_script._verify_bundled_documents(
             source, create_artifact_manifest(artifact)

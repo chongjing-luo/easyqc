@@ -23,7 +23,7 @@ easyqc/
 
 根目录没有 `__init__.py`：`easyqc.py` 启动时把根目录放进 `sys.path`，再用 `from core.X` 这样的方式导入。所以总是运行根目录的 `python easyqc.py`，不支持 `pip install`。
 
-**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.6 节](manual/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.0 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
+**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.6 节](manual/zh-CN/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.0 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
 
 ## 测试
 
@@ -35,7 +35,7 @@ python -m pytest tests/test_core/          # 只跑一部分
 
 ## 几个约定
 
-- **数据**：只用 JSON 和 CSV，先写临时文件再替换。评分文件是事实，结果表每次重建。文件格式见用户手册 [9.5、9.6 节](manual/09-mechanisms.md)。
+- **数据**：只用 JSON 和 CSV，先写临时文件再替换。评分文件是事实，结果表每次重建。文件格式见用户手册 [9.5、9.6 节](manual/zh-CN/09-mechanisms.md)。
 - **出错要说出来**：不静默退回，不吞异常。
 - **命令**：外部软件只通过 `core/code_executor.py` 启动。
 - **公式**：封闭语法，解析器无法表示任意代码，不用 `eval`。只保存算出来的值，公式原文记进工作日志。
@@ -46,8 +46,11 @@ python -m pytest tests/test_core/          # 只跑一部分
 
 窗口和 GitHub 看到的是同一份 Markdown，没有副本。
 
-- `docs/manual/README.md`、`README.en.md` 是目录，也是窗口左侧的导航：每个二级标题一组，以链接开头的列表项是一页。
+- 一种语言一个文件夹：`docs/manual/en/`、`docs/manual/zh-CN/`，同一章的文件名相同。文件夹里的 `README.md` 是目录，也是窗口左侧的导航：每个二级标题一组，以链接开头的列表项是一页。
+- 第 1 章就是根目录的 README：英文 `README.md`（GitHub 首页），中文 `README.zh-CN.md`。
+- EasyQC 自己的截图两种语言各一份，放在各自的 `images/`，文件名相同；看图软件的截图共用 `docs/manual/images/`。
+- **先改中文，再改英文。** 测试会核对两种语言的章节编号、图片和命令是否一致；界面上的名称照抄软件英文界面的原文。
 - 部分用“一、二、三”编号，章从 1 起连续，节是“章.节”，文件名以两位章号开头。根目录的 README 不编号，窗口给它补上第 1 章的编号。测试会检查断号和失效的链接。
-- 加一章：写好文件，在目录里加一行。英文版的文件名是 `X.en.md`。
+- 加一章：两个文件夹里各写一份，在两个目录里各加一行。
 - 指向手册以外文件的链接，在窗口里点开时转到 GitHub。
-- 第 13 章的函数表由 `scripts/generate_manual_formula_reference.py` 生成。
+- 第 13 章的函数表由 `scripts/generate_manual_formula_reference.py` 生成，两种语言一起写。

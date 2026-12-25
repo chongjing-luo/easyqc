@@ -49,6 +49,7 @@ from PySide6.QtWidgets import (
 
 from core.manual import (
     FEEDBACK_URL,
+    FRONT_PAGES,
     REPOSITORY_URL,
     Manual,
     ManualError,
@@ -470,7 +471,7 @@ def _is_fixed(given: QTextCharFormat) -> bool:
 def _same_page(path: str) -> str:
     """One name for a page in every language."""
 
-    return path.removesuffix(".md").removesuffix(".en")
+    return "introduction" if path in FRONT_PAGES.values() else path.rpartition("/")[2]
 
 
 class QtManualWindow(QMainWindow):

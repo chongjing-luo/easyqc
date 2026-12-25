@@ -100,10 +100,11 @@ datas = copy_metadata("platformdirs")
 
 # 说明文档：软件里“说明文档”窗口读的就是仓库里的 README 和 docs/manual。
 # 在产物里保持同样的相对位置，页面之间的链接和图片才找得到。
-_documents = [_PROJECT_ROOT / name for name in ("README.md", "README.en.md")]
-_documents += sorted((_PROJECT_ROOT / "docs" / "manual").glob("*.md"))
-_documents += sorted((_PROJECT_ROOT / "docs" / "manual" / "images").glob("*.png"))
-for _document in (*_documents[:2], _PROJECT_ROOT / "docs" / "manual" / "README.md"):
+_manual = _PROJECT_ROOT / "docs" / "manual"
+_required = [_PROJECT_ROOT / name for name in ("README.md", "README.zh-CN.md")]
+_required += [_manual / name / "README.md" for name in ("en", "zh-CN")]
+_documents = _required[:2] + sorted(_manual.glob("*/*.md")) + sorted(_manual.rglob("*.png"))
+for _document in _required:
     if not _document.is_file() or _document.is_symlink():
         raise RuntimeError(f"Documentation input is missing or invalid: {_document}")
 datas += [

@@ -10,14 +10,15 @@ from PySide6.QtGui import QDesktopServices, QTextCursor, QTextDocument
 from PySide6.QtWidgets import QApplication
 
 from core.app_services import build_app_services
-from core.manual import FEEDBACK_URL, MANUAL_DIRECTORY, Manual
+from core.manual import CONTENTS, FEEDBACK_URL, FOLDERS, FRONT_PAGES, Manual
 from gui_qt.application import build_product_window
 from gui_qt.i18n import get_or_create_language_controller
 from gui_qt.manual_window import PAGE_MARGIN, QtManualWindow
 from gui_qt.theme import apply_easyqc_theme
 
-LISTS = f"{MANUAL_DIRECTORY}/04-lists.md"
-QUICK_START = f"{MANUAL_DIRECTORY}/02-quickstart.md"
+CHINESE = FOLDERS["zh_CN"]
+LISTS = f"{CHINESE}/04-lists.md"
+QUICK_START = f"{CHINESE}/02-quickstart.md"
 
 
 @pytest.fixture
@@ -83,7 +84,7 @@ def test_the_navigation_shows_every_part_of_the_documentation(window) -> None:
     assert titles["一、认识 EasyQC"] == ["1 项目介绍", "2 快速开始"]
     assert len(titles["二、分项说明"]) == 7
     assert titles["四、帮助"] == ["11 安装", "12 常见问题", "13 公式和函数", "14 速查"]
-    assert window.browser.path == "README.md"
+    assert window.browser.path == FRONT_PAGES["zh_CN"]
     assert window.tree.parentWidget() is window.splitter.widget(0)
     # The README, unnumbered on GitHub, is a numbered chapter like the others.
     intro = _item(window, "1 项目介绍")
@@ -119,7 +120,7 @@ def test_only_the_reader_unfolds_a_chapter(window, qtbot) -> None:
 
     get_or_create_language_controller().set_language("en")
     unfolded = [item.text(0) for item in window._page_items() if item.isExpanded()]
-    assert unfolded == ["4 QC lists and tables (Chinese)"]
+    assert unfolded == ["4 QC lists and tables"]
 
 
 def test_a_group_folds_by_its_title(window, qtbot) -> None:
@@ -231,7 +232,7 @@ def test_search_lists_sections_marks_the_words_and_returns(window, qtbot) -> Non
     qtbot.waitUntil(lambda: "8 结果表格" in _titles(window))
     window._open_first_match()
 
-    assert window.browser.path == f"{MANUAL_DIRECTORY}/08-results.md"
+    assert window.browser.path == f"{CHINESE}/08-results.md"
     marked = {mark.cursor.selectedText() for mark in window.browser.extraSelections()}
     assert marked == {"区分列", "run"}
 
@@ -248,7 +249,7 @@ def test_the_page_follows_the_language_of_the_interface(window) -> None:
     get_or_create_language_controller().set_language("en")
 
     assert window.windowTitle() == "Documentation - EasyQC"
-    assert window.browser.path == f"{MANUAL_DIRECTORY}/02-quickstart.en.md"
+    assert window.browser.path == f"{FOLDERS['en']}/02-quickstart.md"
     assert "I. Get to know EasyQC" in _titles(window)
     assert window.feedback_button.text() == "Report a problem or idea"
 
@@ -277,12 +278,14 @@ def _pictures(window) -> list[int]:
 
 def test_pictures_fit_the_text_at_any_width(window, qtbot) -> None:
     window.browser.show_page(QUICK_START)
+    in_the_page = Manual().text(QUICK_START).count("![")
+    assert in_the_page > 1
     for width in (1100, 760):
         window.resize(width, 700)
         qtbot.waitUntil(lambda: window.width() == width)
         space = window.browser.lineWrapColumnOrWidth() - 2 * PAGE_MARGIN
         widths = _pictures(window)
-        assert len(widths) == 5
+        assert len(widths) == in_the_page
         assert all(0 < item <= space for item in widths)
         assert window.browser.horizontalScrollBar().maximum() == 0
 
@@ -303,11 +306,10 @@ def test_a_missing_page_says_so_and_leaves_the_rest_usable(
     qtbot, qapp, tmp_path, opened
 ) -> None:
     get_or_create_language_controller().set_language("zh_CN")
-    directory = tmp_path / MANUAL_DIRECTORY
-    directory.mkdir(parents=True)
-    (tmp_path / "README.md").write_text("# EasyQC\n\nhello\n", encoding="utf-8")
-    (directory / "README.md").write_text(
-        "## 开始\n\n- [介绍](../../README.md)\n- [丢失](04-lists.md)\n", encoding="utf-8"
+    (tmp_path / CHINESE).mkdir(parents=True)
+    (tmp_path / FRONT_PAGES["zh_CN"]).write_text("# EasyQC\n\nhello\n", encoding="utf-8")
+    (tmp_path / CONTENTS["zh_CN"]).write_text(
+        "## 开始\n\n- [介绍](../../../README.zh-CN.md)\n- [丢失](04-lists.md)\n", encoding="utf-8"
     )
     window = QtManualWindow(manual=Manual(tmp_path))
     qtbot.addWidget(window)
@@ -316,7 +318,7 @@ def test_a_missing_page_says_so_and_leaves_the_rest_usable(
     assert "04-lists.md" in window.browser.toPlainText()
     window.search_edit.setText("hello")
     window._open_first_match()
-    assert window.browser.path == "README.md"
+    assert window.browser.path == FRONT_PAGES["zh_CN"]
 
 
 def test_an_installation_without_the_documentation_does_not_crash(
@@ -389,7 +391,7 @@ def test_every_code_block_can_be_copied_as_it_is_written(window) -> None:
 
 def test_the_copy_button_stays_at_the_corner_of_its_code(window, qtbot) -> None:
     browser = window.browser
-    browser.show_page(f"{MANUAL_DIRECTORY}/10-worked-example.md")
+    browser.show_page(f"{CHINESE}/10-worked-example.md")
     for width, value in ((1100, 0), (1100, 900), (760, 900), (1100, 2000)):
         window.resize(width, 700)
         qtbot.waitUntil(lambda: window.width() == width)
@@ -403,7 +405,7 @@ def test_the_copy_button_stays_at_the_corner_of_its_code(window, qtbot) -> None:
 
 
 def test_the_button_says_that_the_code_was_copied(window, qtbot) -> None:
-    window.browser.show_page(f"{MANUAL_DIRECTORY}/05-modules.md")
+    window.browser.show_page(f"{CHINESE}/05-modules.md")
     button = window.browser.copier.blocks[0].button
     assert button.toolTip() == "复制这段代码"
     button.click()
@@ -428,7 +430,7 @@ def _middle_of(browser, text: str) -> QPoint:
 
 def test_a_click_on_short_code_copies_it(window, qtbot) -> None:
     browser = window.browser
-    browser.show_page(f"{MANUAL_DIRECTORY}/08-results.md")
+    browser.show_page(f"{CHINESE}/08-results.md")
     clipboard = QApplication.clipboard()
     formula = "MIN(VALUE([m.rater1.score1]), VALUE([m.rater2.score1]))"
 

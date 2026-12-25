@@ -9,6 +9,8 @@ import pytest
 
 from core.manual import (
     CONTENTS,
+    FOLDERS,
+    FRONT_PAGES,
     MANUAL_DIRECTORY,
     Manual,
     ManualError,
@@ -21,15 +23,16 @@ LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)\)")
 
 @pytest.fixture
 def small(tmp_path: Path) -> Manual:
-    directory = tmp_path / MANUAL_DIRECTORY
+    directory, english = (tmp_path / FOLDERS[name] for name in ("zh_CN", "en"))
     directory.mkdir(parents=True)
-    (tmp_path / "README.md").write_text(
+    english.mkdir()
+    (tmp_path / "README.zh-CN.md").write_text(
         '<img src="logo.png">\n\n# EasyQC\n\n[![License](https://x/y.svg)](LICENSE)\n\nText\n',
         encoding="utf-8",
     )
     (directory / "README.md").write_text(
-        "# 手册\n\n## 开始\n\n- [介绍](../../README.md)：说明\n- [列表](04-lists.md)\n"
-        "- [开发](../../CONTRIBUTING.md)\n\n## 空\n\n没有页面\n",
+        "# 手册\n\n## 开始\n\n- [介绍](../../../README.zh-CN.md)：说明\n- [列表](04-lists.md)\n"
+        "- [开发](../../development.md)\n\n## 空\n\n没有页面\n",
         encoding="utf-8",
     )
     (directory / "04-lists.md").write_text(
@@ -37,7 +40,7 @@ def small(tmp_path: Path) -> Manual:
         "## 说明\n\n一\n\n## 说明\n\n二 Freeview\n",
         encoding="utf-8",
     )
-    (directory / "04-lists.en.md").write_text("# 4 Lists\n", encoding="utf-8")
+    (english / "04-lists.md").write_text("# 4 Lists\n", encoding="utf-8")
     return Manual(tmp_path)
 
 
@@ -46,19 +49,19 @@ def test_the_contents_page_is_the_navigation(small: Manual) -> None:
 
     assert [group.title for group in groups] == ["开始"]
     assert [(page.title, page.path) for page in groups[0].pages] == [
-        ("介绍", "README.md"),
-        ("列表", "docs/manual/04-lists.md"),
+        ("介绍", "README.zh-CN.md"),
+        ("列表", "docs/manual/zh-CN/04-lists.md"),
     ]
 
 
 def test_badges_and_html_are_left_out_but_code_is_kept(small: Manual) -> None:
-    front = small.text("README.md")
+    front = small.text("README.zh-CN.md")
     assert "License" not in front and "<img" not in front and "Text" in front
-    assert "<b>" in small.text("docs/manual/04-lists.md")
+    assert "<b>" in small.text("docs/manual/zh-CN/04-lists.md")
 
 
 def test_sections_skip_code_and_number_repeated_headings(small: Manual) -> None:
-    sections = small.sections("docs/manual/04-lists.md")
+    sections = small.sections("docs/manual/zh-CN/04-lists.md")
 
     assert [(item.level, item.title, item.slug) for item in sections] == [
         (1, "4 名单", "4-名单"),
@@ -80,10 +83,11 @@ def test_search_needs_every_word_and_ignores_case(small: Manual) -> None:
 
 
 def test_a_page_opens_in_the_other_language_when_it_exists(small: Manual) -> None:
-    chinese, english = "docs/manual/04-lists.md", "docs/manual/04-lists.en.md"
+    chinese, english = "docs/manual/zh-CN/04-lists.md", "docs/manual/en/04-lists.md"
     assert small.counterpart(chinese, "en") == english
     assert small.counterpart(english, "zh_CN") == chinese
-    assert small.counterpart("README.md", "en") == "README.md"
+    assert small.counterpart("README.zh-CN.md", "en") == "README.zh-CN.md"
+    assert Manual().counterpart("README.zh-CN.md", "en") == "README.md"
 
 
 def test_links_out_of_the_root_and_web_links_are_not_pages() -> None:
@@ -91,6 +95,8 @@ def test_links_out_of_the_root_and_web_links_are_not_pages() -> None:
     assert Manual.resolve("README.md", "https://example.org/a.md") is None
     assert Manual.resolve("docs/manual/a.md", "#x") == "docs/manual/a.md"
     assert not is_manual_page("docs/development.md")
+    assert not is_manual_page("docs/manual/README.md")
+    assert is_manual_page("docs/manual/en/04-lists.md")
 
 
 def test_a_missing_page_is_reported(small: Manual) -> None:
@@ -105,8 +111,8 @@ def shipped() -> Manual:
 
 
 def _shipped_pages(manual: Manual) -> list[str]:
-    names = [path.name for path in (manual.root / MANUAL_DIRECTORY).glob("*.md")]
-    return ["README.md", "README.en.md", *(f"{MANUAL_DIRECTORY}/{name}" for name in sorted(names))]
+    pages = sorted((manual.root / MANUAL_DIRECTORY).glob("*/*.md"))
+    return [*FRONT_PAGES.values(), *(page.relative_to(manual.root).as_posix() for page in pages)]
 
 
 def test_every_chapter_is_in_the_navigation(shipped: Manual) -> None:
@@ -122,10 +128,10 @@ def test_every_chapter_is_in_the_navigation(shipped: Manual) -> None:
 def test_the_navigation_covers_what_was_asked_for(shipped: Manual) -> None:
     for language in CONTENTS:
         paths = [page.path for group in shipped.contents(language) for page in group.pages]
-        assert paths[0].startswith("README")
-        assert "quickstart" in paths[1]
-        assert "docs/manual/10-worked-example.md" in paths
-        assert "docs/manual/12-faq.md" in paths
+        folder = FOLDERS[language]
+        assert paths[:2] == [FRONT_PAGES[language], f"{folder}/02-quickstart.md"]
+        assert f"{folder}/10-worked-example.md" in paths
+        assert f"{folder}/12-faq.md" in paths
 
 
 def test_parts_chapters_and_sections_are_numbered_without_gaps(shipped: Manual) -> None:
@@ -162,6 +168,45 @@ def test_every_link_and_picture_leads_somewhere(shipped: Manual) -> None:
             elif anchor and anchor not in {item.slug for item in shipped.sections(path)}:
                 broken.append((page, target))
     assert broken == []
+
+
+def _outline(manual: Manual, page: str) -> tuple:
+    sections = manual.sections(page)
+    numbers = [re.match(r"[\d.]+", item.title) for item in sections if item.level <= 3]
+    pictures = re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", manual.text(page))
+    return (
+        [item.level for item in sections],
+        [number and number.group() for number in numbers],
+        [name.replace("/zh-CN/", "/en/") for name in pictures],
+    )
+
+
+def _code_lines(text: str) -> list[list[str]]:
+    blocks = re.findall(r"^ *```[^\n]*\n(.*?)^ *```", text, flags=re.M | re.S)
+    return [[line.strip() for line in block.splitlines()] for block in blocks]
+
+
+def test_both_languages_have_the_same_sections_pictures_and_commands(shipped: Manual) -> None:
+    pages = [page for group in shipped.contents("zh_CN") for page in group.pages]
+    for page in (item.path for item in pages):
+        other = shipped.counterpart(page, "en")
+        assert other != page and shipped.counterpart(other, "zh_CN") == page
+        assert _outline(shipped, page) == _outline(shipped, other), page
+        chinese, english = (_code_lines(shipped.text(path)) for path in (page, other))
+        assert [len(block) for block in chinese] == [len(block) for block in english], page
+        for line, translated in zip(sum(chinese, []), sum(english, []), strict=True):
+            # Only lines with Chinese in them, such as comments, may differ.
+            if not re.search(r"[\u3000-\u9fff\uff00-\uffef]", line):
+                assert line == translated, page
+
+
+def test_the_english_pages_are_in_english(shipped: Manual) -> None:
+    for group in shipped.contents("en"):
+        for page in group.pages:
+            for section in shipped.sections(page.path):
+                if section.title != "14.3 English and Chinese names":
+                    text = f"{section.title}\n{section.text}"
+                    assert re.findall(r".*[\u4e00-\u9fff].*", text) == [], page.path
 
 
 def test_slugs_follow_github() -> None:

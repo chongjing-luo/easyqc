@@ -1,11 +1,12 @@
 """Read the documentation that ships with EasyQC, for the documentation window.
 
-The window shows the same files that GitHub shows: ``README.md`` and the
-chapters in ``docs/manual``.  There is no second copy.  The contents page of the
-manual (``docs/manual/README.md``, in English ``README.en.md``) is also the
-navigation of the window: each ``##`` heading is a group, and each list item
-below it that starts with a link is a page.  A new chapter needs a line there
-and nothing else.
+The window shows the same files that GitHub shows; there is no second copy.
+Every language has its README at the root, which is chapter 1 of the manual, and
+a folder in ``docs/manual`` with the other chapters.  A chapter has the same
+file name in every folder.  The ``README.md`` of a folder is the contents page
+and also the navigation of the window: each ``##`` heading is a group, and each
+list item below it that starts with a link is a page.  A new chapter needs a
+line there and nothing else.
 
 Parts, chapters and sections are numbered in the files themselves.  Only the
 README is not, because it is also the front page on GitHub: here it gets the
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import posixpath
 import re
 
@@ -28,11 +29,9 @@ import re
 # installed application.
 APPLICATION_ROOT = Path(__file__).resolve().parents[1]
 MANUAL_DIRECTORY = "docs/manual"
-CONTENTS = {
-    "zh_CN": f"{MANUAL_DIRECTORY}/README.md",
-    "en": f"{MANUAL_DIRECTORY}/README.en.md",
-}
-FRONT_PAGES = ("README.md", "README.en.md")
+FOLDERS = {"en": f"{MANUAL_DIRECTORY}/en", "zh_CN": f"{MANUAL_DIRECTORY}/zh-CN"}
+FRONT_PAGES = {"en": "README.md", "zh_CN": "README.zh-CN.md"}
+CONTENTS = {language: f"{folder}/README.md" for language, folder in FOLDERS.items()}
 REPOSITORY_URL = "https://github.com/chongjing-luo/easyqc"
 FEEDBACK_URL = f"{REPOSITORY_URL}/issues"
 
@@ -101,10 +100,16 @@ def heading_slug(title: str) -> str:
 def is_manual_page(path: str) -> bool:
     """Tell whether the window shows this file; other links open on GitHub."""
 
-    if path in FRONT_PAGES:
-        return True
-    parts = PurePosixPath(path)
-    return parts.suffix == ".md" and str(parts.parent) == MANUAL_DIRECTORY
+    return path.endswith(".md") and _language(path) is not None
+
+
+def _language(path: str) -> str | None:
+    """Return the language of a page, or None for any other file."""
+
+    for language, folder in FOLDERS.items():
+        if path == FRONT_PAGES[language] or posixpath.dirname(path) == folder:
+            return language
+    return None
 
 
 class Manual:
@@ -118,7 +123,7 @@ class Manual:
         """Return a page as Markdown, without badges and HTML lines."""
 
         text = self._read(path)
-        return self._numbered_front_page(path, text) if path in FRONT_PAGES else text
+        return self._numbered_front_page(path, text) if path in FRONT_PAGES.values() else text
 
     def _read(self, path: str) -> str:
         try:
@@ -136,7 +141,7 @@ class Manual:
         """Give the README the title and number it has in the navigation."""
 
         try:
-            groups = self.contents("en" if path.endswith(".en.md") else "zh_CN")
+            groups = self.contents(_language(path))
         except ManualError:
             return text
         titles = [page.title for group in groups for page in group.pages if page.path == path]
@@ -191,8 +196,13 @@ class Manual:
     def counterpart(self, path: str, language: str) -> str:
         """Return the same page in ``language``, or ``path`` without one."""
 
-        base = path.removesuffix(".md").removesuffix(".en")
-        wanted = f"{base}.en.md" if language == "en" else f"{base}.md"
+        own = _language(path)
+        if own is None or language not in FOLDERS:
+            return path
+        if path == FRONT_PAGES[own]:
+            wanted = FRONT_PAGES[language]
+        else:
+            wanted = f"{FOLDERS[language]}/{posixpath.basename(path)}"
         return wanted if (self.root / wanted).is_file() else path
 
     def sections(self, path: str) -> tuple[ManualSection, ...]:
@@ -273,6 +283,8 @@ def _excerpt(section: ManualSection, word: str) -> str:
 __all__ = [
     "APPLICATION_ROOT",
     "CONTENTS",
+    "FOLDERS",
+    "FRONT_PAGES",
     "FEEDBACK_URL",
     "REPOSITORY_URL",
     "Manual",

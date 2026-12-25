@@ -1,0 +1,255 @@
+# 2 Quick start
+
+Take the ISYB example data through one complete round of QC: create a project, import the list, set up three modules, rate, and end with a table that says which functional images pass.
+
+This chapter only says what to do in each step. For the reasons and the other choices, follow the links, or read [chapter 10](10-worked-example.md), which has more detail.
+
+## 2.1 How EasyQC works
+
+![Prepare a list and constants, configure a module, rate in the QC window, get a table of results](images/logic.png)
+
+The work has four steps, in the same order as the navigation on the left:
+
+| Step | What you do | What you get | More |
+|---|---|---|---|
+| 1 Prepare | Create a project, set shared paths, import a list | A list with one row per item to check | [Chapter 3](03-projects-constants.md), [chapter 4](04-lists.md) |
+| 2 Configure | Choose the items, define what to rate, write the command that opens the image | One or more QC modules | [Chapter 5](05-modules.md), [chapter 6](06-viewers.md) |
+| 3 Rate | Look, rate, save, next | One file per rating | [Chapter 7](07-run-qc.md) |
+| 4 Results | Find missing ratings, review, compare raters, export | A table with one row per item, or one row per rating | [Chapter 8](08-results.md) |
+
+### One command opens every item
+
+The parts of a command that differ between items are written as placeholders. Each item fills in its own values:
+
+```text
+command of the module   freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz
+
+subjects_dir            a constant, the same for all items: /data/ISYB/SUBJECTS_DIR
+sub                     a column of the list, different in each row: 001, 002, 003 …
+
+opening 001_anat01      freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
+opening 002_anat01      freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz
+```
+
+Anything you can open with a command in a terminal can be used this way. EasyQC decides which item to open, records the rating and collects the results; the image is shown by your own viewer.
+
+### Terms
+
+| Term | Meaning | Example |
+|---|---|---|
+| Project | Everything about one QC task; a folder on disk | `easyqc_ISYB` |
+| Item | One row of the list, the thing you check: a scan, a run, a reconstruction | the T1 image of subject 001 |
+| `easyqcid` | The identifier of an item, unique in the project; ratings are matched by it | `001_anat01` |
+| Master QC list | The table of all items: one row per item, one column per variable | 10 rows, one image each |
+| Constant | A value shared by all items, such as a data folder | `subjects_dir` |
+| QC module | One check: which items, what to rate, which command opens them | `anatprep` |
+| Rater | The identifier of the person who rates | `rater1` |
+| Result association | Brings ratings or paths from one row to a matching row, for example from the T1 image to the functional image of the same subject ([section 8.5](08-results.md#85-result-associations-use-data-from-another-row)) | `fsrecon` |
+| Rating record | The rating of one item by one rater in one module; a JSON file | — |
+
+### Three rules about your data
+
+1. **Ratings belong to an item through its `easyqcid`.** If you change an `easyqcid`, the old rating file stays on disk but no longer appears in the results.
+2. **There is one rating per item, module and rater.** Saving again replaces it; the earlier values stay in the rating history ([section 7.3](07-run-qc.md)).
+3. **The project folder holds all QC data.** Copy the whole folder to back it up or move it. Images are not in it; the list and the constants hold their paths.
+
+## 2.2 Prepare the data and the programs
+
+The ISYB example data has five subjects (`001`–`005`), each with a T1 image and a resting-state functional image, already processed. It will be published separately. Below, it is unpacked in `/data/ISYB`, and five of its folders are used:
+
+| Folder | Content | Used to check |
+|---|---|---|
+| `BIDS` | raw images | head motion |
+| `SUBJECTS_DIR` | results of FreeSurfer | skull stripping, surface reconstruction |
+| `HCP_DIR` | surfaces and functional images in standard space | registration of the functional to the structural image |
+| `SFC` | seed-based functional connectivity maps | functional connectivity |
+| `surfmodels` | standard surfaces | functional connectivity |
+
+Three programs show the images: MRIcroGL, Freeview (FreeSurfer) and wb_view (Connectome Workbench). You can follow along without them; you will not see the images, but you can still rate.
+
+> To look at the finished result first, choose “Import project” on the page “Project management”, select the folder in the data whose name begins with `easyqc_ISYB`, and choose “Open project”. Its modules are ready, so you can choose “Start QC” at once.
+
+## 2.3 Create the project and import the list
+
+### Step 1: create a project
+
+On the page “Project management” choose “New project”, enter the name `demo` and choose where to put it. EasyQC creates the folder `easyqc_demo` there.
+
+### Step 2: set the constants
+
+Constants are paths that all items share. Add them one by one on the page “Constants”:
+
+| Constant name | Value |
+|---|---|
+| `data_dir` | `/data/ISYB` (where you unpacked the data) |
+| `bids_dir` | `${data_dir}/BIDS` |
+| `subjects_dir` | `${data_dir}/SUBJECTS_DIR` |
+| `hcp_dir` | `${data_dir}/HCP_DIR` |
+| `sfc_dir` | `${data_dir}/SFC` |
+| `TEMPLATE_SCENE` | `${hcp_dir}/001/MNINonLinear/Results/rest/template.scene` |
+| `surfmodalL` | `${data_dir}/surfmodels/S1200.L.inflated_MSMAll.32k_fs_LR.surf.gii` |
+| `surfmodalR` | `${data_dir}/surfmodels/S1200.R.inflated_MSMAll.32k_fs_LR.surf.gii` |
+| `mricrogl_dir` | the full path of MRIcroGL, for example `/opt/MRIcroGL/MRIcroGL` |
+
+More in [section 3.4](03-projects-constants.md#34-constants).
+
+### Step 3: import the list
+
+1. On the page “QC list import” choose the source “Code”, then “Templates › Built-in › ReadFromBIDS”. It reads all images in `bids_dir`.
+2. Choose “Read and preview”. The preview has 10 rows, a structural and a functional image per person:
+
+   | easyqcid | sub | mod | path2file | filename |
+   |---|---|---|---|---|
+   | 001_anat01 | 001 | anat | sub-001/anat | sub-001_T1w.nii.gz |
+   | 001_rest01 | 001 | func | sub-001/func | sub-001_task-rest_bold.nii.gz |
+
+3. Close the preview, choose “Write to Master QC list” and confirm. The page “Master QC list” now has these 10 rows:
+
+![The Master QC list](images/quickstart-list.png)
+
+[Chapter 4](04-lists.md) describes the other ways to import.
+
+## 2.4 Head motion, skull stripping and surface reconstruction
+
+### Step 4: create the module anatprep
+
+1. On the page “QC modules” choose “New module”, fill in the following and choose “Save module” (Ctrl+S; in a narrow window the button is behind “»” at the bottom right):
+
+   | Setting | What to enter |
+   |---|---|
+   | Name, Display label | `anatprep` |
+   | Rater | your identifier, for example `rater1` |
+   | Rating items | `headmotion`, `skullstrip`, `fsrecon`, all with the options `0-3` |
+   | Tags | `needreview` |
+
+2. Choose “Set filter”, set `mod` equals `anat` and choose “Apply”. The module now checks only the 5 structural images.
+
+### Step 5: write the commands that open the images
+
+This module opens two programs together, each with its own command group.
+
+**Command group 1: MRIcroGL opens the raw T1 image.** Choose “Debug”, then “Temporary script” as the execution mode and Python as the language, enter `${mricrogl_dir}` under “Run with” and write into the field:
+
+```python
+import gl
+gl.loadimage("${bids_dir}/${path2file}/${filename}")
+```
+
+**Command group 2: Freeview adds the brain mask and the surfaces.** Choose “Add command group”, then “Debug”, and use “Shell” as the execution mode:
+
+```bash
+freeview -layout 4 -viewport axial -viewsize 900 800 -zoom 1.5 -hide-3d-slices \
+  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \
+     ${subjects_dir}/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \
+  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \
+     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \
+     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \
+     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot
+```
+
+After writing each one, first choose “Run”. When the image opens, choose “Apply and save module”. The finished module looks like this:
+
+![The finished module anatprep](images/quickstart-module.png)
+
+[Chapter 5](05-modules.md) explains how to write commands, [chapter 6](06-viewers.md) the options of each program.
+
+### Step 6: rate
+
+Choose “Start QC” in the row `anatprep`. The QC window and both programs open together:
+
+![The QC window, MRIcroGL and Freeview](images/view-both.png)
+
+| Rating item | Where to look | What to look for |
+|---|---|---|
+| `headmotion` | MRIcroGL | whether tissue borders are clear; ringing or blurring |
+| `skullstrip` | the transparent mask in Freeview | missing brain tissue, or tissue outside the brain that remains |
+| `fsrecon` | the outlines in Freeview | whether the white surface (red line) follows the border of gray and white matter, and the pial surface the outer border of the brain |
+
+Choose a score for each: 0 complete failure, 1 severe flaw, 2 slight flaw, 3 no visible flaw ([section 5.4](05-modules.md) has the full criteria). Add tags or a note where needed, then choose “Save and next” (Ctrl+Enter). After five items, close the QC window.
+
+## 2.5 Registration of the functional to the structural image
+
+### Step 7: create the module coregistrationHCP and rate
+
+Create another module with the name `coregistrationHCP`, one rating item `coregistrationHCP` with the options `0-3`, and the same rater and tag. Save it and set the filter `mod` equals `func`. The command, in “Shell” mode:
+
+```bash
+SCENE="${hcp_dir}/${sub}/MNINonLinear/Results/rest/hcp_qc.scene"
+sed "s/001/${sub}/g" "${TEMPLATE_SCENE}" > "$SCENE" &&
+  wb_view -scene-load-hd "$SCENE" 1
+```
+
+`template.scene` is a view that was arranged for subject `001`. The command replaces that number with the current subject, so every item opens with the same view ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)).
+
+![White and pial surfaces on the functional image](../images/view-wbview-3.png)
+
+The green line is the white surface, the blue line the pial surface. Check whether the outlines match the functional image, and whether it is shifted as a whole or displaced in places. After five items, close the window.
+
+## 2.6 Seed-based functional connectivity
+
+### Step 8: create the module checkSFC and rate
+
+Select `coregistrationHCP`, change the name and the display label to `checkSFC` and the rating item to `quality`, and choose “Save as new module”. The filter is copied; only replace the command with:
+
+```bash
+wb_view -no-recent-files-dialog ${surfmodalL} ${surfmodalR} ${sfc_dir}/${easyqcid}/wholemaps.dscalar.nii
+```
+
+At first the cortex is gray. Check On in the first row of the Overlay ToolBox below to show the connectivity map. The file has four maps for four seeds; switch between them under Map in the same row.
+
+![A functional connectivity map on the cortex](../images/view-wbview-4.png)
+
+Look for continuous large-scale networks, and for scattered patches or widespread positive correlation. After five items, close the window.
+
+## 2.7 Collect and export the results
+
+### Step 9: bring the ratings of the structural image to the functional image
+
+Whether a functional image passes also depends on the structural image of the same subject, whose ratings are in another row. On the page “QC results” choose “Result associations”, then “Add rule”:
+
+| Setting | What to enter |
+|---|---|
+| Association name | `anat` |
+| Source filter | `mod` equals `anat` |
+| Target filter | `mod` equals `func` |
+| Join columns | `sub = sub` |
+| Columns to show on target rows | `anatprep.rater1.score1`, `score2`, `score3`, with the new names `headmotion`, `skullstrip`, `fsrecon` in this order |
+
+![Result associations](images/association.png)
+
+When you see “5 of 5 target rows match the source group”, choose “Apply”. More in [section 8.5](08-results.md#85-result-associations-use-data-from-another-row).
+
+### Step 10: mark the functional images that pass
+
+An image passes if none of its five ratings is below 2. Choose “New column”, then “Python”, paste this code, choose “Run” and then “Add to results view”:
+
+```python
+cols = ["headmotion", "skullstrip", "fsrecon",
+        "coregistrationHCP.rater1.score1", "checkSFC.rater1.score1"]
+scores = df[cols].apply(pd.to_numeric, errors="coerce")
+done = (df["mod"] == "func") & scores.notna().all(axis=1)
+df["passQC"] = (scores >= 2).all(axis=1).where(done)
+```
+
+The table gets a column `passQC`: `True` for images that pass, `False` for those that do not, and empty as long as one of the five ratings is missing. `rater1` in the code must be the rater you entered. The new column is at the right end of the table:
+
+![The results with passQC](images/quickstart-results.png)
+
+This column exists only in the results table; after a refresh, run the code again. To keep it in the Master QC list, use a formula as in [section 10.8](10-worked-example.md#108-get-the-inclusion-list).
+
+### Step 11: export
+
+Choose “Filter”, set `mod` equals `func`, and choose “Export…” (Ctrl+E) to save a CSV file. It contains the rows and columns you see.
+
+That is one complete round. With your own data the steps are the same; what changes are the constants, the list, the paths in the commands and the rating criteria ([section 10.11](10-worked-example.md)).
+
+## 2.8 What next
+
+| You want to | Read |
+|---|---|
+| Know the reason for each step, add a head motion metric, compare raters | [Chapter 10](10-worked-example.md) |
+| Make a list from data that is not in BIDS format | [Chapter 4](04-lists.md) |
+| Use a program that works in the terminal but is “not found” by EasyQC | [Section 5.7](05-modules.md) |
+| Use other viewers, or fix the window, colors and opacity | [Chapter 6](06-viewers.md) |
+| Rate with several people | [Section 7.7](07-run-qc.md) |
+| Solve a problem | [Chapter 12](12-faq.md) |
