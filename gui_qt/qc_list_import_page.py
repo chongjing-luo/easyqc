@@ -1432,6 +1432,17 @@ class QtQcListImportPage(QWidget):
         changes=None,
     ) -> str:
         text = translate_ui_text(self._base_confirmation_text(mode, conflict_policy))
+        if mode == "replace":
+            losing = self.configuration.modules_that_lose_columns(self._draft.columns)
+            if not losing:
+                return text
+            note = translate_ui_text("新名单里没有这些模块要用的列：{modules}").format(
+                modules=list_separator().join(
+                    f"{module} ({', '.join(columns)})" for module, columns in losing.items()
+                )
+            )
+            head, _newline, question = text.rpartition("\n")
+            return f"{head}\n\n{note}\n\n{question}"
         if changes is None:
             return text
         if not changes.total:

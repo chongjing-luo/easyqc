@@ -589,11 +589,13 @@ gl.scriptformvisible(0)
 
 ### DSI Studio
 
-**第 1 步：打开一个文件。** 图像、`.fz`、`.fib.gz` 都这样打开：
+**第 1 步：打开一个文件。** 图像、`.fz`、`.fib.gz`、纤维都这样打开：
 
 ```text
-${dsi_studio} --action=vis --stay_open=1 --source="${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
+${dsi_studio} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
+
+Windows 上 2026.7.25 版这样只打开起始页，看不到图像；直接用第 2 步的写法，只看图像时去掉 `--cmd`。
 
 **第 2 步：以图像为底，载入纤维。** 自己的扩散数据把 `--source` 换成重建结果 `.fz` 或 `.fib.gz`：
 
@@ -620,7 +622,7 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | `set_zoom,1` | 放大倍数 |
 | `--stay_open=1` | 执行完以后窗口留着。不写就会马上退出。“运行输出”里说不认识它，不用管 |
 
-第一次启动会显示许可协议，自己打开一次、处理完，再从 EasyQC 启动。
+带 `--action=vis` 时，要等十来秒才出窗口。许可协议的窗口每次启动都会弹出，直到你在里面点了接受；点之前先读一遍，它还会登录 DSI Studio 的服务器。
 
 ## 6.9 文件夹、图片和网页
 

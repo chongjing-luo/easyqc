@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from shiboken6 import isValid
 
@@ -24,7 +24,7 @@ from gui_qt.qc_workspace import QtQcControllerWindow
 from gui_qt.startup_screen import QtStartupScreen
 from gui_qt.theme import apply_easyqc_theme, configure_application_identity
 from utils.logger import get_logging_status
-from utils.ui_language import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+from utils.ui_language import application_settings
 
 
 def start_reading_terminal_environment() -> None:
@@ -34,9 +34,9 @@ def start_reading_terminal_environment() -> None:
     are usually there when the first viewer is opened.
     """
 
-    settings = QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
     terminal_environment.start(
-        build_external_process_environment(), environment_options(settings)
+        build_external_process_environment(),
+        environment_options(application_settings()),
     )
 
 
@@ -209,7 +209,7 @@ def run_qt_qc(
     )
     # The command line is one way to start QC, so the same setting decides.
     if workflow.has_viewer_command and auto_open_viewer_on_start(
-        QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+        application_settings()
     ):
         QTimer.singleShot(0, window.workspace.open_current_viewer)
     if exit_after_ms is not None:

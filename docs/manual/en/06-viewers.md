@@ -589,11 +589,13 @@ gl.scriptformvisible(0)
 
 ### DSI Studio
 
-**Step 1: open a file.** Images, `.fz` and `.fib.gz` all open this way:
+**Step 1: open a file.** Images, `.fz`, `.fib.gz` and bundles all open this way:
 
 ```text
-${dsi_studio} --action=vis --stay_open=1 --source="${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
+${dsi_studio} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
+
+On Windows, version 2026.7.25 only shows its start page this way, without the image. Use the command of step 2 there, without `--cmd` if you only want the image.
 
 **Step 2: load a bundle on top of an image.** For your own diffusion data, `--source` is the reconstruction, `.fz` or `.fib.gz`:
 
@@ -620,7 +622,7 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | `set_zoom,1` | The zoom |
 | `--stay_open=1` | Keeps the window open afterwards; without it the program ends at once. Ignore the message in Run output that it is not recognized |
 
-DSI Studio shows a license agreement at its first start. Open it once by yourself and deal with it before you start it from EasyQC.
+With `--action=vis`, the window takes about ten seconds to appear. The window with the license agreement comes up at every start until you accept it there. Read it first; accepting also signs you in to the server of DSI Studio.
 
 ## 6.9 Folders, pictures and web pages
 

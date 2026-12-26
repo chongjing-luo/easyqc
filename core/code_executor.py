@@ -1053,7 +1053,14 @@ class CodeExecutor:
         if context is not None and context.easyqcid:
             command_label = f"{context.easyqcid} · {command_label}"
         message = f"查看器启动后立即退出: {command_label} (exit={returncode})"
-        return f"{message}: {detail}" if detail else message
+        if detail:
+            message = f"{message}: {detail}"
+        # "Not found" is often a variable the user's own code has changed.
+        custom = terminal_environment.state.result.custom
+        changed = sorted(custom.changed()) if custom is not None else []
+        if returncode == 127 and changed:
+            message += f"\n“设置 › 环境变量”改了：{'、'.join(changed[:8])}"
+        return message
 
     def _finalize_process_output(
         self,
@@ -1311,7 +1318,7 @@ class CodeExecutor:
         except Exception:
             capture.close_parent_handles()
             raise
-        if self._freeview_guard is not None:
+        if self._freeview_guard:
             self._freeview_guard.watch(process.pid, command)
         return process, command_label
 

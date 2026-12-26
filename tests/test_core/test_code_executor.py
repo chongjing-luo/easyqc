@@ -2877,3 +2877,34 @@ def test_script_form_rejects_missing_viewer_or_body() -> None:
         executor.run_command(f"SCRIPT {sys.executable}")
     with pytest.raises(CodeExecutorError, match="用来运行脚本的程序"):
         executor.run_command("SCRIPT   ")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX script")
+@pytest.mark.parametrize(("code", "named"), [(127, True), (3, False)])
+def test_a_program_that_is_not_found_points_to_changed_variables(
+    tmp_path, monkeypatch, code, named
+) -> None:
+    """An ``export FREESURFER_HOME=""`` in the settings broke Freeview; the
+    message only named a path inside its start script."""
+
+    from core.terminal_environment import CustomChanges, terminal_environment
+
+    monkeypatch.setattr(
+        "core.code_executor.terminal_environment",
+        SimpleNamespace(
+            apply=terminal_environment.apply,
+            wait=lambda _seconds: None,
+            state=SimpleNamespace(result=SimpleNamespace(custom=CustomChanges(
+                {"FREESURFER_HOME": "/fs"}, {"FREESURFER_HOME": ""}
+            ))),
+        ),
+    )
+    executor = CodeExecutor(
+        shell_enabled=True,
+        command_output_journal=CommandOutputJournal(log_root=tmp_path / "journal"),
+    )
+
+    with pytest.raises(CodeExecutorError, match=f"exit={code}") as raised:
+        executor.start_command(f"exit {code}")
+
+    assert ("“设置 › 环境变量”改了：FREESURFER_HOME" in str(raised.value)) is named

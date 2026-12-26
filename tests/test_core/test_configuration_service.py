@@ -2855,3 +2855,30 @@ def test_decimals_written_in_a_file_stay_as_written(tmp_path) -> None:
     source.write_text("easyqcid,res\na,1.0\nb,\nc,2.0\n", encoding="utf-8")
     draft = _service(tmp_path)[0].draft_from_file(source)
     assert [str(value) for value in draft["res"].dropna()] == ["1.0", "2.0"]
+
+
+def test_modules_that_lose_columns_names_what_a_new_list_takes_away(tmp_path) -> None:
+    service, _projects = _service(tmp_path)
+    service.replace_subjects(
+        pd.DataFrame({
+            "easyqcid": ["S1"], "sub": ["1"], "moddir": ["rest"], "site": ["A"], "unused": ["x"],
+        })
+    )
+    on_site = filter_expression_to_json_object(
+        FilterExpression(groups=(FilterGroup(
+            group_id="g", join="all", conditions=(FilterCondition("site", "==", "A", condition_id="c"),)
+        ),))
+    )
+    service.create_module(QCModule(name="command", label="command", code="view ${sub} {moddir} ${root}"))
+    service.create_module(QCModule(name="filter", label="filter", code="view ${sub}", qc_filter=on_site))
+    service.create_module(QCModule(name="groups", label="groups", commands={
+        "1": CommandGroup(key="1", code="view $sub"), "2": CommandGroup(key="2", code="view $moddir"),
+    }))
+    service.create_module(QCModule(name="plain", label="plain", code="view ${sub}"))
+
+    assert service.modules_that_lose_columns(["easyqcid", "sub"]) == {
+        "command": ("moddir",), "filter": ("site",), "groups": ("moddir",),
+    }
+    assert service.modules_that_lose_columns(
+        ["easyqcid", "sub", "moddir", "site"]
+    ) == {}

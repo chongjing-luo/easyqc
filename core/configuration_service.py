@@ -18,6 +18,7 @@ import pandas as pd
 
 from core.assignment import assign_rater_column, check_rater_names, count_assigned
 from core.code_executor import CodeExecutorError, validate_module_command_template
+from core.command_values import placeholder_names
 from core.constant_values import (
     PROJECT_DIR,
     constants_using,
@@ -41,7 +42,7 @@ from core.list_generator import (
     upsert_template,
 )
 from core.module_filter import normalize_module_filter, resolve_module_filter_identities
-from core.module_order import ModuleOrder
+from core.module_order import ModuleOrder, module_order
 from core.module_progress import ModuleProgress
 from core.result_column import ResultColumn, parse_result_columns
 from core.project_service import (
@@ -1961,6 +1962,28 @@ class ConfigurationService:
             QCModule.from_legacy_dict(payload)
             for _, payload in sorted(modules.items(), key=lambda item: int(item[0]))
         )
+
+    def modules_that_lose_columns(self, columns) -> dict[str, tuple[str, ...]]:
+        """What a new list with only ``columns`` would take away from modules.
+
+        For every module, the columns of the present list that its filter, its
+        order or its commands use and the new list does not have.
+        """
+
+        from core.result_association import filter_columns
+
+        lost = {str(name) for name in self._subjects_snapshot().dataframe.columns}
+        lost -= {str(name) for name in columns}
+        losing = {}
+        for module in self.modules():
+            used = filter_columns(module.qc_filter)
+            used.update(module_order({"qc_order": module.qc_order}).columns() or ())
+            groups = module.commands or {}
+            for code in (module.code, *(group.code for group in groups.values())):
+                used.update(placeholder_names(code or ""))
+            if used & lost:
+                losing[module.name] = tuple(sorted(used & lost))
+        return losing
 
     @staticmethod
     def _normalized_module_payload(
