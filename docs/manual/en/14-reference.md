@@ -10,9 +10,12 @@ easyqc                                           # Ubuntu installer: opens the m
 ./start.sh project module rater easyqcid         # opens the QC window of this item
 ./start.sh --version                             # shows the version
 ./start.sh --help                                # shows the help
+./start.sh --script file.py                      # runs a Python file once EasyQC is open, then quits
 ```
 
 To open a QC window directly, all four arguments are needed. The rater on the command line replaces the one set in the module. Help and errors are in the language of the interface.
+
+`--script` is for testing an installed EasyQC. The file can use `window` (the main window), `app` and `arguments` (what stands behind the file). Two environment variables keep such a test away from your own list of projects and settings: `EASYQC_DATA_ROOT` is the data folder, and `EASYQC_SETTINGS_DIR` the folder of the interface settings.
 
 ## 14.2 Shortcuts
 

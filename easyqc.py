@@ -59,6 +59,7 @@ CLI_TEXT = {
 """,
         "version_help": "显示 EasyQC 版本并退出",
         "args_help": "可选参数：project module rater easyqcid",
+        "script_help": "启动后运行这个 Python 文件，运行完就退出（用于测试）",
         "version_extra_args": "--version 不能带其它参数",
         "wrong_count": "错误：参数数量不正确",
         "usage_qc": "用法：python3 easyqc.py [project module rater easyqcid]",
@@ -84,6 +85,7 @@ Arguments:
 """,
         "version_help": "show the EasyQC version and exit",
         "args_help": "optional: project module rater easyqcid",
+        "script_help": "run this Python file once EasyQC is open, then quit (for tests)",
         "version_extra_args": "--version takes no other arguments",
         "wrong_count": "Error: wrong number of arguments",
         "usage_qc": "Usage: python3 easyqc.py [project module rater easyqcid]",
@@ -177,6 +179,12 @@ def parse_arguments(argv=None, language=None):
     )
 
     parser.add_argument(
+        '--script',
+        metavar='FILE',
+        help=cli_text("script_help", language),
+    )
+
+    parser.add_argument(
         'args',
         nargs='*',
         help=cli_text("args_help", language),
@@ -225,6 +233,14 @@ def main(argv=None):
                 )
         launch_argv = sys.argv if argv is None else [sys.argv[0], *argv]
 
+        if args.script:
+            script = Path(args.script).resolve(strict=True)
+            log_info(f"Starting EasyQC with the script {script}")
+            return launch_qt(
+                sys.argv[:1],
+                registry_path=registry_path,
+                script=(script, args.args),
+            )
         if len(args.args) == 4:
             project, module, rater, easyqcid = args.args
             qc_page_requested = True

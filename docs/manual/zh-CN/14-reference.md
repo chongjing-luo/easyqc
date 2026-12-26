@@ -10,9 +10,12 @@ easyqc                                           # Ubuntu 安装包：启动主�
 ./start.sh 项目名 模块名 质控员 easyqcid           # 直接打开这一条的质控窗口
 ./start.sh --version                             # 显示版本
 ./start.sh --help                                # 显示帮助
+./start.sh --script 文件.py                       # 启动后运行一个 Python 文件，然后退出
 ```
 
 直接打开质控窗口时，四个参数必须同时提供。命令行中的质控员覆盖模块中设置的质控员。帮助和报错使用界面语言。
+
+`--script` 用来测试装好的 EasyQC：文件里可以直接用 `window`（主窗口）、`app` 和 `arguments`（写在文件名后面的内容）。测试时再设两个环境变量，就不会碰到你自己的项目列表和界面设置：`EASYQC_DATA_ROOT` 是数据文件夹，`EASYQC_SETTINGS_DIR` 是界面设置的文件夹。
 
 ## 14.2 快捷键
 
