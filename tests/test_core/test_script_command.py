@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -54,6 +55,20 @@ def test_each_language_is_started_its_own_way() -> None:
         text = ScriptCommand("Rscript", "# one\nplot(1)", "r").file_text(system)
         assert text.splitlines()[:2] == [f'options(device = "{device}"); # one', "plot(1)"]
     assert ScriptCommand("a", "x", "matlab").file_text("Linux") == "x\n"
+
+
+def test_a_python_script_is_asked_to_write_in_utf8() -> None:
+    """EasyQC reads what a command prints as UTF-8; on Windows a Python would
+    write in the code page of the console unless told."""
+
+    executor = CodeExecutor()
+    plain = executor._child_environment("viewer image.nii")
+    assert executor._child_environment('SCRIPT python\nprint(1)') == {
+        **plain,
+        "PYTHONUTF8": "1",
+    }
+    assert executor._child_environment("SCRIPT:r Rscript\nplot(1)") == plain
+    assert executor._child_environment(["viewer", "image.nii"]) == plain
 
 
 def test_code_of_matlab_and_r_is_not_taken_for_variables() -> None:
@@ -111,7 +126,8 @@ def test_real_programs_get_the_values_unchanged(language, program, body) -> None
     text = ScriptCommand(f'"{program}"', body, language).text
     _shown, commands = executor.render_command_plan(text, values, data={"v", "n"})
     done = executor.run_command(commands[0])
-    root = "a\\new"
+    # R takes a backslash for a separator only where the system does, as on Windows.
+    root = os.path.basename("a\\new")
     assert done.stdout.strip() == f"{AWKWARD}|38.5|{root}", done.stderr
 
     stop = {"r": "stop('no file')", "matlab": "error('no file')", "python": "raise OSError('no file')"}

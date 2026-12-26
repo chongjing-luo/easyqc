@@ -170,7 +170,10 @@ def test_a_list_value_reaches_the_viewer_unchanged(viewer, mode, value) -> None:
     executor = CodeExecutor()
     template = '"{python}" "{script}" "{out}" ok "{value}" --view axial'
     try:
-        _text, commands = executor.render_command_plan(template, {**viewer, "value": value}, data={"value"})
+        # Expanded for the mode it is started in, as a module's command is.
+        _text, commands = executor.render_command_plan(
+            template, {**viewer, "value": value}, data={"value"}, shell=mode == "shell"
+        )
         executor.start_commands(commands, shell=mode == "shell")
         assert _received(viewer) == [value, "--view", "axial"]
     finally:

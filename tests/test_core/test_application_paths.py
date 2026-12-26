@@ -65,7 +65,8 @@ def test_state_beside_an_old_checkout_is_copied_once(tmp_path: Path) -> None:
 
 
 def test_an_interrupted_copy_is_continued_and_keeps_what_is_there(tmp_path: Path) -> None:
-    source, target = _old_checkout(tmp_path / "easyqc"), tmp_path / "EasyQC"
+    # Not "EasyQC": on a case-insensitive filesystem (macOS, Windows) that is the source itself.
+    source, target = _old_checkout(tmp_path / "easyqc"), tmp_path / "state"
     target.mkdir()
     (target / "list_generators.json").write_text('["mine"]', encoding="utf-8")
 

@@ -921,7 +921,8 @@ def test_start_commands_share_one_startup_window(monkeypatch) -> None:
     """Three slow-starting viewers wait about one window, not three."""
 
     monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 0.6)
-    executor = CodeExecutor(system="Linux")
+    # The native system: the viewers are stopped the way this host stops them.
+    executor = CodeExecutor()
     sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
     try:
         started = time.monotonic()
@@ -932,6 +933,24 @@ def test_start_commands_share_one_startup_window(monkeypatch) -> None:
         assert elapsed < 1.2
     finally:
         executor.close_current_processes()
+
+
+@POSIX
+def test_commands_are_stopped_on_a_host_without_process_groups(monkeypatch) -> None:
+    """A project that says Linux, opened on Windows, has no process groups:
+    its commands are still stopped, one launcher after the other."""
+
+    monkeypatch.setattr("core.code_executor._PROCESS_GROUPS", False)
+    executor = CodeExecutor(system="Linux")
+    try:
+        processes = executor.start_commands(
+            {index: _viewer_that_keeps_running() for index in range(3)}
+        )
+        assert all(process.poll() is None for process in processes)
+    finally:
+        executor.close_current_processes()
+    assert executor.current_processes == []
+    assert all(process.poll() is not None for process in processes)
 
 
 def test_deferred_start_returns_at_once_and_reports_failures_when_due(
@@ -2124,6 +2143,9 @@ def test_process_lookup_race_finalizes_only_with_observable_returncode(
 
         def wait(self, timeout):
             raise subprocess.TimeoutExpired("viewer", timeout)
+
+        def terminate(self):
+            self.terminated = True
 
         def poll(self):
             self.poll_count += 1

@@ -450,7 +450,9 @@ def test_windows_waits_for_a_reader_before_replacing(tmp_path, monkeypatch) -> N
         real(source, destination)
 
     monkeypatch.setattr("utils.file_utils.os.replace", replace)
-    with pytest.raises(PermissionError):  # elsewhere it is a real refusal
+    # Where nobody waits (the setting off, as it is outside Windows): a real refusal.
+    monkeypatch.setattr("utils.file_utils._REPLACES_WAIT_FOR_READERS", False)
+    with pytest.raises(PermissionError):
         FileUtils.atomic_write(target, "new")
     assert target.read_text(encoding="utf-8") == "old"
     monkeypatch.setattr("utils.file_utils._REPLACES_WAIT_FOR_READERS", True)

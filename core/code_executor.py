@@ -31,6 +31,7 @@ from core.command_values import (
     script_names,
 )
 from core.script_command import (
+    PYTHON,
     SCRIPT_FILE,
     SUFFIXES,
     ScriptCommand,
@@ -85,6 +86,10 @@ _GROUP_NEARBY_PIDS = 32
 # Shell convention for "command could not be executed / not found".
 _SPAWN_FAILURE_RETURNCODE = 127
 
+# Process groups are a facility of the host, whatever system the project is
+# for: a project that says Linux, opened on Windows, has none.
+_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
+
 
 def group_has_live_members(pgid: int) -> bool:
     """POSIX: whether any process that is not a zombie is in group ``pgid``.
@@ -95,6 +100,8 @@ def group_has_live_members(pgid: int) -> bool:
     in a container whose init does not reap) is not a running viewer.
     """
 
+    if not _PROCESS_GROUPS:
+        return False
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -1075,6 +1082,20 @@ class CodeExecutor:
             return subprocess.list2cmdline(parts)
         return shlex.join(parts)
 
+    def _child_environment(self, command: str | Sequence[str]) -> dict[str, str]:
+        """The environment a command is started with.
+
+        A temporary Python script writes what it prints in UTF-8, the encoding
+        EasyQC reads it with: on Windows a Python would otherwise write in the
+        code page of the console.
+        """
+
+        environment = dict(external_command_environment(system=self.system))
+        script = parse_script(command) if isinstance(command, str) else None
+        if script is not None and script.language == PYTHON:
+            environment["PYTHONUTF8"] = "1"
+        return environment
+
     def run_command(
         self,
         command: str | Sequence[str],
@@ -1095,7 +1116,7 @@ class CodeExecutor:
             return subprocess.run(
                 args,
                 cwd=cwd,
-                env=external_command_environment(system=self.system),
+                env=self._child_environment(command),
                 shell=effective_shell,
                 check=False,
                 text=True,
@@ -1177,7 +1198,7 @@ class CodeExecutor:
         )
         command_label = self._command_label(command if effective_shell else args)
         temp_files = self._consume_pending_temp_files()
-        child_environment = external_command_environment(system=self.system)
+        child_environment = self._child_environment(command)
         journal = self._output_journal()
         try:
             capture = journal.begin_execution(
@@ -1482,7 +1503,7 @@ class CodeExecutor:
         then stays listed until it is stopped or cleaned up by hand.
         """
 
-        if self.system == "Windows":
+        if self.system == "Windows" or not _PROCESS_GROUPS:
             return None
         now = time.monotonic()
         checked_at = self._group_checked_at.get(process.pid)
@@ -1571,7 +1592,7 @@ class CodeExecutor:
         """
 
         processes = tuple(processes)
-        if self.system != "Windows" and len(processes) > 1:
+        if self.system != "Windows" and _PROCESS_GROUPS and len(processes) > 1:
             for process in processes:
                 if process.poll() is None:
                     self._mark_stop_requested(process)
@@ -1588,6 +1609,8 @@ class CodeExecutor:
     def _signal_group_until_gone(self, pgid: int, timeout: float) -> None:
         """POSIX: SIGTERM the group, then SIGKILL whatever is left at timeout."""
 
+        if not _PROCESS_GROUPS:
+            return
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(pgid, sig)
@@ -1667,8 +1690,12 @@ class CodeExecutor:
             tree_stop_error: ProcessTreeStopError | None = None
             if self.system == "Windows":
                 tree_stop_error = self._stop_tree(process, force=False)
-            else:
+            elif _PROCESS_GROUPS:
                 os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+            else:
+                # A POSIX-style system named on a host without process groups:
+                # the launcher alone can be asked.
+                process.terminate()
 
             try:
                 if isinstance(tree_stop_error, TaskkillRefusedError):
@@ -1679,8 +1706,10 @@ class CodeExecutor:
             except subprocess.TimeoutExpired:
                 if self.system == "Windows":
                     tree_stop_error = self._stop_tree(process, force=True)
-                else:
+                elif _PROCESS_GROUPS:
                     os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                else:
+                    process.kill()
                 returncode = process.wait()
             if returncode is None:
                 returncode = process.returncode
@@ -1702,7 +1731,16 @@ class CodeExecutor:
             return True
         except ProcessLookupError as exc:
             try:
-                returncode = process.poll()
+                # The group was already gone when it was signalled, as when a
+                # viewer ends on its own right after the group's SIGTERM: ask
+                # the launcher directly, then give it the rest of the timeout
+                # to report how it ended.
+                with suppress(OSError):
+                    process.terminate()
+                try:
+                    returncode = process.wait(timeout=max(0.0, timeout))
+                except subprocess.TimeoutExpired:
+                    returncode = process.poll()
                 if returncode is None:
                     raise RuntimeError(
                         "viewer process disappeared before its return code "

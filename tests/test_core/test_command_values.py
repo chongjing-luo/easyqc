@@ -72,8 +72,9 @@ def test_an_unquoted_value_only_splits_at_spaces(value):
 def test_spaces_and_wildcards_of_a_value_keep_working(tmp_path):
     for name in ("run-1.nii", "run-2.nii"):
         (tmp_path / name).touch()
+    # The options come first: the ls of macOS does not take them after a file.
     command = fill_shell(
-        "ls {folder}/{pattern} {options}",
+        "ls {options} {folder}/{pattern}",
         {"folder": str(tmp_path), "pattern": "run-*.nii", "options": "-d -1"},
         {"pattern", "options"},
     )
