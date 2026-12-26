@@ -40,6 +40,7 @@ from typing import Any, Mapping
 
 import pandas as pd
 
+from core.batch_file import CREATION_FLAGS, write_batch_file
 from core.code_executor import (
     build_external_process_environment,
     external_command_environment,
@@ -49,6 +50,7 @@ from core.python_table_session import (
     MAX_OUTPUT_CHARS,
     run_python_namespace,
 )
+from core.table_type_metadata import require_header_for_every_column
 from utils.logger import log_error
 
 LANGUAGES = ("python", "shell")
@@ -267,7 +269,7 @@ def shell_environment(
 def parse_shell_output(text: str, single_column: str) -> tuple[pd.DataFrame, str]:
     """Read Shell output as CSV/TSV (header on the first line) or one value per line."""
 
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = [line for line in text.lstrip("\ufeff").splitlines() if line.strip()]
     if not lines:
         raise ListGeneratorError("命令没有输出任何内容")
     first = lines[0]
@@ -279,6 +281,7 @@ def parse_shell_output(text: str, single_column: str) -> tuple[pd.DataFrame, str
                 sep=separator,
                 converters={IDENTITY_COLUMN: lambda value: value},
             )
+            require_header_for_every_column(frame)
         except Exception as exc:  # noqa: BLE001 - malformed table text
             raise ListGeneratorError(f"无法按表格读取命令输出: {exc}") from exc
         return frame, "tsv" if separator == "\t" else "csv"
@@ -384,17 +387,6 @@ def _run_shell(
 ) -> ListGeneratorResult:
     command = fill_constant_placeholders(script.code, constants)
     started = time.perf_counter()
-    if os.name == "nt" and "\n" in command.strip():
-        # cmd.exe runs the first line of a multi-line command and drops the
-        # rest; refuse instead of returning part of the lines.
-        return ListGeneratorResult(
-            "shell",
-            error=(
-                "Windows 的 cmd.exe 只执行多行代码的第一行，后面的行被忽略；"
-                "请把代码写成一行（用 & 连接命令），或改用 Python"
-            ),
-            elapsed=time.perf_counter() - started,
-        )
     environment, skipped = shell_environment(constants)
     names = "、".join(skipped)
     notes = (
@@ -406,8 +398,10 @@ def _run_shell(
         else ()
     )
     options: dict[str, Any] = {}
+    batch_file: Path | None = None
     if os.name == "nt":
-        options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        command, batch_file = write_batch_file(command)
+        options["creationflags"] = CREATION_FLAGS
     else:
         options["start_new_session"] = True
     try:
@@ -422,6 +416,7 @@ def _run_shell(
             **options,
         )
     except OSError as exc:
+        _remove(batch_file)
         return ListGeneratorResult(
             "shell",
             error=f"无法启动 Shell: {exc}",
@@ -451,6 +446,7 @@ def _run_shell(
                 stdout, stderr = b"", b""
                 _abandon_output(process)
             break
+    _remove(batch_file)
     elapsed = time.perf_counter() - started
     out_text = _decode(stdout)
     err_text = _decode(stderr)
@@ -484,6 +480,15 @@ def _run_shell(
     )
 
 
+def _remove(batch_file: Path | None) -> None:
+    if batch_file is None:
+        return
+    try:
+        batch_file.unlink(missing_ok=True)
+    except OSError as exc:
+        log_error(f"Temporary batch file was not removed: {batch_file}: {exc}", "ListGenerator", show_popup=False)
+
+
 def _stop(process: subprocess.Popen) -> None:
     """End the Shell and everything it started."""
 
@@ -515,12 +520,12 @@ def _abandon_output(process: subprocess.Popen) -> None:
             stream.close()
         except OSError as exc:
             log_error(
-                f"Shell 命令的输出管道关闭失败: {exc}",
+                f"An output pipe of the Shell command was not closed: {exc}",
                 "ListGenerator",
                 show_popup=False,
             )
     log_error(
-        "Shell 命令结束后仍有进程占着输出管道",
+        "Processes still hold the output pipes after the Shell command ended",
         "ListGenerator",
         show_popup=False,
     )

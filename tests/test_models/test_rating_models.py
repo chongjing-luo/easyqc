@@ -241,8 +241,8 @@ def test_rating_rejects_invalid_time_as_before(written: str) -> None:
         Rating.from_legacy_dict(_rating_payload(written))
 
 
-def test_rating_rejects_non_string_time_as_before() -> None:
-    with pytest.raises(TypeError):
+def test_rating_rejects_non_string_time_by_name() -> None:
+    with pytest.raises(ValueError, match="time"):
         Rating.from_legacy_dict(_rating_payload(123))
 
 

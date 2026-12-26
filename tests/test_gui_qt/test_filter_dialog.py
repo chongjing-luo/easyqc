@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from PySide6.QtCore import QLocale, Qt
 from PySide6.QtGui import QDoubleValidator, QValidator
-from PySide6.QtWidgets import QDateTimeEdit, QDialogButtonBox, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QDateTimeEdit, QDialogButtonBox, QPlainTextEdit
 
 from core.table_view_service import TableViewService
 import gui_qt.filter_panel as filter_panel_module
@@ -297,5 +297,53 @@ def test_multiline_value_keeps_column_and_operator_controls_top_aligned(qtbot):
     membership_row = dialog.editor.group_editors[1].condition_rows[0]
     layout = membership_row.layout()
 
+    assert layout.itemAtPosition(1, 0).alignment() & Qt.AlignmentFlag.AlignTop
     assert layout.itemAtPosition(1, 1).alignment() & Qt.AlignmentFlag.AlignTop
-    assert layout.itemAtPosition(1, 2).alignment() & Qt.AlignmentFlag.AlignTop
+
+
+def test_a_condition_starts_at_the_left_edge_of_its_group(qtbot):
+    dialog = FilterDialog(_profiles(), _expression())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    QApplication.processEvents()
+    group = dialog.editor.group_editors[0]
+    row = group.condition_rows[0]
+
+    def left(widget):
+        return widget.mapTo(group, widget.rect().topLeft()).x()
+
+    assert left(row.column_combo) == left(row.enabled_checkbox) == left(group.add_condition_button)
+    # Also for a formula, which has no operator to pick.
+    row.set_column("")
+    QApplication.processEvents()
+    assert left(row.column_combo) == left(row.enabled_checkbox)
+    assert left(row.value_stack) > left(row.column_combo) + row.column_combo.width()
+
+
+@pytest.mark.parametrize("width", [1100, 800, 520])
+def test_the_three_boxes_of_a_condition_share_the_width_equally(qtbot, width):
+    dialog = FilterDialog(_profiles(), _expression())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    dialog.resize(width, 600)
+    QApplication.processEvents()
+    row = dialog.editor.group_editors[0].condition_rows[0]
+    boxes = (row.column_combo, row.operator_combo, row.value_stack)
+    widths = [box.width() for box in boxes]
+    assert max(widths) - min(widths) <= 2
+    # Nothing is pushed out of the window.
+    right = row.remove_button.mapTo(dialog, row.remove_button.rect().topRight()).x()
+    assert right < dialog.width() == width
+
+
+def test_a_formula_takes_the_room_of_operator_and_value(qtbot):
+    dialog = FilterDialog(_profiles(), _expression())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    row = dialog.editor.group_editors[0].condition_rows[0]
+    row.set_column("")
+    QApplication.processEvents()
+    assert row.value_stack.width() > 1.9 * row.column_combo.width()
+    row.set_column(row.column_combo.itemData(0))
+    QApplication.processEvents()
+    assert abs(row.value_stack.width() - row.column_combo.width()) <= 2

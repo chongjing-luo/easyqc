@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
@@ -12,10 +13,18 @@ import re
 import threading
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from core.assignment import assign_rater_column, check_rater_names, count_assigned
 from core.code_executor import CodeExecutorError, validate_module_command_template
+from core.constant_values import (
+    PROJECT_DIR,
+    constants_using,
+    find_circle,
+    rename_reference,
+    resolve_constants,
+)
 from core.event_bus import Event, EventType
 from core.formula_parser import FormulaParser
 from core.journal_service import JournalService
@@ -31,7 +40,10 @@ from core.list_generator import (
     templates_from_list,
     upsert_template,
 )
-from core.module_filter import resolve_module_filter_identities
+from core.module_filter import normalize_module_filter, resolve_module_filter_identities
+from core.module_order import ModuleOrder
+from core.module_progress import ModuleProgress
+from core.result_column import ResultColumn, parse_result_columns
 from core.project_service import (
     ProjectDiskStateConflictError,
     ProjectService,
@@ -52,9 +64,12 @@ from core.table_service import (
     TableStateConflictError,
 )
 from core.table_transform import TableTransformEngine, TableTransformError
+from core.formula_engine import regex_backtracking_detail
 from core.table_type_metadata import (
     decode_table_text,
+    keep_integers_with_gaps,
     leading_zero_text_columns,
+    require_header_for_every_column,
     table_text_encoding,
 )
 from core.subject_import import (
@@ -64,6 +79,7 @@ from core.subject_import import (
     ignores_unmatched,
     import_changes,
     prepare_import,
+    same_value,
 )
 from core.table_view_service import TableViewError
 from models.derived_formula import DerivedColumnFormula
@@ -82,6 +98,9 @@ from models.table_view_state import (
 )
 from utils.file_utils import FileUtils
 
+
+# The project setting that keeps the columns added to the results table.
+RESULT_COLUMNS = "result_columns"
 
 
 class ConfigurationError(ValueError):
@@ -111,6 +130,10 @@ class ConfigurationSnapshot:
     # context snapshot knows (``ProjectContextSnapshot.association_values``);
     # None when the view was read from settings alone.
     association_values: pd.DataFrame | None = None
+    # Entries and ratings per module and the number of ratings; only a context
+    # snapshot reads the ratings (``ProjectContextSnapshot.module_progress``).
+    module_progress: tuple[ModuleProgress, ...] = ()
+    rating_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +162,12 @@ class SubjectImportSummary:
     ignored_rows: int = 0
     # The data columns written when only some were chosen; None means all.
     written_columns: tuple[str, ...] | None = None
+
+
+def _whole_number_as_integer(value: object) -> object:
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        return int(value)
+    return value
 
 
 def _file_text_encoding(path: Path) -> str:
@@ -278,6 +307,11 @@ class ConfigurationService:
                 compiled_regex = re.compile(request.pattern)
             except re.error as exc:
                 raise ConfigurationError(f"正则表达式无效: {exc}") from exc
+            detail = regex_backtracking_detail(request.pattern, compiled_regex.flags)
+            if detail:
+                raise ConfigurationError(
+                    f"正则表达式“{request.pattern}”可能让程序长时间卡住，已拒绝执行：{detail}"
+                )
 
         def name_matches(name: str) -> bool:
             if request.match_kind == "starts_with":
@@ -391,6 +425,7 @@ class ConfigurationService:
                     # a position relative to its chunk, or 0.
                     decode_table_text(source.read_bytes())
                     raise
+                require_header_for_every_column(frame)
             elif suffix in {".xlsx", ".xls"}:
                 frame = pd.read_excel(
                     source,
@@ -471,7 +506,7 @@ class ConfigurationService:
             )
         for name in leading_zero_text_columns(text.loc[:, numeric]):
             frame[name] = text[name].to_numpy()
-        return frame
+        return keep_integers_with_gaps(frame, text)
 
     def draft_from_text(self, text: str, column_name: str) -> pd.DataFrame:
         """Split direct comma/whitespace text into one detached draft column."""
@@ -503,7 +538,7 @@ class ConfigurationService:
         project = self.current_project
         result = run_list_generator(
             script,
-            self.constants() if constants is None else constants,
+            self.constant_values() if constants is None else constants,
             cwd=project.path if project is not None else None,
             single_column=column,
             cancel_event=cancel_event,
@@ -511,7 +546,8 @@ class ConfigurationService:
         if not result.ok:
             return result
         try:
-            frame = self._normalize_import_frame(result.frame)
+            # Merging tables in the code turns integers with gaps into decimals.
+            frame = keep_integers_with_gaps(self._normalize_import_frame(result.frame))
         except ConfigurationError as exc:
             return replace(result, error=str(exc), frame=None)
         return replace(result, frame=frame)
@@ -597,7 +633,7 @@ class ConfigurationService:
     def _require_project(self) -> Project:
         project = self.current_project
         if project is None:
-            raise ConfigurationError("No project is loaded")
+            raise ConfigurationError("当前项目未加载")
         return project
 
     def subjects(self) -> pd.DataFrame:
@@ -628,6 +664,7 @@ class ConfigurationService:
             projects=self.projects(),
             current_project_name=project.name if project is not None else "",
             subjects=subjects,
+            # As written: the pages show and edit this text.
             constants=self.constants(),
             modules=self.modules(),
         )
@@ -1010,6 +1047,9 @@ class ConfigurationService:
             for column in aggregated.columns
             if str(column) not in frame.columns and str(column) != "easyqcid"
         ]
+        if column_name in rating_columns:
+            # Replaced here, it would be in the table twice.
+            raise ConfigurationError(f"结果表里已有同名的列: {column_name}")
         if column_name in frame.columns and not overwrite:
             raise ConfigurationError(
                 f"列已存在: {column_name}(如需以当前评分重新计算并覆盖,请勾选覆盖同名列)"
@@ -1505,7 +1545,22 @@ class ConfigurationService:
                             if identity in current_id_set
                         ]
                         updates = incoming_by_id.loc[matching, column]
-                        accepted = updates.map(self._incoming_value_is_present)
+                        old = current_by_id.loc[matching, column]
+                        if pd.api.types.is_integer_dtype(old.dtype):
+                            # 5.0 read beside a blank cell is the integer 5.
+                            updates = updates.map(_whole_number_as_integer)
+                        # A value that is the same but for its type stays as
+                        # the list has it, as the preview says.
+                        accepted = updates.map(
+                            self._incoming_value_is_present
+                        ).to_numpy(dtype=bool) & np.fromiter(
+                            (
+                                not same_value(before, after)
+                                for before, after in zip(old.tolist(), updates.tolist())
+                            ),
+                            dtype=bool,
+                            count=len(updates),
+                        )
                         accepted_ids = updates.index[accepted].tolist()
                         if accepted_ids:
                             values.loc[accepted_ids] = updates.loc[
@@ -1540,7 +1595,7 @@ class ConfigurationService:
         elif mode == "columns":
             overlap = sorted((set(current.columns) & set(incoming.columns)) - {"easyqcid"})
             if overlap:
-                raise ConfigurationError(f"Column merge overlap: {overlap}")
+                raise ConfigurationError(f"合并的列与名单中的列重名: {'、'.join(overlap)}")
             candidate = current.merge(incoming, on="easyqcid", how="outer", validate="one_to_one")
         else:
             raise ConfigurationError(f"Unsupported list merge mode: {mode}")
@@ -1555,26 +1610,74 @@ class ConfigurationService:
             return {}
         return deepcopy(dict(self.project_service.settings.get("constants", {})))
 
+    def constant_values(self) -> dict[str, Any]:
+        """What the constants stand for: references worked out, ``project_dir`` included.
+
+        :meth:`constants` is the text as written, for showing and editing it.
+        """
+
+        project = self.current_project
+        return {} if project is None else resolve_constants(self.constants(), project.path)
+
     def result_associations(self):
         """Read detached rules; ordinary lists and rating files stay authoritative."""
         from core.result_association import parse_association_rules
 
         return parse_association_rules(self.project_service.settings.get("result_associations", []))
 
+    def result_columns(self) -> tuple[ResultColumn, ...]:
+        """The columns people added to the results table, in order."""
+
+        return parse_result_columns(self.project_service.settings.get(RESULT_COLUMNS, []))
+
+    def save_result_column(
+        self, column: ResultColumn | None, *, replacing: ResultColumn | None = None
+    ) -> None:
+        """Add ``column``, put it in the place of ``replacing``, or (None) remove that.
+
+        One settings write; the caller has checked the column and refreshes the
+        pages. ``replacing`` must still be there as it was read.
+        """
+
+        expected, candidate = self._settings_candidate_with_state()
+        columns = list(parse_result_columns(candidate.get(RESULT_COLUMNS, [])))
+        made = () if column is None else (column,)
+        if replacing is None:
+            columns.extend(made)
+        elif replacing in columns:
+            place = columns.index(replacing)
+            columns[place:place + 1] = made
+        else:
+            raise ConfigurationError("新增的列已经变了，请重新打开窗口")
+        candidate[RESULT_COLUMNS] = [item.to_dict() for item in columns]
+        try:
+            parse_result_columns(candidate[RESULT_COLUMNS])
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved", notify=False
+        )
+        if self.journal is not None:
+            self.journal.record_result_column(self.current_project, replacing, column)
+
     def _validate_association_list_candidate(self, frame: pd.DataFrame) -> None:
         """Protect rule dependencies before a list write, without reading ratings.
 
         Result columns (``Module.rater.field``) come from ratings, not the
-        list, so only the list columns a rule reads must stay.
+        list, so only the list columns a rule reads must stay. A column that
+        is not in the present list either (a project cloned without its list)
+        is not lost by this write and does not stop it. A rule that is off
+        protects nothing.
         """
-        from core.result_association import RESULT_COLUMN, rule_columns
+        from core.result_association import missing_list_columns
 
         columns = set(frame.columns)
         for rule in self.result_associations():
-            required = {
-                column for column in rule_columns(rule) if RESULT_COLUMN.fullmatch(column) is None
-            }
-            missing = required - columns
+            if not rule.enabled:
+                continue
+            missing = set(missing_list_columns(rule, columns))
+            if missing:
+                missing &= set(self._subjects_snapshot().dataframe.columns)
             # A discriminated rule makes output + suffix, never the bare name.
             collisions = (
                 {name for _, name in rule.fields} & columns
@@ -1606,7 +1709,7 @@ class ConfigurationService:
         rules = parse_association_rules(serialized)
         project = self.current_project
         if project.name != expected.project_name or project.path != expected.project_path:
-            raise ConfigurationError("Project context changed before association save")
+            raise ConfigurationError("项目内容在保存关联之前变了，请刷新后再保存")
         subjects = self.subjects()
         state = RatingService(project).load_state(subjects)
         # Unknown list columns, filters, output collisions and targets that
@@ -1694,8 +1797,23 @@ class ConfigurationService:
     def _constant_name(name: str) -> str:
         normalized = name.strip()
         if not normalized or not normalized.isidentifier():
-            raise ConfigurationError(f"Invalid constant name: {normalized!r}")
+            raise ConfigurationError(f"常量名不合法: {normalized!r}")
         return normalized
+
+    @staticmethod
+    def _refuse_reserved_constant(name: str) -> None:
+        if name == PROJECT_DIR:
+            raise ConfigurationError(
+                f"{PROJECT_DIR} 是软件自带的名字，代表项目所在的文件夹，不能再添加"
+            )
+
+    @staticmethod
+    def _refuse_constant_circle(constants: Mapping[str, Any], name: str) -> None:
+        """Refuse a constant that, directly or not, is built on itself."""
+
+        circle = find_circle(constants)
+        if name in circle:
+            raise ConfigurationError(f"常量互相引用成了一圈，算不出值：{' → '.join(circle)}")
 
     def add_constant(self, name: str, value: Any) -> None:
         """Add one absent project constant through the settings transaction.
@@ -1707,18 +1825,20 @@ class ConfigurationService:
         """
 
         normalized = self._constant_name(name)
+        self._refuse_reserved_constant(normalized)
         for retried in (False, True):
             expected, candidate = self._settings_candidate_with_state()
             constants = candidate.setdefault("constants", {})
             if normalized in constants:
                 raise ConfigurationError(
-                    f"Constant already exists: {normalized}"
+                    f"常量已存在: {normalized}"
                 )
             if normalized in set(map(str, self.subjects().columns)):
                 raise ConfigurationError(
-                    f"Constant conflicts with list column: {normalized}"
+                    f"常量与名单中的列重名: {normalized}"
                 )
             constants[normalized] = value
+            self._refuse_constant_circle(constants, normalized)
             try:
                 self._commit_settings_candidate(candidate, expected)
             except ProjectDiskStateConflictError as exc:
@@ -1736,31 +1856,51 @@ class ConfigurationService:
         name: str,
         value: Any,
     ) -> None:
-        """Update or rename one existing project constant atomically."""
+        """Update or rename one existing project constant atomically.
+
+        Renaming also renames it in the text of the other constants.
+        """
 
         source_name = old_name.strip()
         normalized = self._constant_name(name)
         expected, candidate = self._settings_candidate_with_state()
         constants = candidate.setdefault("constants", {})
         if source_name not in constants:
-            raise ConfigurationError(f"Constant does not exist: {source_name}")
+            raise ConfigurationError(f"常量不存在: {source_name}")
         old_value = deepcopy(constants[source_name])
+        renamed: list[tuple[str, Any, Any]] = []
         if normalized != source_name:
+            self._refuse_reserved_constant(normalized)
             if normalized in constants:
                 raise ConfigurationError(
-                    f"Constant already exists: {normalized}"
+                    f"常量已存在: {normalized}"
                 )
             if normalized in set(map(str, self.subjects().columns)):
                 raise ConfigurationError(
-                    f"Constant conflicts with list column: {normalized}"
+                    f"常量与名单中的列重名: {normalized}"
                 )
-            del constants[source_name]
+            for other in constants_using(source_name, constants):
+                before = constants[other]
+                constants[other] = rename_reference(before, source_name, normalized)
+                renamed.append((other, before, constants[other]))
+            # In the same place, so that the page keeps its order.
+            items = [
+                (normalized if key == source_name else key, item)
+                for key, item in constants.items()
+            ]
+            constants.clear()
+            constants.update(items)
         constants[normalized] = value
+        self._refuse_constant_circle(constants, normalized)
         self._commit_settings_candidate(candidate, expected)
         if self.journal is not None:
             self.journal.record_constant_change(
                 self.current_project, source_name, normalized, old_value, value
             )
+            for other, before, after in renamed:
+                self.journal.record_constant_change(
+                    self.current_project, other, other, before, after
+                )
 
     def set_constant(
         self,
@@ -1777,6 +1917,30 @@ class ConfigurationService:
             self.update_constant(source_name, normalized, value)
         else:
             self.add_constant(normalized, value)
+
+    def move_constant(self, name: str, position: int) -> bool:
+        """Put one constant at ``position`` (0 is first); ``False`` if it is there.
+
+        Only the order on the page and in menus changes, never a value, so
+        nothing else has to be read again and the work journal has no entry.
+        """
+
+        expected, candidate = self._settings_candidate_with_state()
+        constants = candidate.setdefault("constants", {})
+        if name not in constants:
+            raise ConfigurationError(f"常量不存在: {name}")
+        items = list(constants.items())
+        index = list(constants).index(name)
+        target = max(0, min(len(items) - 1, int(position)))
+        if target == index:
+            return False
+        items.insert(target, items.pop(index))
+        constants.clear()
+        constants.update(items)
+        self._commit_settings_candidate(
+            candidate, expected, change_event="settings_saved"
+        )
+        return True
 
     def delete_constant(self, name: str) -> bool:
         expected, candidate = self._settings_candidate_with_state()
@@ -1877,7 +2041,7 @@ class ConfigurationService:
 
         names = [str(payload.get("name", "")) for payload in payloads]
         if len({name.casefold() for name in names}) != len(names):
-            raise ConfigurationError("Module name already exists")
+            raise ConfigurationError("模块名重复")
         candidate = deepcopy(expected_state.settings)
         candidate["qcmodule"] = {
             str(index): deepcopy(payload)
@@ -1915,7 +2079,7 @@ class ConfigurationService:
                 module.name.casefold() == name.casefold()
                 for module in modules
             ):
-                raise ConfigurationError(f"Module already exists: {name}")
+                raise ConfigurationError(f"模块已存在: {name}")
             payloads = [module.to_legacy_dict() for module in modules]
             position = (
                 len(payloads)
@@ -2008,7 +2172,7 @@ class ConfigurationService:
             None,
         )
         if index is None:
-            raise ConfigurationError(f"Unknown module: {original_name}")
+            raise ConfigurationError(f"质控模块不存在: {original_name}")
         before = payloads[index]
         payloads[index] = payload
         self._commit_module_payloads(payloads, notify=notify, expected_state=expected)
@@ -2037,7 +2201,7 @@ class ConfigurationService:
         """
 
         if not isinstance(module_name, str) or not module_name.strip():
-            raise ConfigurationError("Module name must be a nonblank string")
+            raise ConfigurationError("模块名不能为空")
         name = module_name.strip()
         state = expected_state or self.capture_settings_state()
         if not isinstance(state, ProjectSettingsState):
@@ -2054,7 +2218,7 @@ class ConfigurationService:
             if isinstance(payload, dict) and payload.get("name") == name
         ]
         if not matches:
-            raise ConfigurationError(f"Unknown module: {name}")
+            raise ConfigurationError(f"质控模块不存在: {name}")
         if len(matches) != 1:
             raise ConfigurationError(f"Module name is ambiguous: {name}")
 
@@ -2075,7 +2239,7 @@ class ConfigurationService:
                 )
             if identities != expected_identities:
                 raise ConfigurationError(
-                    "QC module filter matches changed before settings commit"
+                    "名单在保存模块筛选之前变了，请重新筛选"
                 )
 
         selected = matches[0]
@@ -2100,23 +2264,89 @@ class ConfigurationService:
             )
         return identities
 
+    def save_module_order(
+        self,
+        module_name: str,
+        order: ModuleOrder,
+        *,
+        filter_subjects: pd.DataFrame | None = None,
+    ) -> int:
+        """Save the order of one module's QC list; the number of its entries.
+
+        The list is worked out first, so an order that cannot be used (a column
+        that is gone, a formula that fails) is refused. ``filter_subjects`` is
+        the same table as in :meth:`save_module_filter`.
+        """
+
+        if not isinstance(order, ModuleOrder):
+            raise TypeError("save_module_order requires a ModuleOrder")
+        expected, candidate = self._settings_candidate_with_state()
+        selected = next(
+            (
+                payload
+                for payload in (candidate.get("qcmodule") or {}).values()
+                if isinstance(payload, dict) and payload.get("name") == module_name
+            ),
+            None,
+        )
+        if selected is None:
+            raise ConfigurationError(f"质控模块不存在: {module_name}")
+        try:
+            identities = resolve_module_filter_identities(
+                self.subjects() if filter_subjects is None else filter_subjects,
+                normalize_module_filter(selected),
+                order,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ConfigurationError(str(exc)) from exc
+        before = deepcopy(selected)
+        stored = order.to_json_object()
+        if stored is None:
+            selected.pop("qc_order", None)
+        else:
+            selected["qc_order"] = stored
+        if selected == before:
+            return len(identities)
+        self._commit_settings_candidate(candidate, expected)
+        if self.journal is not None:
+            self.journal.record_module_change(self.current_project, before, selected)
+        return len(identities)
+
     def remove_module(self, name: str) -> None:
         expected = self.capture_settings_state()
         modules = self.modules()
         payloads = [module.to_legacy_dict() for module in modules if module.name != name]
         removed = [module.to_legacy_dict() for module in modules if module.name == name]
         if not removed:
-            raise ConfigurationError(f"Unknown module: {name}")
+            raise ConfigurationError(f"质控模块不存在: {name}")
         self._commit_module_payloads(payloads, expected_state=expected)
         if self.journal is not None:
             self.journal.record_module_delete(self.current_project, removed[0])
+
+    def settle_missing_modules(self, *, restore: bool) -> None:
+        """Restore the modules whose files are gone, or take them off the project.
+
+        The settings of those taken off stay in the work journal, like those
+        of a module deleted in EasyQC.
+        """
+
+        for payload in self.project_service.settle_missing_modules(restore=restore):
+            if self.journal is None:
+                continue
+            if restore:
+                self.journal.record_module_add(
+                    self.current_project, payload, source="the settings file; the module file was missing"
+                )
+            else:
+                self.journal.record_module_delete(self.current_project, payload)
+        self.publish_modules_changed()
 
     def move_module(self, name: str, delta: int) -> bool:
         expected = self.capture_settings_state()
         payloads = [module.to_legacy_dict() for module in self.modules()]
         index = next((i for i, payload in enumerate(payloads) if payload.get("name") == name), None)
         if index is None:
-            raise ConfigurationError(f"Unknown module: {name}")
+            raise ConfigurationError(f"质控模块不存在: {name}")
         target = max(0, min(len(payloads) - 1, index + int(delta)))
         if target == index:
             return False
@@ -2169,8 +2399,11 @@ class ConfigurationService:
         """
 
         payload = FileUtils.safe_json_load(path)
-        if not isinstance(payload, dict):
-            raise ConfigurationError("Module file must contain one object")
+        if isinstance(payload, dict) and "name" not in payload:
+            # A file from a project's modules/ folder: the module sits inside.
+            payload = payload.get("module")
+        if not isinstance(payload, dict) or "name" not in payload:
+            raise ConfigurationError("这个文件不是模块文件")
         return payload
 
     def export_module(self, name: str, path: str | Path) -> None:

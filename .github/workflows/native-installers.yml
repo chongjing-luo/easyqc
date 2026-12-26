@@ -93,7 +93,7 @@ jobs:
         run: |
           # 手动运行可以不填版本：不填就用源码里的那一个。填了就必须和源码一致。
           version="$REQUESTED_VERSION"
-          resolved=$(VERSION="$version" python -c 'import os,pathlib; from scripts.build_native_installer import normalize_version,read_product_version; source=read_product_version(pathlib.Path(".")); requested=os.environ["VERSION"].strip(); assert not requested or normalize_version(requested) == source, f"requested version {requested} does not match source {source}"; print(normalize_version(requested) if requested else source)')
+          resolved=$(VERSION="$version" PYTHONPATH=packaging python -c 'import os,pathlib; from build_native_installer import normalize_version,read_product_version; source=read_product_version(pathlib.Path(".")); requested=os.environ["VERSION"].strip(); assert not requested or normalize_version(requested) == source, f"requested version {requested} does not match source {source}"; print(normalize_version(requested) if requested else source)')
           echo "version: $resolved"
           printf 'version=%s\n' "$resolved" >> "$GITHUB_OUTPUT"
 
@@ -170,7 +170,7 @@ jobs:
         run: |
           # 同上：输出留底，失败时把末尾几十行写进注解。
           set +e
-          python build.py --clean \
+          python packaging/build.py --clean \
             --version "${{ steps.release.outputs.version }}" \
             --linux-cursor-deb "$RUNNER_TEMP/libxcb-cursor0_0.1.1-4ubuntu1_amd64.deb" \
             2>&1 | tee "$RUNNER_TEMP/freeze.log"
@@ -188,7 +188,7 @@ jobs:
         run: |
           # 同上：输出留底，失败时把末尾几十行写进注解。
           set +e
-          python build.py --clean \
+          python packaging/build.py --clean \
             --version "${{ steps.release.outputs.version }}" \
             2>&1 | tee "$RUNNER_TEMP/freeze.log"
           status="${PIPESTATUS[0]}"
@@ -208,7 +208,7 @@ jobs:
           app_path="${APP_PATH_TEMPLATE/VERSION/${{ steps.release.outputs.version }}}"
           # 输出留底；失败时把末尾几十行写进注解（工作流日志要登录且有管理权限才能读）。
           set +e
-          python scripts/build_native_installer.py \
+          python packaging/build_native_installer.py \
             --version "${{ steps.release.outputs.version }}" \
             --target "${{ matrix.target }}" \
             --app-path "$app_path" \
@@ -329,7 +329,7 @@ jobs:
           if [ -n "$VARIANT" ]; then variant_args=(--variant "$VARIANT"); fi
           # 解压即用的压缩包：冻结出来的程序原样打进去，另附一份说明。输出留底，失败时写进注解。
           set +e
-          python scripts/build_portable_archive.py \
+          python packaging/build_portable_archive.py \
             --version "${{ steps.release.outputs.version }}" \
             --target "${{ matrix.target }}" \
             "${variant_args[@]}" \
@@ -491,7 +491,7 @@ jobs:
           # 脚本先核对每个文件与随它构建的校验和、清单一致，再发布；任何不符都以非零状态退出。
           # 失败时把输出写进注解（工作流日志要登录且有管理权限才能读）；脚本的报错里不含令牌。
           set +e
-          python3 scripts/publish_release_assets.py --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --directory release \
+          python3 packaging/publish_release_assets.py --tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --directory release \
             2>&1 | tee "$RUNNER_TEMP/publish.log"
           status="${PIPESTATUS[0]}"
           set -e

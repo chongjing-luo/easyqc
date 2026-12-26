@@ -22,7 +22,7 @@ import urllib.parse
 
 import pytest
 
-from scripts import publish_release_assets as publisher
+import publish_release_assets as publisher
 
 VERSION = "1.4.1"
 TAG = f"v{VERSION}"
@@ -135,6 +135,7 @@ class _FakeApi:
         self.release_name: str | None = None
         self.release_body = existing_body
         self.release_prerelease = False
+        self.draft = False
         self.create_status = create_status
         self.upload_status = upload_status
         self.reported_size_delta = reported_size_delta
@@ -194,7 +195,7 @@ class _FakeApi:
         self, method: str, tail: list[str], query: str, body: bytes | None, prefix: str
     ) -> tuple[int, bytes]:
         if method == "GET" and tail[:1] == ["tags"]:
-            if self.release_exists:
+            if self.release_exists and not self.draft:
                 return 200, json.dumps(
                     {
                         "id": self.release_id, "tag_name": tail[1], "name": self.release_name,
@@ -202,6 +203,15 @@ class _FakeApi:
                     }
                 ).encode()
             return 404, b'{"message": "Not Found"}'
+        if method == "GET" and tail == []:
+            listed = [
+                {
+                    "id": self.release_id, "tag_name": TAG, "name": self.release_name,
+                    "body": self.release_body, "prerelease": self.release_prerelease,
+                    "draft": self.draft,
+                }
+            ]
+            return 200, json.dumps(listed if self.release_exists else []).encode()
         if method == "POST" and tail == []:
             if self.release_exists:
                 return 422, b'{"message": "Validation Failed"}'
@@ -212,12 +222,14 @@ class _FakeApi:
             self.release_name = created.get("name")
             self.release_body = created.get("body")
             self.release_prerelease = bool(created.get("prerelease"))
+            self.draft = bool(created.get("draft"))
             return self.create_status, json.dumps({"id": self.release_id, **created}).encode()
         if method == "PATCH" and tail == [str(self.release_id)]:
             changes = json.loads(body or b"{}")
             self.release_name = changes.get("name", self.release_name)
             self.release_body = changes.get("body", self.release_body)
             self.release_prerelease = bool(changes.get("prerelease", self.release_prerelease))
+            self.draft = bool(changes.get("draft", self.draft))
             return 200, json.dumps({"id": self.release_id, **changes}).encode()
         # DELETE /repos/OWNER/NAME/releases/assets/{asset_id} names no release.
         if method == "DELETE" and len(tail) == 2 and tail[0] == "assets":
@@ -313,6 +325,42 @@ def product_version(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(publisher, "read_product_version", lambda root: VERSION)
 
 
+# ---- an interrupted run -------------------------------------------------------
+
+
+def test_a_release_is_shown_only_when_all_its_files_are_there(tmp_path: Path) -> None:
+    directory = _write_release_tree(tmp_path)
+    api = _FakeApi(upload_status=500)
+    with pytest.raises(publisher.PublishError):
+        publisher.publish(directory, TAG, _github(api))
+    assert api.draft is True
+
+    # The next run finds the draft, goes on with it and shows it.
+    api.upload_status = 201
+    api.assets.clear()
+    assert publisher.publish(directory, TAG, _github(api)) == api.names()
+    assert api.draft is False
+    assert len(api.requests("POST", "/releases")) == 1
+
+
+def test_an_interrupted_replacement_lacks_one_file_at_most(tmp_path: Path) -> None:
+    directory = _write_release_tree(tmp_path)
+    names = publisher.publish(directory, TAG, _github(_FakeApi()))
+    api = _FakeApi(existing_assets=tuple(names))
+    sent = []
+
+    def fails_on_the_second(method, url, headers, body):
+        if method == "POST" and "/assets?" in url:
+            sent.append(url)
+            if len(sent) == 2:
+                return 502, b"{}"
+        return api(method, url, headers, body)
+
+    with pytest.raises(publisher.PublishError):
+        publisher.publish(directory, TAG, _github(fails_on_the_second))
+    assert len(set(names) - set(api.names())) == 1
+
+
 # ---- what is published --------------------------------------------------------
 
 
@@ -393,13 +441,16 @@ def test_the_release_is_created_when_the_tag_has_none(tmp_path: Path) -> None:
 
     assert names == EVERYTHING
     assert api.names() == names
-    assert [entry[:2] for entry in api.log[:2]] == [
+    assert [entry[:2] for entry in api.log[:3]] == [
         ("GET", f"https://uploads.github.invalid/api/repos/{REPOSITORY}/releases/tags/{TAG}"),
+        ("GET", f"https://uploads.github.invalid/api/repos/{REPOSITORY}/releases?per_page=100"),
         ("POST", f"https://uploads.github.invalid/api/repos/{REPOSITORY}/releases"),
     ]
-    created = json.loads(api.log[1][3] or b"{}")
+    created = json.loads(api.log[2][3] or b"{}")
     assert created["tag_name"] == TAG and created["name"] == f"EasyQC {VERSION}"
-    assert created["draft"] is False and created["prerelease"] is False
+    # Nobody is offered a release whose files are still on their way.
+    assert created["draft"] is True and created["prerelease"] is False
+    assert api.log[-1][0] == "PATCH" and api.draft is False
     assert "target_commitish" not in created
     assert f"EasyQC-{VERSION}-macos-arm64.dmg" in created["body"]
     assert "开箱即用" in created["body"] and "不需要管理员权限" in created["body"]
@@ -525,17 +576,19 @@ def test_a_manual_run_publishes_to_the_latest_build_prerelease_and_points_its_ta
     assert names == EVERYTHING
     assert api.names() == names
     assert api.tags == {LATEST: COMMIT}
-    assert [(entry[0], entry[1].rsplit("/api", 1)[1]) for entry in api.log[:4]] == [
+    assert [(entry[0], entry[1].rsplit("/api", 1)[1]) for entry in api.log[:5]] == [
         ("GET", f"/repos/{REPOSITORY}/git/ref/tags/{LATEST}"),
         ("POST", f"/repos/{REPOSITORY}/git/refs"),
         ("GET", f"/repos/{REPOSITORY}/releases/tags/{LATEST}"),
+        ("GET", f"/repos/{REPOSITORY}/releases?per_page=100"),
         ("POST", f"/repos/{REPOSITORY}/releases"),
     ]
     assert json.loads(api.log[1][3]) == {"ref": f"refs/tags/{LATEST}", "sha": COMMIT}
-    created = json.loads(api.log[3][3])
+    created = json.loads(api.log[4][3])
     assert created["tag_name"] == LATEST
     assert created["target_commitish"] == COMMIT
-    assert created["prerelease"] is True and created["draft"] is False
+    assert created["prerelease"] is True and created["draft"] is True
+    assert api.release_prerelease is True and api.draft is False
     assert created["name"] == f"EasyQC 最新构建（{VERSION}，{COMMIT[:7]}，{BUILT_AT}）"
     assert "不是正式版" in created["body"] and f"`{COMMIT[:7]}`" in created["body"]
     # The release of a version tag is not touched.

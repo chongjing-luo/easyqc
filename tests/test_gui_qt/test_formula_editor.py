@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
 )
 
+from core.column_types import BOOLEAN, CATEGORY, NUMBER, ColumnType
 from core.formula_engine import FormulaEngine
 from core.formula_parser import FormulaParser
 from gui_qt import formula_templates
@@ -305,7 +306,7 @@ def test_conditional_template_writes_a_number_for_a_numeric_column(
 ) -> None:
     widget = FormulaEditorWidget(
         ("age", "site"),
-        numeric_columns=frozenset({"age"}),
+        column_types={"age": ColumnType(NUMBER)},
     )
     qtbot.addWidget(widget)
     widget.show()
@@ -339,7 +340,7 @@ def test_conditional_formula_on_a_numeric_column_evaluates_like_a_hand_written_o
     )
     widget = FormulaEditorWidget(
         ("age", "site"),
-        numeric_columns=frozenset({"age"}),
+        column_types={"age": ColumnType(NUMBER)},
     )
     qtbot.addWidget(widget)
     widget.show()
@@ -361,7 +362,7 @@ def test_conditional_formula_on_a_numeric_column_evaluates_like_a_hand_written_o
 
 
 def test_conditional_template_keeps_the_text_of_a_text_column(qtbot) -> None:
-    widget = FormulaEditorWidget(("id", "age"), numeric_columns=frozenset({"age"}))
+    widget = FormulaEditorWidget(("id", "age"), column_types={"age": ColumnType(NUMBER)})
     qtbot.addWidget(widget)
     widget.show()
 
@@ -378,7 +379,7 @@ def test_conditional_template_refuses_a_non_number_on_a_numeric_column(
 ) -> None:
     widget = FormulaEditorWidget(
         ("age", "site"),
-        numeric_columns=frozenset({"age"}),
+        column_types={"age": ColumnType(NUMBER)},
     )
     qtbot.addWidget(widget)
     widget.show()
@@ -438,7 +439,7 @@ def test_conditional_template_parses_the_compare_value_like_the_numeric_template
 ) -> None:
     widget = FormulaEditorWidget(
         ("age", "site"),
-        numeric_columns=frozenset({"age"}),
+        column_types={"age": ColumnType(NUMBER)},
     )
     qtbot.addWidget(widget)
     widget.show()
@@ -500,3 +501,102 @@ def test_numeric_quick_template_reads_its_fixed_value_as_before(
     assert widget.formula() == formula
     assert widget.status_label.property("state") == ("invalid" if message else "valid")
     assert widget.status_label.text() == (message or "公式有效 · 引用 1 列")
+
+
+SCORES = pd.DataFrame(
+    {
+        "easyqcid": ["A", "B", "C"],
+        "m.r.score1": pd.Series(["3", "1", None], dtype=object),
+        "m.r.score2": pd.Series(["Good", "Poor", None], dtype=object),
+        "m.r.tag1": pd.Series([True, False, None], dtype=object),
+    }
+)
+SCORE_TYPES = {
+    "m.r.score1": ColumnType(NUMBER, ("0", "1", "2", "3", "4"), as_text=True),
+    "m.r.score2": ColumnType(CATEGORY, ("Poor", "Fair", "Good")),
+    "m.r.tag1": ColumnType(BOOLEAN),
+}
+
+
+@pytest.mark.parametrize(
+    ("column", "operator", "compare", "results", "formula", "expected"),
+    [
+        (
+            "m.r.score1", ">=", "3", ("include", "exclude"),
+            'IF(VALUE([m.r.score1]) >= 3, "include", "exclude")',
+            ["include", "exclude", "exclude"],
+        ),
+        (
+            "m.r.score1", "=", "3", ("1", "0"),
+            "IF(VALUE([m.r.score1]) = 3, 1, 0)",
+            [1, 0, 0],
+        ),
+        (
+            "m.r.score2", "=", "Good", ("1", ""),
+            'IF([m.r.score2] = "Good", 1, BLANK())',
+            [1, None, None],
+        ),
+        (
+            "m.r.score2", "<>", "Poor", ("1", "no"),
+            'IF([m.r.score2] <> "Poor", "1", "no")',
+            ["1", "no", "1"],
+        ),
+        ("m.r.tag1", "=", "TRUE", ("007", "0"), 'IF([m.r.tag1] = TRUE, "007", "0")', ["007", "0", "0"]),
+    ],
+)
+def test_conditional_template_follows_the_type_of_a_score(
+    qtbot, column, operator, compare, results, formula, expected
+) -> None:
+    widget = FormulaEditorWidget(tuple(SCORES.columns), column_types=SCORE_TYPES)
+    qtbot.addWidget(widget)
+    panel = widget.quick_panel
+    panel.set_template("conditional")
+    panel.condition_column_combo.setCurrentIndex(panel.condition_column_combo.findData(column))
+    panel.condition_operator_combo.setCurrentIndex(panel.condition_operator_combo.findData(operator))
+    panel.condition_compare_edit.setText(compare)
+    panel.condition_true_edit.setText(results[0])
+    panel.condition_false_edit.setText(results[1])
+    panel.generate_button.click()
+
+    assert widget.formula() == formula
+    evaluation = FormulaEngine().evaluate(SCORES, formula)
+    assert evaluation.errors.isna().all()
+    assert [None if pd.isna(value) else value for value in evaluation.values] == expected
+
+
+def test_conditional_template_names_the_type_and_refuses_an_order_of_categories(qtbot) -> None:
+    widget = FormulaEditorWidget(tuple(SCORES.columns), column_types=SCORE_TYPES)
+    qtbot.addWidget(widget)
+    problems = []
+    widget.validationError.connect(problems.append)
+    panel = widget.quick_panel
+    panel.set_template("conditional")
+    shown = {}
+    for column in SCORES.columns:
+        panel.condition_column_combo.setCurrentIndex(panel.condition_column_combo.findData(column))
+        shown[column] = panel.condition_type_label.text()
+    assert shown == {
+        "easyqcid": "类型：文字",
+        "m.r.score1": "类型：数值（0、1、2、3、4）",
+        "m.r.score2": "类型：类别（Poor、Fair、Good）",
+        "m.r.tag1": "类型：是或否，比较值填 TRUE 或 FALSE",
+    }
+
+    panel.condition_column_combo.setCurrentIndex(panel.condition_column_combo.findData("m.r.score2"))
+    panel.condition_operator_combo.setCurrentIndex(panel.condition_operator_combo.findData(">="))
+    panel.condition_compare_edit.setText("Fair")
+    panel.generate_button.click()
+    assert problems[-1] == "类别没有大小，请用 = 或 <> 比较"
+
+
+def test_numeric_template_calculates_with_scores(qtbot) -> None:
+    widget = FormulaEditorWidget(tuple(SCORES.columns), column_types=SCORE_TYPES)
+    qtbot.addWidget(widget)
+    panel = widget.quick_panel
+    panel.set_template("numeric")
+    panel.numeric_left_combo.setCurrentIndex(panel.numeric_left_combo.findData("m.r.score1"))
+    panel.numeric_right_kind_combo.setCurrentIndex(panel.numeric_right_kind_combo.findData("fixed"))
+    panel.numeric_right_value_edit.setText("2")
+    panel.generate_button.click()
+
+    assert widget.formula() == "VALUE([m.r.score1]) + 2"

@@ -1,8 +1,8 @@
 """Ask for a rater when QC is started for a module that has none.
 
 Without a rater a QC session cannot save ratings (they are filed per rater),
-so starting one used to open a silently read-only window (Patterns reviewer
-R2-10b).  This dialog lets the user type the rater right there; it is saved to
+so starting one used to open a silently read-only window.
+This dialog lets the user type the rater right there; it is saved to
 the module before QC starts.  Opening read-only and cancelling remain
 available.  The buttons keep one fixed order on every platform: the
 alternative on the left, Cancel and the primary action on the right.

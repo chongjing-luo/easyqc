@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.i18n import LanguageController, protect_user_text
-from gui_qt.icons import brand_pixmap
+from gui_qt.brand import brand_pixmap
 from utils import __version__ as EASYQC_VERSION
 
 

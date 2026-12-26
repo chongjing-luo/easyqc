@@ -2,28 +2,46 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Mapping
 
 import pandas as pd
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
-from PySide6.QtWidgets import QLabel, QSizePolicy, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
+from core.result_column import ResultColumn
+from core.result_column_service import ResultColumnService
+from core.result_columns import ResultColumnState, chosen_rows
+from core.row_scope import FilteredRows
 from core.table_view_service import TableViewService
-from gui_qt.i18n import LanguageController, translate_ui_text
+from gui_qt.i18n import LanguageController, get_or_create_language_controller, translate_ui_text
+from gui_qt.independent_windows import show_window
+from gui_qt.result_columns_dialog import ResultColumnsDialog
 from gui_qt.table_workspace import QtTableWorkspace
-from gui_qt.theme import tool_icon
+from gui_qt.task_runner import RevisionedTaskController
+from gui_qt.theme import (
+    CONTROL_SPACING,
+    TABLE_PAGE_MARGINS,
+    set_button_role,
+    set_label_tone,
+    tool_icon,
+)
 from models.derived_formula import DerivedColumnFormula
 from models.table_view_state import TableViewState
 
 
 class _QtQcResultsTableWorkspace(QtTableWorkspace):
     """Localize only the results presentation over shared Table behavior."""
-
-    def _rebuild_inspector_panels(self) -> None:
-        super()._rebuild_inspector_panels()
-        for index, label in enumerate(("筛选", "排序", "列显示")):
-            self.inspector_tabs.setTabText(index, self._ui_text(label))
 
     def _update_status(self) -> None:
         super()._update_status()
@@ -53,6 +71,10 @@ class _QtQcResultsTableWorkspace(QtTableWorkspace):
 class QtQcResultsPage(QWidget):
     """Compose shared read-only Table behavior with results refresh feedback."""
 
+    # A task changed the added columns (or failed half-way): read the project again.
+    columnsChanged = Signal()
+    columnsBusyChanged = Signal(bool)
+
     def __init__(
         self,
         source: pd.DataFrame,
@@ -63,6 +85,8 @@ class QtQcResultsPage(QWidget):
         ) = None,
         derive_preview_source: Callable[[], pd.DataFrame] | None = None,
         on_derived_column_committed: Callable[[str], None] | None = None,
+        list_columns: Callable[[], tuple[str, ...]] | None = None,
+        column_service: ResultColumnService | None = None,
         language: LanguageController | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -75,6 +99,19 @@ class QtQcResultsPage(QWidget):
         self._derive_column_callback = derive_column_callback
         self._derive_preview_source = derive_preview_source
         self._on_derived_column_committed = on_derived_column_committed
+        self._list_columns = list_columns
+        self._column_service = column_service
+        self.column_states: tuple[ResultColumnState, ...] = ()
+        self.columns_dialog: ResultColumnsDialog | None = None
+        self._column_error = ""
+        self._stop_columns: threading.Event | None = None
+        self._column_revision = 0
+        self.column_tasks = RevisionedTaskController(self)
+        self.column_tasks.resultReady.connect(lambda _rev, _result: self._column_task_done(""))
+        self.column_tasks.errorRaised.connect(
+            lambda _rev, error: self._column_task_done(str(error).strip() or type(error).__name__)
+        )
+        self.column_tasks.busyChanged.connect(self._column_busy_changed)
         self.language = language
         self._refresh_busy = False
         self._default_page_size = 500
@@ -94,13 +131,6 @@ class QtQcResultsPage(QWidget):
             )
         )
         self.current_mode = "wide"
-        # Columns added by "新增列 › Python" live only in this view; a results
-        # refresh replaces the wide table and clears them (the user re-runs).
-        self.wide_version = 0
-        self.python_columns: tuple[str, ...] = ()
-        # (columns, code) of the runs that made them, for the export's journal
-        # entry: the code is kept nowhere else.
-        self.python_runs: tuple[tuple[tuple[str, ...], str], ...] = ()
         self._mode_states: dict[str, TableViewState | None] = {
             "wide": None,
             "long": None,
@@ -113,14 +143,15 @@ class QtQcResultsPage(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(8)
+        layout.setContentsMargins(*TABLE_PAGE_MARGINS)
+        layout.setSpacing(CONTROL_SPACING)
 
         self.table_workspace = _QtQcResultsTableWorkspace(
             self.wide_service,
             derive_column_callback=self._derive_column_callback,
             derive_preview_source=self._derive_preview_source,
             on_derived_column_committed=self._on_derived_column_committed,
+            list_columns=self._list_columns,
             page_size=self._default_page_size,
             language=self.language,
             parent=self,
@@ -202,7 +233,18 @@ class QtQcResultsPage(QWidget):
             if isinstance(self.mode_button, QToolButton):
                 self.mode_button.setAutoRaise(False)
         self._update_mode_action()
+        layout.addWidget(self._build_columns_notice())
         layout.addWidget(self.table_workspace, 1)
+        self.manage_columns_action = QAction("管理新增列…", self)
+        self.manage_columns_action.setObjectName("manageResultColumnsAction")
+        self.manage_columns_action.triggered.connect(lambda _checked=False: self.manage_columns())
+        button = self.table_workspace.derive_button
+        if self._column_service is not None and isinstance(button, QToolButton):
+            menu = QMenu(button)
+            menu.addAction(self.manage_columns_action)
+            button.setMenu(menu)
+            button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self._sync_columns()
 
         self.error_label = QLabel("", self)
         self.error_label.setObjectName("qcResultsError")
@@ -212,6 +254,161 @@ class QtQcResultsPage(QWidget):
         self.error_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.error_label.hide()
         layout.addWidget(self.error_label)
+
+    # ---- columns added to this table ---------------------------------------
+
+    def _build_columns_notice(self) -> QWidget:
+        """One line above the table when an added column needs somebody."""
+
+        self.columns_notice = QWidget(self)
+        self.columns_notice.setObjectName("resultColumnsNotice")
+        row = QHBoxLayout(self.columns_notice)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(CONTROL_SPACING)
+        self.columns_notice_label = QLabel("", self.columns_notice)
+        self.columns_notice_label.setObjectName("resultColumnsNoticeText")
+        self.columns_notice_label.setWordWrap(True)
+        self.columns_notice_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        set_label_tone(self.columns_notice_label, "secondary", "warning")
+        row.addWidget(self.columns_notice_label, 1)
+        self.run_columns_button = QPushButton(self.columns_notice)
+        self.run_columns_button.setObjectName("runResultColumnsButton")
+        self.run_columns_button.clicked.connect(self._run_or_stop)
+        self.show_columns_button = QPushButton(self.columns_notice)
+        self.show_columns_button.setObjectName("showResultColumnsButton")
+        self.show_columns_button.clicked.connect(lambda: self.manage_columns())
+        for button in (self.run_columns_button, self.show_columns_button):
+            set_button_role(button, "secondary")
+            row.addWidget(button)
+        return self.columns_notice
+
+    @property
+    def _words(self) -> LanguageController:
+        return self.language or get_or_create_language_controller()
+
+    def set_column_states(self, states: tuple[ResultColumnState, ...]) -> None:
+        self.column_states = tuple(states)
+        self._sync_columns()
+
+    def _sync_columns(self) -> None:
+        """The notice, the menu and the open window, from the present states."""
+
+        tr, busy = self._words.tr, self.column_tasks.busy
+        separator = self._words.list_separator()
+
+        def names(states) -> str:
+            return separator.join(name for state in states for name in state.column.names)
+
+        stale = [state for state in self.column_states if state.stale and state.shown]
+        broken = [state for state in self.column_states if state.problem]
+        parts = [translate_ui_text(self._column_error)] if self._column_error else []
+        if busy:
+            parts = [tr("resultcols.running")]
+        else:
+            if stale:
+                parts.append(tr("resultcols.notice_stale", names=names(stale)))
+            if broken:
+                parts.append(tr("resultcols.notice_broken", names=names(broken)))
+        self.columns_notice_label.setText("\n".join(parts))
+        self.columns_notice.setVisible(bool(parts))
+        self.run_columns_button.setVisible(busy or bool(stale))
+        self.run_columns_button.setText(tr("resultcols.stop" if busy else "resultcols.run"))
+        self.run_columns_button.setToolTip(tr("resultcols.run_help"))
+        self.show_columns_button.setText(tr("resultcols.show"))
+        self.show_columns_button.setVisible(bool(broken or self._column_error) and not busy)
+        self.manage_columns_action.setEnabled(bool(self.column_states))
+        if self.columns_dialog is not None:
+            self.columns_dialog.set_states(self.column_states)
+            self.columns_dialog.set_busy(busy)
+            self.columns_dialog.set_error(
+                "" if busy else translate_ui_text(self._column_error)
+            )
+
+    def manage_columns(self) -> ResultColumnsDialog | None:
+        """Open the window that lists the added columns."""
+
+        if self._column_service is None:
+            return None
+        if self.columns_dialog is None:
+            dialog = self.columns_dialog = ResultColumnsDialog(self._words, self)
+            service = self._column_service
+            dialog.changeRequested.connect(self.change_column)
+            dialog.runRequested.connect(lambda column: self.run_columns((column,)))
+            dialog.listRequested.connect(
+                lambda column: self._start_column_task(lambda: service.write_to_list(column))
+            )
+            dialog.deleteRequested.connect(
+                lambda column: self._start_column_task(lambda: service.delete(column))
+            )
+        self._sync_columns()
+        show_window(self.columns_dialog)
+        return self.columns_dialog
+
+    def change_column(self, column: ResultColumn) -> None:
+        """Open the add-column window on one of the columns."""
+
+        try:
+            frame = self._column_service.frame(column)
+            rows = None
+            if column.filter is not None:
+                chosen = chosen_rows(frame, column.filter)
+                rows = FilteredRows(True, chosen, len(chosen), column.filter)
+        except Exception as exc:  # noqa: BLE001 - said where the button is
+            self._column_error = str(exc).strip() or type(exc).__name__
+            self._sync_columns()
+            return
+        self.table_workspace.change_result_column(column, frame, rows)
+
+    @Slot()
+    def _run_or_stop(self) -> None:
+        if self.column_tasks.busy:
+            self.stop_columns()
+        else:
+            self.run_columns(
+                tuple(state.column for state in self.column_states if state.stale and state.shown)
+            )
+
+    def run_columns(self, columns: tuple[ResultColumn, ...]) -> None:
+        """Run Python columns again, in their order: one may read the one before."""
+
+        service, stop = self._column_service, threading.Event()
+
+        def work() -> None:
+            for column in columns:
+                if not service.run_again(column, stop):
+                    return
+
+        self._stop_columns = stop
+        self._start_column_task(work)
+
+    def stop_columns(self) -> None:
+        if self._stop_columns is not None:
+            self._stop_columns.set()
+
+    def leave_project(self) -> None:
+        """Another project is shown next: nothing of this one stays open."""
+
+        self.stop_columns()
+        self._column_error = ""
+        if self.columns_dialog is not None:
+            self.columns_dialog.close()
+
+    def _start_column_task(self, work: Callable[[], object]) -> None:
+        if self._column_service is None or self.column_tasks.busy:
+            return
+        self._column_error = ""
+        self._column_revision += 1
+        self.column_tasks.submit(self._column_revision, work)
+
+    def _column_task_done(self, error: str) -> None:
+        # What was changed before an error is there: the pages are read again.
+        self._column_error = error
+        self.columnsChanged.emit()
+
+    @Slot(bool)
+    def _column_busy_changed(self, busy: bool) -> None:
+        self._sync_columns()
+        self.columnsBusyChanged.emit(bool(busy))
 
     def request_refresh(self) -> bool:
         """Request one shell-owned refresh without reading result files here."""
@@ -271,8 +468,15 @@ class QtQcResultsPage(QWidget):
         long: TableViewService,
         *,
         preserve_state: bool,
+        states: Mapping[str, TableViewState | None] | None = None,
+        start_mode: str = "wide",
+        result_columns: tuple[ResultColumnState, ...] = (),
     ) -> None:
-        """Accept one prepared wide/long pair without reading rating files."""
+        """Accept one prepared wide/long pair without reading rating files.
+
+        Without ``preserve_state`` the page starts in ``start_mode``, with the views
+        in ``states`` (the default view where there is none).
+        """
 
         if not isinstance(wide, TableViewService) or not isinstance(
             long,
@@ -295,19 +499,10 @@ class QtQcResultsPage(QWidget):
                 self.table_workspace.capture_state()
             )
         else:
-            self.current_mode = "wide"
-            self._mode_states = {"wide": None, "long": None}
-
-        cleared = tuple(
-            column
-            for column in self.python_columns
-            if column not in {profile.name for profile in wide.profiles}
-        )
+            self.current_mode = start_mode
+            self._mode_states = {"wide": None, "long": None} | dict(states or {})
         self.wide_service = wide
         self.long_service = long
-        self.wide_version += 1
-        self.python_columns = ()
-        self.python_runs = ()
         service = self._service_for_mode(self.current_mode)
         preferred = self._mode_states[self.current_mode]
         if preferred is None:
@@ -331,44 +526,13 @@ class QtQcResultsPage(QWidget):
         self._update_mode_action()
         self.set_refresh_busy(False)
         self.show_error("")
-        if cleared and self.language is not None:
-            sep = self.language.list_separator()
-            self.table_workspace.derive_status_label.setText(
-                self.language.tr("python.results_cleared", columns=sep.join(cleared))
-            )
+        self.set_column_states(result_columns)
 
-    def wide_frame(self) -> tuple[pd.DataFrame, int]:
-        """Return the whole wide results table and its version (Qt thread)."""
+    def view_states(self) -> dict[str, TableViewState | None]:
+        """The views of both tables now; None for one that was never shown."""
 
-        return self.wide_service.source_frame(), self.wide_version
-
-    def add_python_columns(
-        self,
-        frame: pd.DataFrame,
-        added: tuple[str, ...],
-        version: int,
-        code: str = "",
-    ) -> None:
-        """Show columns computed by Python in the wide view (not persisted)."""
-
-        if version != self.wide_version:
-            message = (
-                self.language.tr("python.results_stale")
-                if self.language is not None
-                else "结果在运行后已刷新，请重新运行后再添加"
-            )
-            raise ValueError(message)
-        previous = self.python_columns
-        runs = self.python_runs
-        self.replace_services(
-            TableViewService(frame),
-            self.long_service,
-            preserve_state=True,
-        )
-        self.python_columns = tuple(dict.fromkeys([*previous, *added]))
-        self.python_runs = (*runs, (tuple(added), code))
-        if self.current_mode != "wide":
-            self.toggle_result_mode()
+        self._mode_states[self.current_mode] = self.table_workspace.capture_state()
+        return dict(self._mode_states)
 
     def toggle_result_mode(self) -> str:
         """Switch synchronously to the other already prepared result service."""
@@ -418,6 +582,8 @@ class QtQcResultsPage(QWidget):
         """Refresh dynamic mode/refresh chrome without replacing either view."""
 
         self.table_workspace.retranslate_ui()
+        self.manage_columns_action.setText(self._ui_text("管理新增列…"))
+        self._sync_columns()
         self.set_refresh_busy(self._refresh_busy)
         self._update_mode_action()
 
@@ -427,6 +593,8 @@ class QtQcResultsPage(QWidget):
         self.error_label.setVisible(bool(text))
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self.leave_project()
+        self.column_tasks.cancel()
         self.table_workspace.close()
         super().closeEvent(event)
 

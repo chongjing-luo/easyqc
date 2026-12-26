@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from gui_qt.i18n import translate_ui_text
 from utils.logger import logger
+from utils.record_text import english_text
 
 _LOG_MODULE = "ErrorHooks"
 
@@ -92,7 +93,10 @@ def _qt_excepthook(exc_type, exc_value, exc_tb) -> None:
 
     traceback_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
     try:
-        logger.error(f"未捕获异常:\n{traceback_text}", _LOG_MODULE, show_popup=False)
+        logger.error(
+            f"Uncaught {exc_type.__name__}: {english_text(exc_value)}\n{traceback_text}",
+            _LOG_MODULE, show_popup=False,
+        )
         log_file_path = logger.get_log_file_path()
     except Exception as logging_error:
         # Nothing may be lost quietly: the traceback goes to stderr, and the

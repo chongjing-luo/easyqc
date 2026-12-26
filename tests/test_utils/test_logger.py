@@ -188,8 +188,8 @@ def test_log_context_writes_completion_message(tmp_path) -> None:
         pass
 
     log_text = (tmp_path / "logs" / Path(instance.get_log_file_path()).name).read_text(encoding="utf-8")
-    assert "开始执行: context operation" in log_text
-    assert "完成执行: context operation" in log_text
+    assert "Started: context operation" in log_text
+    assert "Finished: context operation" in log_text
 
 
 def test_old_log_cleanup_stays_inside_the_active_directory(tmp_path) -> None:
@@ -269,12 +269,12 @@ def test_logger_setup_keeps_the_console_and_still_writes_to_it(tmp_path, monkeyp
     stream = _strict_console("ascii")
     monkeypatch.setattr(sys, "stdout", stream)
 
-    EasyQCLogger(project_root=tmp_path)
+    EasyQCLogger(project_root=tmp_path).info("未处理的错误")
 
     assert (stream.encoding, stream.errors) == ("ascii", "strict")
     # The console line itself went out, with the character it cannot encode.
     assert stream.buffer.getvalue().endswith(
-        "EasyQC日志系统初始化完成\n".encode("ascii", "backslashreplace")
+        "INFO - 未处理的错误\n".encode("ascii", "backslashreplace")
     )
 
 

@@ -87,6 +87,7 @@ from gui_qt.task_runner import RevisionedTaskController
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.icons import glyph_icon
 from gui_qt.theme import (
+    MessageLabel,
     configure_data_grid,
     repolish,
     segmented_control,
@@ -587,7 +588,7 @@ class QtQcListImportPage(QWidget):
 
         self.code_editor = ListGeneratorEditor(
             self.list_code_templates,
-            self.configuration.constants,
+            self.configuration.constant_values,
             self.source_stack,
         )
         self.code_editor.runRequested.connect(self.read_preview)
@@ -1104,7 +1105,7 @@ class QtQcListImportPage(QWidget):
         self.settings_layout.addStretch(1)
         layout.addWidget(apply_panel)
 
-        self.status_label = QLabel("", self)
+        self.status_label = MessageLabel("", self)
         self.status_label.setObjectName("qcListImportStatus")
         self.status_label.setProperty("role", "meta")
         self.status_label.setWordWrap(True)
@@ -1252,7 +1253,7 @@ class QtQcListImportPage(QWidget):
         except ListGeneratorError as exc:
             self._set_error(str(exc))
             return False
-        constants = self.configuration.constants()
+        constants = self.configuration.constant_values()
         column = column_name.strip() or DEFAULT_SINGLE_COLUMN
         cancel = threading.Event()
 
@@ -2140,7 +2141,7 @@ class QtQcListImportPage(QWidget):
                 source=lambda: (draft_source, PythonTableRules.draft(), draft_revision),
                 apply=lambda result, code, token: (token, result.frame, code, result.changes),
                 on_applied=self._python_draft_applied,
-                constants=self.configuration.constants,
+                constants=self.configuration.constant_values,
                 templates=self.column_code_templates,
             )
             dialog = DerivedColumnDialog(
@@ -2273,6 +2274,7 @@ class QtQcListImportPage(QWidget):
     ) -> None:
         if self.derived_column_dialog is dialog:
             self.derived_column_dialog = None
+        dialog.release()
         self._derive_busy = False
         self._update_actions()
 
@@ -2752,7 +2754,7 @@ class QtQcListImportPage(QWidget):
             )
 
     def _install_field_help(self) -> None:
-        """Hover help with an example on each import setting (R2-1)."""
+        """Hover help with an example on each import setting."""
 
         for widget, key in (
             (self.folder_mode_button, "help.import.folder"),

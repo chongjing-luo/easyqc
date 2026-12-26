@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -819,3 +820,76 @@ def test_all_empty_column_is_left_out_of_the_wide_and_merged_tables() -> None:
 
     assert wide.columns.tolist() == ["easyqcid", "Anat.r1.score1"]
     assert result.columns.tolist() == ["easyqcid", "Anat.r1.score1"]
+
+
+def _write_ratings(tmp_path, count: int = 3):
+    project = Project(name="Sample", path=tmp_path / "easyqc_Sample")
+    project.path.mkdir()
+    service = RatingService(project)
+    for index in range(count):
+        service.save_rating(
+            Rating("Anat", "r1", f"S{index}", {"1": "2"}, {"1": False}, notes="n"),
+            {"name": "Anat", "label": "Anat", "scores": {"1": {"label": "Q", "num_": "1,2,3"}},
+             "tags": {"1": {"label": "T"}}},
+        )
+    return project
+
+
+def test_loading_again_reads_only_the_files_that_changed(tmp_path, monkeypatch) -> None:
+    import core.rating_service as rating_service_module
+
+    project = _write_ratings(tmp_path)
+    subjects = pd.DataFrame({"easyqcid": ["S0", "S1", "S2"]})
+    read = []
+    real = rating_service_module._load_rating_file
+    monkeypatch.setattr(
+        rating_service_module, "_load_rating_file", lambda path: read.append(path.name) or real(path)
+    )
+    cache = rating_service_module.RatingRecordCache()
+
+    def load():
+        read.clear()
+        return RatingService(project, record_cache=cache).load_state(subjects)
+
+    first = load()
+    assert len(read) == 3
+    again = load()
+    assert read == []
+    pd.testing.assert_frame_equal(first.qctable, again.qctable)
+
+    RatingService(project).save_rating(
+        Rating("Anat", "r1", "S1", {"1": "3"}, {"1": True}),
+        {"name": "Anat", "label": "Anat", "scores": {"1": {"label": "Q", "num_": "1,2,3"}},
+         "tags": {"1": {"label": "T"}}},
+    )
+    changed = load()
+    assert [name for name in read if "S1" in name] and not [n for n in read if "S1" not in n]
+    assert changed.qctable.set_index("easyqcid")["Anat.r1.score1"].tolist() == ["2", "3", "2"]
+    uncached = RatingService(project).load_state(subjects)
+    pd.testing.assert_frame_equal(changed.qctable, uncached.qctable)
+    pd.testing.assert_frame_equal(changed.original_table, uncached.original_table)
+
+    next(project.rating_dir.rglob("*S2.json")).unlink()
+    assert load().qctable.set_index("easyqcid")["Anat.r1.score1"].isna().tolist() == [False, False, True]
+
+
+def test_a_cached_rating_file_that_becomes_invalid_or_a_link_is_still_reported(tmp_path) -> None:
+    from core.rating_service import RatingRecordCache
+
+    project = _write_ratings(tmp_path)
+    cache = RatingRecordCache()
+    service = RatingService(project, record_cache=cache)
+    assert not service.scan_rating_records().errors
+    target = next(project.rating_dir.rglob("*S1.json"))
+    text = target.read_text(encoding="utf-8")
+    target.write_text(text[:-5], encoding="utf-8")
+    (issue,) = service.scan_rating_records().errors
+    assert issue.path == target
+    target.write_text(text, encoding="utf-8")
+    assert not service.scan_rating_records().errors
+    if os.name == "posix":
+        outside = tmp_path / "elsewhere.json"
+        target.rename(outside)
+        target.symlink_to(outside)
+        (issue,) = service.scan_rating_records().errors
+        assert issue.code == "symlink"

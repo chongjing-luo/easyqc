@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 import math
 
 
@@ -15,6 +16,13 @@ def column_reference(column: str) -> str:
     if "\n" in column or "\r" in column:
         raise ValueError("列名不能包含换行")
     return f"[{column.replace(']', ']]')}]"
+
+
+def number_reference(column: str, numbers_as_text: Collection[str] = ()) -> str:
+    """A column to calculate or compare with; numbers kept as text become numbers."""
+
+    reference = column_reference(column)
+    return f"VALUE({reference})" if column in numbers_as_text else reference
 
 
 def formula_literal(value: object) -> str:
@@ -92,13 +100,14 @@ def render_conditional_formula(
     compare_value: object,
     when_true: object,
     when_false: object,
+    numbers_as_text: Collection[str] = (),
 ) -> str:
     """Render one simple column-to-literal conditional formula."""
 
     if operator not in {"=", "<>", "<", "<=", ">", ">="}:
         raise ValueError("条件比较符无效")
     return (
-        f"IF({column_reference(column)} {operator} "
+        f"IF({number_reference(column, numbers_as_text)} {operator} "
         f"{formula_literal(compare_value)}, {formula_literal(when_true)}, "
         f"{formula_literal(when_false)})"
     )
@@ -131,12 +140,13 @@ def render_numeric_columns_formula(
     left_column: str,
     operator: str,
     right_column: str,
+    numbers_as_text: Collection[str] = (),
 ) -> str:
     """Render arithmetic between two existing columns."""
 
     return (
-        f"{column_reference(left_column)} {_numeric_operator(operator)} "
-        f"{column_reference(right_column)}"
+        f"{number_reference(left_column, numbers_as_text)} {_numeric_operator(operator)} "
+        f"{number_reference(right_column, numbers_as_text)}"
     )
 
 
@@ -144,6 +154,7 @@ def render_numeric_fixed_formula(
     left_column: str,
     operator: str,
     value: int | float,
+    numbers_as_text: Collection[str] = (),
 ) -> str:
     """Render arithmetic between one column and one fixed number."""
 
@@ -152,7 +163,7 @@ def render_numeric_fixed_formula(
     ):
         raise TypeError("固定数值必须是有限整数或小数")
     return (
-        f"{column_reference(left_column)} {_numeric_operator(operator)} "
+        f"{number_reference(left_column, numbers_as_text)} {_numeric_operator(operator)} "
         f"{formula_literal(value)}"
     )
 
@@ -160,6 +171,7 @@ def render_numeric_fixed_formula(
 __all__ = [
     "column_reference",
     "formula_literal",
+    "number_reference",
     "render_cleanup_formula",
     "render_concatenate_formula",
     "render_conditional_formula",

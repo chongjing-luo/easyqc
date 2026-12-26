@@ -53,7 +53,7 @@ class DataManager:
         elif path.endswith('.xlsx') or path.endswith('.xls'):
             df = pd.read_excel(path, dtype=str, keep_default_na=False)
         else:
-            log_error(f"不支持的文件格式: {path}", "DataManager")
+            log_error(f"Unsupported file format: {path}", "DataManager")
             df = None
         return df
 
@@ -77,7 +77,7 @@ class DataManager:
         # 如果easyqcid列不存在，则添加
         if varname and 'easyqcid' not in df.columns:
             if varname not in df.columns:
-                log_error(f"变量列不存在: {varname}", "DataManager", show_popup=False)
+                log_error(f"No such column: {varname}", "DataManager", show_popup=False)
             else:
                 df['easyqcid'] = df[varname]
         # 如果 easyqcbatch 列不存在，或者当前批次不同，则添加

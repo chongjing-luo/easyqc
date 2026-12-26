@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import atexit
 import functools
+import re
 import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QComboBox, QPushButton, QWidget
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QComboBox, QPushButton, QVBoxLayout, QWidget
 
 from gui_qt import theme as theme_module
 from gui_qt.theme import (
@@ -16,8 +18,12 @@ from gui_qt.theme import (
     COMBO_POPUP_MIN_VISIBLE_ITEMS,
     CONTROL_HEIGHT,
     CONTENT_MARGIN,
+    MINIMUM_TEXT_PIXELS,
     NAVIGATION_ROW_HEIGHT,
+    MessageLabel,
     apply_easyqc_theme,
+    build_theme_stylesheet,
+    code_font,
     set_button_role,
 )
 
@@ -333,3 +339,55 @@ def test_theme_still_builds_when_the_rejected_temporary_directory_cannot_be_remo
     monkeypatch.setattr(shutil, "rmtree", failing_rmtree)
 
     assert theme_module.theme_asset_paths() == {}
+
+
+def _theme_pixels(rule: str) -> int:
+    """The text size the stylesheet gives one rule."""
+    body = build_theme_stylesheet().split(rule + " {", 1)[1].split("}", 1)[0]
+    return int(re.search(r"font-size: (\d+)px", body).group(1))
+
+
+@pytest.mark.parametrize("pixels", [10, 13, 15, 20])
+def test_headings_stay_larger_than_text_whatever_size_the_desktop_uses(qapp, pixels):
+    """Fixed heading sizes were smaller than the text of a desktop with large fonts."""
+    original = QFont(qapp.font())
+    font = QFont(original)
+    font.setPixelSize(pixels)
+    try:
+        qapp.setFont(font)
+        apply_easyqc_theme(qapp)
+
+        # Measured as the theme measures it: Windows reports a font asked for
+        # in pixels as one in points.
+        text = theme_module.font_pixels(qapp.font())
+        assert text == max(pixels, MINIMUM_TEXT_PIXELS)
+        assert _theme_pixels("QLabel#journalHeading") > _theme_pixels("QLabel#journalTitle")
+        assert _theme_pixels("QLabel#journalTitle") > text
+        assert _theme_pixels('QLabel[role="cardTitle"]') > text
+        assert _theme_pixels("QLabel#startupMeta") < text
+        assert theme_module.font_pixels(code_font()) >= text
+    finally:
+        qapp.setFont(original)
+        apply_easyqc_theme(qapp)
+
+
+@pytest.mark.parametrize("pixels", [10, 20])
+def test_a_font_asked_for_in_pixels_is_measured_in_pixels(qapp, pixels):
+    font = QFont(qapp.font())
+    font.setPixelSize(pixels)
+    assert theme_module.font_pixels(font) == pixels
+
+
+def test_a_message_line_takes_no_space_while_empty(qtbot):
+    host = QWidget()
+    qtbot.addWidget(host)
+    layout = QVBoxLayout(host)
+    line = MessageLabel("", host)
+    layout.addWidget(line)
+    host.show()
+
+    assert not line.isVisible()
+    line.setText("Loading")
+    assert line.isVisible()
+    line.setText("")
+    assert not line.isVisible()

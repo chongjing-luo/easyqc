@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import ast
+import string
 from pathlib import Path
 
 import pytest
 import pandas as pd
 from PySide6.QtCore import QLocale, QSettings, Qt
 from PySide6.QtGui import QKeySequence
+from shiboken6 import delete
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -34,6 +36,7 @@ from gui_qt.derived_column_dialog import DerivedColumnDialog
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.i18n import (
     FALLBACK_LANGUAGE,
+    MESSAGES,
     LanguageController,
     language_for_locale,
     SUPPORTED_LANGUAGES,
@@ -108,7 +111,7 @@ def test_invalid_language_fails_at_public_api_but_settings_boundary_is_safe(tmp_
     ],
 )
 def test_first_run_language_follows_the_system_locale(locale_name, expected):
-    """Patterns R2-8: non-Chinese systems start in English."""
+    """Non-Chinese systems start in English."""
 
     assert FALLBACK_LANGUAGE == "en"
     assert language_for_locale(QLocale(locale_name)) == expected
@@ -158,19 +161,14 @@ def test_translation_formatting_is_strict_and_keeps_business_identifiers(tmp_pat
         ("筛选组", "Filter group"),
         ("配置任务失败", "Configuration task failed"),
         ("正在取消导出…", "Cancelling export…"),
-        ("查看总名单", "View master list"),
-        ("查看筛选名单", "View filtered list"),
+        ("查看名单", "View list"),
         ("切换为长表", "Switch to long view"),
         ("切换为宽表", "Switch to wide view"),
         ("将质控结果切换为长表", "Switch QC results to long view"),
         ("将质控结果切换为宽表", "Switch QC results to wide view"),
         (
-            "质控总名单：Module_User_Text",
-            "Master QC list — Module_User_Text",
-        ),
-        (
-            "筛选质控名单：Module_User_Text",
-            "Filtered QC list — Module_User_Text",
+            "模块质控名单：Module_User_Text",
+            "QC list of the module — Module_User_Text",
         ),
         (
             "列名 'visit age' 包含空格或标点，不能直接用于表达式",
@@ -413,6 +411,25 @@ def test_column_item_accessible_text_switches_with_visible_pinned_label(
         pinned_item.data(Qt.ItemDataRole.AccessibleTextRole)
         == "easyqcid   · pinned"
     )
+
+
+def test_language_switches_after_a_window_was_destroyed(qtbot, tmp_path) -> None:
+    """Qt destroys a closed QC window while Python may still hold its wrapper."""
+
+    controller = LanguageController(
+        settings=QSettings(str(tmp_path / "language.ini"), QSettings.Format.IniFormat)
+    )
+    controller.set_language("zh_CN")
+    gone, kept = QWidget(), QWidget()
+    qtbot.addWidget(kept)
+    label = QLabel("项目管理", kept)
+    controller.register_root(gone)
+    controller.register_root(kept)
+    delete(gone)
+
+    controller.set_language("en")
+
+    assert label.text() == "Project management"
 
 
 def test_column_bulk_visibility_buttons_switch_language_immediately(
@@ -858,3 +875,42 @@ def test_rating_scan_error_with_several_issues_is_english_throughout(tmp_path):
         "\u3000" <= char <= "\u9fff" or "\uff01" <= char <= "\uff65"
         for char in translated
     )
+
+
+def test_messages_shown_together_are_translated_one_line_at_a_time(tmp_path):
+    controller = LanguageController(settings=_settings(tmp_path / "stacked.ini"))
+    controller.set_language("en")
+    line = "关联“{}”这次没有生成新列：结果关联用到的列不在总表中：kind, ses"
+    hint = "可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选"
+    text = controller.translate_source("\n".join((line.format("A"), line.format("B"), hint)))
+    lines = text.split("\n")
+    assert len(lines) == 3
+    assert lines[0].startswith("Link “A” made no new columns") and lines[0].endswith("kind, ses")
+    assert lines[1].startswith("Link “B” made no new columns")
+    assert lines[2].startswith("You can change these links, or untick them")
+
+
+def test_a_windows_text_stands_in_for_one_with_the_same_fields():
+    """``tr("a.b")`` takes ``a.b.windows`` there, with the values of ``a.b``."""
+
+    def fields(text):
+        return {name for _text, name, _spec, _conversion in string.Formatter().parse(text) if name}
+
+    # Those without such a base are chosen by name (gui_qt/terminal_environment_panel.py).
+    names = [
+        key for key in MESSAGES if key.endswith(".windows") and key.removesuffix(".windows") in MESSAGES
+    ]
+    assert names
+    for name in names:
+        base = MESSAGES[name.removesuffix(".windows")]
+        for language in SUPPORTED_LANGUAGES:
+            assert fields(MESSAGES[name][language]) == fields(base[language]), name
+
+
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
+def test_the_text_of_the_system_is_used(tmp_path, monkeypatch, system):
+    controller = LanguageController(settings=_settings(tmp_path / "system.ini"))
+    monkeypatch.setattr("gui_qt.i18n.platform.system", lambda: system)
+    key = "listgen.language.shell"
+    assert controller.tr(key) == MESSAGES[f"{key}.windows" if system == "Windows" else key]["zh_CN"]
+    assert controller.tr("listgen.language.python") == "Python"

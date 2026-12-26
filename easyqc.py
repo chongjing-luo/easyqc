@@ -10,10 +10,11 @@ import argparse
 import sys
 from pathlib import Path
 
-EASYQC_VERSION = "1.4.1"
+EASYQC_VERSION = "1.5.0"
 
-# Managed-runtime smoke requires exact stdout and must not initialize logging
-# or any GUI module.  Keep this direct-script fast path before those imports.
+# ``--version`` prints one exact line, which the installer and image checks
+# compare, and must not initialize logging or any GUI module.  Keep this
+# direct-script fast path before those imports.
 if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
     print(EASYQC_VERSION)
     raise SystemExit(0)
@@ -22,18 +23,18 @@ if __name__ == "__main__" and sys.argv[1:] == ["--version"]:
 project_root = Path(__file__).parent
 sys.path.insert(0, str(project_root))
 
-from core.application_paths import resolve_application_state_root
+from core.application_paths import (
+    bring_state_from_source_folder,
+    resolve_application_state_root,
+)
 
-
-# Source checkouts keep their established installation-scoped registry and
-# templates beside easyqc.py.  Frozen native packages can be installed into a
-# read-only application directory, so their mutable state is per-user and
-# version-isolated instead of being written into /opt, Program Files or an app
-# bundle.
+# The project list, templates and settings: ``userdata`` in a source checkout,
+# the per-user data directory for an installed EasyQC (core/application_paths.py).
+is_frozen = bool(getattr(sys, "frozen", False))
 application_state_root = resolve_application_state_root(
-    source_root=project_root,
     version=EASYQC_VERSION,
-    frozen=bool(getattr(sys, "frozen", False)),
+    frozen=is_frozen,
+    source_root=project_root,
 )
 registry_path = application_state_root / "projects.json"
 
@@ -41,7 +42,7 @@ registry_path = application_state_root / "projects.json"
 from utils.logger import clear_old_logs, log_error, log_exception, log_info
 
 # Text printed by the command line, in the interface language: the language
-# picked in the main window, otherwise the system language (Patterns R2-8).
+# picked in the main window, otherwise the system language.
 CLI_TEXT = {
     "zh_CN": {
         "description": "EasyQC - 医学影像质量控制工具",
@@ -194,7 +195,7 @@ def main(argv=None):
     """
     arguments = sys.argv[1:] if argv is None else list(argv)
     if arguments == ["--version"]:
-        # No settings, no GUI: managed-runtime checks rely on this.
+        # No settings, no GUI: the installer and image checks rely on this.
         print(EASYQC_VERSION)
         return 0
     if not __debug__:
@@ -215,13 +216,20 @@ def main(argv=None):
         from gui_qt.application import launch_qt, launch_qt_qc
 
         clear_old_logs()
+        if not is_frozen:
+            brought = bring_state_from_source_folder(project_root, application_state_root)
+            if brought:
+                log_info(
+                    f"Copied from beside easyqc.py to {application_state_root}: "
+                    + ", ".join(brought)
+                )
         launch_argv = sys.argv if argv is None else [sys.argv[0], *argv]
 
         if len(args.args) == 4:
             project, module, rater, easyqcid = args.args
             qc_page_requested = True
             log_info(
-                "启动 Qt QC 页面: "
+                "Opening the QC window: "
                 f"project={project}, module={module}, rater={rater}, easyqcid={easyqcid}"
             )
             return launch_qt_qc(
@@ -238,19 +246,19 @@ def main(argv=None):
             print(cli_text("usage_gui", language))
             return 2
 
-        log_info("启动 EasyQC Qt 应用程序")
+        log_info("Starting EasyQC")
         return launch_qt(
             launch_argv,
             registry_path=registry_path,
         )
         
     except ImportError as e:
-        log_error(f"无法导入必要的模块: {e}")
+        log_error(f"A required module could not be imported: {e}")
         print(cli_text("import_error", language, error=e))
         print(cli_text("import_hint", language))
         return 1
     except Exception as e:
-        log_exception(f"启动应用程序时发生错误: {e}")
+        log_exception(f"EasyQC did not start: {localized_error(e, 'en')}")
         message = cli_text("startup_error", language, error=localized_error(e, language))
         print(message)
         # 打包版没有控制台；命令行质控页（桌面快捷方式）出错时更是直接退出。
@@ -262,7 +270,7 @@ def main(argv=None):
                 )
             except Exception as dialog_error:
                 # 对话框建不起来（没有图形环境等）：退回到上面的打印，这一次失败写进日志。
-                log_error(f"无法显示启动错误的对话框: {dialog_error}")
+                log_error(f"The start-up error could not be shown in a dialog: {dialog_error}")
         return 1
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pandas as pd
 from PySide6.QtCore import QRegularExpression, Qt, Signal, Slot
-from PySide6.QtGui import QFontDatabase, QRegularExpressionValidator
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.python_table_session import PythonRunCancelled, run_with_time_limit
 from core.custom_functions import (
     CUSTOM_FUNCTION_CATEGORY,
     CustomFunctionError,
@@ -40,39 +41,35 @@ from core.custom_functions import (
 )
 from core.template_service import TemplateService
 from gui_qt.i18n import LanguageController, protect_user_text
-from gui_qt.theme import CONTROL_SPACING, set_button_role, set_label_tone
+from gui_qt.theme import CONTROL_SPACING, code_font, set_button_role, set_label_tone
+from gui_qt.unsaved_changes import ask_unsaved
 from models.formula_function import FORMULA_FUNCTION_CATALOG, FormulaFunctionSpec
 
 
+# How long "试算" may take; it runs in the interface.
+TRIAL_SECONDS = 5
 CATEGORY_ORDER = ("custom", "text", "numeric", "aggregate", "path", "control")
 _DEF_NAME = re.compile(r"^(\s*def\s+)([A-Za-z_][A-Za-z0-9_]*)(\s*\()", re.M)
 
-# Starting points offered by "新建函数 ▾": (key, mode, name, zh note, en note, zh code, en code)
+# Starting points offered by "新建函数 ▾": (key, mode, name, note, code). They are
+# saved as the user's functions, so note and code are English in both languages.
 _STARTERS = {
     "blank_row": (
         "row",
         "MYFUNC",
         "",
-        "",
-        "def MYFUNC(text):\n    return text.strip().upper()\n",
         "def MYFUNC(text):\n    return text.strip().upper()\n",
     ),
     "blank_column": (
         "column",
         "MYFUNC",
         "",
-        "",
-        "def MYFUNC(value):\n    return value.rank()\n",
         "def MYFUNC(value):\n    return value.rank()\n",
     ),
     "tonumber": (
         "row",
         "TONUMBER",
-        '把带单位的文本转成数字，例如 TONUMBER("0.35mm") → 0.35',
         'Turn text with units into a number, e.g. TONUMBER("0.35mm") → 0.35',
-        'def TONUMBER(text):\n    m = re.search(r"-?\\d+(\\.\\d+)?", text)\n'
-        '    if m is None:\n        raise ValueError("没有数字")\n'
-        "    return float(m.group())\n",
         'def TONUMBER(text):\n    m = re.search(r"-?\\d+(\\.\\d+)?", text)\n'
         '    if m is None:\n        raise ValueError("no number")\n'
         "    return float(m.group())\n",
@@ -80,18 +77,13 @@ _STARTERS = {
     "contains_any": (
         "row",
         "CONTAINS_ANY",
-        '是否包含任意一个词，词之间用 | 分隔，例如 CONTAINS_ANY([notes], "运动|伪影")',
         'Whether the text contains any of the words separated by |, e.g. CONTAINS_ANY([notes], "motion|artifact")',
-        'def CONTAINS_ANY(text, words):\n    return any(w and w in text for w in words.split("|"))\n',
         'def CONTAINS_ANY(text, words):\n    return any(w and w in text for w in words.split("|"))\n',
     ),
     "zscore_by": (
         "column",
         "ZSCORE_BY",
-        "组内 z 分数（整列计算），例如 ZSCORE_BY([fd_mean], [site])",
         "Z-score within each group (whole column), e.g. ZSCORE_BY([fd_mean], [site])",
-        'def ZSCORE_BY(value, group):\n    g = value.groupby(group)\n'
-        '    return (value - g.transform("mean")) / g.transform("std")\n',
         'def ZSCORE_BY(value, group):\n    g = value.groupby(group)\n'
         '    return (value - g.transform("mean")) / g.transform("std")\n',
     ),
@@ -185,6 +177,7 @@ class CustomFunctionPanel(QWidget):
         self._entries: dict[str, object] = {}
         self._notes: dict[str, str] = {}
         self._failures: dict[str, str] = {}
+        self._shown_library: tuple[object, ...] | None = None
         self._new_draft: tuple[str, str, str, str] | None = None  # mode, name, note, code
         self._synced_name = ""
         self._section_labels: dict[str, QLabel] = {}
@@ -330,7 +323,7 @@ class CustomFunctionPanel(QWidget):
         layout.addWidget(self.note_label)
         layout.addWidget(self.note_edit)
         self.code_label = QLabel(editor)
-        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        mono = code_font()
         self.code_edit = QPlainTextEdit(editor)
         self.code_edit.setObjectName("customFunctionCode")
         self.code_edit.setFont(mono)
@@ -422,6 +415,19 @@ class CustomFunctionPanel(QWidget):
             self._notes = {}
             self._set_notice(str(exc), error=True)
         self._entries = {entry.name: entry for entry in entries}
+        shown = (self._entries, self._failures, self._notes)
+        if (
+            keep is None
+            and self._new_draft is None
+            and self.expanded_key is None
+            and self.cards
+            and ("new", "") not in self.cards
+            and shown == self._shown_library
+        ):
+            # Opening the settings again: the cards are still right.
+            self._apply_search()
+            return
+        self._shown_library = shown
         if isinstance(keep, str):
             keep = ("custom", keep) if keep in self._entries else ("builtin", keep.upper())
         self._rebuild_cards()
@@ -588,31 +594,9 @@ class CustomFunctionPanel(QWidget):
     def _ask_unsaved(self) -> str:
         """Ask what to do with unsaved edits: "save", "discard" or "cancel"."""
 
-        tr = self.language.tr
         key = self.expanded_key
         name = self.name_edit.text().strip() if key and key[0] != "builtin" else (key[1] if key else "")
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle(tr("func.unsaved_title"))
-        box.setText(tr("func.unsaved_text", name=name or "—"))
-        box.setStandardButtons(
-            QMessageBox.StandardButton.Save
-            | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel
-        )
-        box.setDefaultButton(QMessageBox.StandardButton.Save)
-        for button, text in (
-            (QMessageBox.StandardButton.Save, "func.unsaved_save"),
-            (QMessageBox.StandardButton.Discard, "func.unsaved_discard"),
-            (QMessageBox.StandardButton.Cancel, "func.unsaved_keep"),
-        ):
-            box.button(button).setText(tr(text))
-        answer = box.exec()
-        if answer == QMessageBox.StandardButton.Save:
-            return "save"
-        if answer == QMessageBox.StandardButton.Discard:
-            return "discard"
-        return "cancel"
+        return ask_unsaved(self, self.language, name or "—")
 
     def confirm_leave(self) -> bool:
         """Before the open card is left: save or discard its edits, or stay.
@@ -727,9 +711,7 @@ class CustomFunctionPanel(QWidget):
 
         if not self.confirm_leave():
             return
-        mode, name, note_zh, note_en, code_zh, code_en = _STARTERS[starter]
-        english = self.language.language == "en"
-        self._new_draft = (mode, name, note_en if english else note_zh, code_en if english else code_zh)
+        self._new_draft = _STARTERS[starter]
         self.search_edit.clear()
         self.category_combo.setCurrentIndex(0)
         self.expanded_key = None
@@ -891,6 +873,8 @@ class CustomFunctionPanel(QWidget):
 
     @Slot()
     def _choose_import(self) -> None:
+        if not self.confirm_leave():
+            return
         tr = self.language.tr
         path, _filter = QFileDialog.getOpenFileName(self, tr("func.import"), "", "JSON (*.json)")
         if not path:
@@ -966,7 +950,10 @@ class CustomFunctionPanel(QWidget):
             )
         call = f"{function.name}({text})"
         try:
-            result = function.function(*values)
+            result = run_with_time_limit(lambda: function.function(*values), TRIAL_SECONDS)
+        except PythonRunCancelled:
+            self._show_trial(tr("func.trial_stopped", call=call, seconds=TRIAL_SECONDS), error=True)
+            return False
         except Exception as exc:  # noqa: BLE001 - user code
             self._show_trial(f"{call} → {type(exc).__name__}: {exc}", error=True)
             return False

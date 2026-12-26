@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from gui_qt.independent_windows import make_independent
 from gui_qt.i18n import LanguageController
-from gui_qt.theme import set_button_role
+from gui_qt.theme import configure_data_grid, set_button_role
 
 
 class QtRunningCommandsDialog(QDialog):
@@ -62,6 +62,7 @@ class QtRunningCommandsDialog(QDialog):
         layout.addWidget(self.intro_label)
 
         self.table = QTableWidget(0, self.COLUMN_COUNT, self)
+        configure_data_grid(self.table, row_height=32)
         self.table.setObjectName("runningCommandsTable")
         self.table.setHorizontalHeaderLabels(
             [

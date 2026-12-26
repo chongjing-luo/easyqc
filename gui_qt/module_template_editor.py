@@ -27,6 +27,7 @@ from gui_qt.module_score_table import (
     default_score_row,
     move_score_row,
     score_options_text,
+    set_up_score_columns,
     sync_score_table_height,
     update_score_move_actions,
 )
@@ -93,7 +94,8 @@ class QtModuleTemplateEditor(QWidget):
         scores_layout = QVBoxLayout(self.scores_group)
         scores_layout.setSpacing(CONTROL_SPACING)
         self.score_table = QTableWidget(0, 2, self.scores_group)
-        self.score_table.horizontalHeader().setStretchLastSection(True)
+        self.score_table.horizontalHeader().setDefaultSectionSize(150)
+        set_up_score_columns(self.score_table)
         self.score_table.verticalHeader().hide()
         self.score_table.setAlternatingRowColors(True)
         scores_layout.addWidget(self.score_table)
@@ -120,10 +122,6 @@ class QtModuleTemplateEditor(QWidget):
         self.viewer_group = QGroupBox(self)
         viewer_layout = QVBoxLayout(self.viewer_group)
         viewer_layout.setSpacing(CONTROL_SPACING)
-        self.module_command_hint = QLabel(self.viewer_group)
-        self.module_command_hint.setWordWrap(True)
-        self.module_command_hint.setProperty("role", "secondary")
-        viewer_layout.addWidget(self.module_command_hint)
         self.command_editor = ModuleCommandGroupsEditor(
             self.language,
             self.viewer_group,
@@ -209,7 +207,7 @@ class QtModuleTemplateEditor(QWidget):
     def clear(self) -> None:
         """Install one blank baseline for creating a template."""
 
-        # New templates close earlier viewers by default (Patterns R2-10e).
+        # New templates close earlier viewers by default.
         self.load_module(QCModule(name="", label="", control=True))
         self._append_score_row(default_score_row(self.language))
 
@@ -346,7 +344,7 @@ class QtModuleTemplateEditor(QWidget):
         self.module_rater.setPlaceholderText(tr("cross.module_rater_placeholder"))
         self.scores_group.setTitle(tr("cross.scores"))
         self.score_table.setHorizontalHeaderLabels(
-            [tr("cross.score_label"), tr("cross.score_values")]
+            [tr("cross.score_label"), tr("cross.score_values"), tr("score.type")]
         )
         self.add_score_button.setText(tr("cross.add_score"))
         self.remove_score_button.setText(tr("cross.remove_score"))
@@ -361,7 +359,6 @@ class QtModuleTemplateEditor(QWidget):
         self.tags_group.setTitle(tr("cross.tags"))
         self.tag_editor.retranslate_ui()
         self.viewer_group.setTitle(tr("cross.viewer"))
-        self.module_command_hint.setText(tr("cross.command_groups_hint"))
         self.command_editor.retranslate_ui()
         self.module_control.setText(tr("cross.viewer_control"))
         self.module_control.setToolTip(tr("cross.viewer_control_tooltip"))

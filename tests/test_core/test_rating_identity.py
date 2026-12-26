@@ -112,11 +112,11 @@ def test_rating_identity_rejects_reserved_observation_rater_case_insensitively()
 
 
 def test_filename_round_trip_preserves_hyphens_in_easyqcid() -> None:
-    identity = RatingIdentity("AnatAll", "rater_1", "SUB0001_01-anat-v2")
+    identity = RatingIdentity("AnatAll", "rater_1", "STUDYAB0001_01-anat-v2")
 
     filename = build_rating_filename(identity)
 
-    assert filename == "AnatAll-rater_1-SUB0001_01-anat-v2.json"
+    assert filename == "AnatAll-rater_1-STUDYAB0001_01-anat-v2.json"
     assert parse_rating_filename(filename) == identity
 
 

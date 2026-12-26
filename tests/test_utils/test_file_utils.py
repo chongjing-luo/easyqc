@@ -77,7 +77,6 @@ def test_safe_json_load_reads_json(tmp_path) -> None:
         pytest.param(b"", id="empty"),
         pytest.param(b'{"schema_version": 3, "qcmodu', id="truncated"),
         pytest.param("不是 JSON".encode("utf-8"), id="not-json"),
-        pytest.param(b'\xef\xbb\xbf{"a": 1}', id="utf-8-bom"),
     ],
 )
 def test_safe_json_load_names_the_file_when_the_json_is_broken(tmp_path, content) -> None:

@@ -8,9 +8,10 @@ import pandas as pd
 import pytest
 from shiboken6 import isValid
 from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QDesktopServices, QFontDatabase
+from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -27,17 +28,23 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
+from core.code_executor import default_command_mode
 from core.configuration_service import ConfigurationError, ConfigurationService
 from core.event_bus import EventType
+from core.module_order import shuffled
 from core.project_service import ProjectService
 from core.project_template_service import ProjectTemplateService
 from core.table_service import TableService
 from core.template_service import TemplateService
 from gui_qt import project_config_workspace as workspace_module
+from gui_qt.field_help import field_help_text
+from gui_qt.theme import PALETTE
 from gui_qt.i18n import LanguageController
 from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.template_copy_dialogs import ModuleTemplateCopyDialog
+from gui_qt.theme import apply_easyqc_theme
 from models.qcmodule import CommandGroup, QCModule, Score, Tag
+from tests.test_gui_qt.test_command_debug_dialog import choose_mode
 from tests.test_gui_qt.test_module_score_table import (
     never_expand_a_mistyped_count,
 )
@@ -45,6 +52,7 @@ from models.table_view_state import (
     FilterCondition,
     FilterExpression,
     FilterGroup,
+    SortRule,
     filter_expression_to_json_object,
 )
 
@@ -152,7 +160,6 @@ def test_project_list_header_owns_right_side_create_import_actions_and_read_only
     assert workspace.load_project_button.isVisible()
     assert workspace.project_name_preview.isReadOnly()
     assert workspace.project_path_preview.isReadOnly()
-    assert workspace.project_state_preview.isReadOnly()
     assert workspace.project_path_preview.text() == str(config.current_project.path)
     opened_directories = []
     monkeypatch.setattr(
@@ -285,7 +292,7 @@ def test_qt_constant_form_commits_and_surfaces_column_collision(qtbot, tmp_path)
     workspace.constant_name.setText("site")
     workspace.constant_value.setText("bad")
     qtbot.mouseClick(workspace.save_constant_button, Qt.LeftButton)
-    assert "column" in workspace.error_text.lower()
+    assert workspace.error_text == "常量与名单中的列重名: site"
     assert "site" not in config.constants()
 
 
@@ -339,9 +346,12 @@ def test_qt_constant_search_filters_visible_rows_without_mutating_values(
 
 
 def test_constants_table_stretches_values_and_right_aligns_compact_actions(
+    qapp,
     qtbot,
     tmp_path,
 ) -> None:
+    # The width of the actions follows the buttons as the theme draws them.
+    apply_easyqc_theme(qapp)
     workspace, config = _workspace(qtbot, tmp_path)
     long_path = "/含 空格/中文项目路径/" + "深层目录/" * 20 + "subjects.csv"
     config.set_constant("DATA_ROOT", long_path)
@@ -361,7 +371,10 @@ def test_constants_table_stretches_values_and_right_aligns_compact_actions(
 
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
     assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.Stretch
-    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.ResizeToContents
+    # Its width follows the buttons' texts: none of them is cut off.
+    assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.Fixed
+    for button in (edit_button, template_button, delete_button):
+        assert button.width() >= button.minimumSizeHint().width()
     assert not header.stretchLastSection()
     assert action_layout.getContentsMargins() == (0, 0, 0, 0)
     assert action_layout.spacing() == 4
@@ -374,6 +387,13 @@ def test_constants_table_stretches_values_and_right_aligns_compact_actions(
     assert edit_button.isVisibleTo(actions)
     assert delete_button.isVisibleTo(actions)
     assert table.item(row, 1).toolTip() == long_path
+    # With a wider font (Windows) 480 px leaves the value column narrower than
+    # the name column, so widen the window until it has more.
+    for width in (480, 640, 800, 1000):
+        workspace.resize(width, 520)
+        qtbot.wait(50)
+        if table.columnWidth(1) > table.columnWidth(0):
+            break
     assert table.columnWidth(1) > table.columnWidth(0)
     assert table.columnWidth(2) < table.viewport().width()
     assert (
@@ -636,9 +656,7 @@ def test_module_filter_section_prepares_complete_list_profiles_off_gui_thread(
     assert workspace.module_filter_title.text() == "质控名单"
     assert workspace.set_module_filter_button.text() == "设置筛选"
     assert workspace.clear_module_filter_button.text() == "清除筛选"
-    assert workspace.view_master_list_button.text() == "查看总名单"
-    assert workspace.view_filtered_list_button.text() == "查看筛选名单"
-    assert not workspace.view_master_list_button.isEnabled()
+    assert workspace.view_filtered_list_button.text() == "查看名单"
     assert not workspace.view_filtered_list_button.isEnabled()
     assert worker_threads == [worker_threads[0]]
     assert worker_threads[0] != gui_thread
@@ -653,28 +671,21 @@ def test_module_filter_section_prepares_complete_list_profiles_off_gui_thread(
         "easyqcid",
         "site",
     )
-    assert workspace.view_master_list_button.isEnabled()
     assert workspace.view_filtered_list_button.isEnabled()
 
-    qtbot.mouseClick(workspace.view_master_list_button, Qt.LeftButton)
-    master_dialog = workspace._module_list_preview_dialogs[-1]
     qtbot.mouseClick(workspace.view_filtered_list_button, Qt.LeftButton)
     filtered_dialog = workspace._module_list_preview_dialogs[-1]
 
     assert worker_threads == [worker_threads[0]]
-    assert master_dialog.table_workspace.service is prepared_services[0]
     assert filtered_dialog.table_workspace.service is prepared_services[0]
-    assert master_dialog.table_workspace.applied_state.effective_filter == FilterExpression()
     assert filtered_dialog.table_workspace.applied_state.effective_filter == _expression()
-    assert master_dialog.table_workspace.result.matched_total == 3
     assert filtered_dialog.table_workspace.result.matched_total == 2
 
     dialog_count = len(workspace._module_list_preview_dialogs)
     workspace._module_filter_revision += 1
     workspace._update_module_filter_action_state()
-    assert not workspace.view_master_list_button.isEnabled()
     assert not workspace.view_filtered_list_button.isEnabled()
-    assert workspace._open_module_list_preview(False) is None
+    assert workspace._open_module_list_preview() is None
     assert len(workspace._module_list_preview_dialogs) == dialog_count
     assert "失效" in workspace.error_text
 
@@ -767,13 +778,9 @@ def test_module_filter_slot_reads_profiles_prepared_by_the_worker(
         assert workspace.module_filter_summary.text() == "已筛选：2 条"
     else:
         assert workspace.module_filter_summary.text() == "兼容性错误：旧版筛选不可用"
-    assert workspace.view_master_list_button.isEnabled()
     assert workspace.view_filtered_list_button.isEnabled() == (
         legacy_select_filter is None
     )
-    qtbot.mouseClick(workspace.view_master_list_button, Qt.LeftButton)
-    master_dialog = workspace._module_list_preview_dialogs[-1]
-    assert master_dialog.table_workspace.result.matched_total == 3
     if legacy_select_filter is None:
         qtbot.mouseClick(workspace.view_filtered_list_button, Qt.LeftButton)
         filtered_dialog = workspace._module_list_preview_dialogs[-1]
@@ -1033,13 +1040,8 @@ def test_unsupported_legacy_module_filter_is_visible_replaceable_and_clearable(
     assert "select_filter" in workspace.module_filter_error_label.text()
     assert workspace.module_filter_error_label.isVisibleTo(workspace)
     assert workspace.clear_module_filter_button.isEnabled()
-    assert workspace.view_master_list_button.isEnabled()
     assert not workspace.view_filtered_list_button.isEnabled()
-    master_dialog = workspace._open_module_list_preview(False)
-    assert master_dialog is not None
-    assert master_dialog.table_workspace.service is workspace._module_list_preview.service
-    assert master_dialog.table_workspace.result.matched_total == 2
-    assert workspace._open_module_list_preview(True) is None
+    assert workspace._open_module_list_preview() is None
     assert "失效" in workspace.error_text
 
     qtbot.mouseClick(workspace.set_module_filter_button, Qt.LeftButton)
@@ -1110,7 +1112,6 @@ def test_stale_module_filter_preview_cannot_replace_new_selection_summary(
     assert workspace.module_filter_summary.text() == "全部名单"
     assert workspace._module_list_preview.module_name == "FuncQC"
     assert workspace._module_list_preview.revision == workspace._module_filter_revision
-    assert workspace.view_master_list_button.isEnabled()
     assert workspace.view_filtered_list_button.isEnabled()
 
     save_started = Event()
@@ -1157,6 +1158,20 @@ def test_module_list_header_owns_right_side_new_import_and_each_row_launches_exa
     workspace.resize(640, 560)
     workspace.show()
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    # Qt hides toolbar items that do not fit behind the toolbar's "»" button.
+    # With a wider font (Windows) 640 px is not enough for the module list
+    # toolbar, so widen the window until every button is shown.
+    for width in (640, 800, 1000, 1400):
+        workspace.resize(width, 560)
+        qtbot.wait(50)
+        if all(
+            button.isVisible()
+            for button in (
+                workspace.new_module_button,
+                workspace.import_module_button,
+            )
+        ):
+            break
 
     header_layout = workspace.module_list_header.layout()
     assert header_layout.indexOf(workspace.module_list_title) >= 0
@@ -1384,7 +1399,7 @@ def test_module_actions_follow_selection_after_new_module_form(
     tmp_path,
     monkeypatch,
 ) -> None:
-    """Patterns R2-10(d): Delete Module must never be a silent no-op."""
+    """Delete Module must never be a silent no-op."""
 
     workspace, config = _workspace(qtbot, tmp_path)
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
@@ -1499,11 +1514,11 @@ def test_module_save_as_new_keeps_original_and_appends_copy(
     # 改成了与其它模块相同的名字：明确报错，模块数量不变
     workspace.module_name.setText("example")
     workspace._save_module_form_as_new()
-    assert "Module already exists: example" in workspace.error_label.text()
+    assert "模块已存在: example" in workspace.error_label.text()
     assert len(config.modules()) == 4
 
 
-def test_module_execution_mode_radios_roundtrip_interper(
+def test_module_execution_mode_roundtrips_interper(
     qtbot,
     tmp_path,
     monkeypatch,
@@ -1516,21 +1531,20 @@ def test_module_execution_mode_radios_roundtrip_interper(
     workspace._prepare_new_module()
     editor = workspace.command_editor
     card = editor.cards[0]
-    assert card.values() == ("", "direct")
-    assert card.mode_label.text() == "直接执行"
+    assert card.values() == ("", default_command_mode())
 
     workspace.module_name.setText("ShellQC")
     workspace.module_label.setText("Shell QC")
     # 命令和执行方式在调试窗口里改，「应用并保存模块」写回这一行并保存；保存后表单重载，行重建
     qtbot.mouseClick(card.debug_button, Qt.LeftButton)
     dialog = editor.debug_window(card)
-    assert dialog is not None and dialog.direct_radio.isChecked()
+    assert dialog is not None and dialog.mode_combo.currentData() == default_command_mode()
     dialog.code_edit.setPlainText("viewer {image} | report")
-    dialog.shell_radio.click()
+    choose_mode(dialog, "shell")
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
     assert editor.debug_window() is None
     assert editor.cards[0].values() == ("viewer {image} | report", "shell")
-    assert editor.cards[0].mode_label.text() == "Shell"
+    assert editor.cards[0].mode_label.text() == editor.language.tr("cross.command_mode_shell")
     qtbot.mouseClick(workspace.save_module_button, Qt.LeftButton)
 
     stored = next(m for m in config.modules() if m.name == "ShellQC")
@@ -1540,7 +1554,7 @@ def test_module_execution_mode_radios_roundtrip_interper(
 
     baseline = workspace._module_form_signature()
     dialog = editor.open_debug(editor.cards[0])
-    dialog.direct_radio.click()
+    choose_mode(dialog, "direct")
     # 未加引号的 | 在直接模式下会被保存校验拦截，切直接时换成干净命令
     dialog.code_edit.setPlainText("viewer {image}")
     dialog.apply()
@@ -1601,7 +1615,7 @@ def test_module_command_groups_split_legacy_and_save_mixed_modes(
     assert len(editor.cards) == 2
     dialog = editor.debug_window()
     dialog.code_edit.setPlainText("open ${report}")
-    dialog.shell_radio.click()
+    choose_mode(dialog, "shell")
     dialog.apply()
     assert len(editor.cards) == 3
     qtbot.mouseClick(workspace.save_module_button, Qt.LeftButton)
@@ -1667,6 +1681,19 @@ def test_key_toolbars_keep_actions_visible_with_wide_native_buttons(
 
     assert workspace.new_project_button.isVisible()
     assert workspace.import_project_button.isVisible()
+    # The module list toolbar holds two buttons of 144 px here: widen the
+    # window until it has room for them.
+    for width in (640, 800, 1000, 1400):
+        workspace.resize(width, 560)
+        qtbot.wait(50)
+        if all(
+            button.isVisible()
+            for button in (
+                workspace.new_module_button,
+                workspace.import_module_button,
+            )
+        ):
+            break
     assert workspace.new_module_button.isVisible()
     assert workspace.import_module_button.isVisible()
 
@@ -2424,7 +2451,7 @@ def test_module_filter_with_custom_function_asks_before_saving(
 
 
 def test_new_module_closes_previous_viewers_by_default(qtbot, tmp_path) -> None:
-    """Patterns R2-10(e): viewer windows must not pile up by default."""
+    """Viewer windows must not pile up by default."""
 
     workspace, config = _workspace(qtbot, tmp_path)
     assert config.modules()[0].control is True
@@ -2499,7 +2526,7 @@ def test_same_project_refresh_keeps_unsaved_module_edits(qtbot, tmp_path) -> Non
 def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     workspace, _config = _workspace(qtbot, tmp_path)
     workspace.resize(640, 520)
@@ -2509,19 +2536,10 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     workspace.module_list.setCurrentRow(0)
     edited = _edit_module_form(workspace)
     assert workspace._module_form_signature() != workspace._module_form_baseline
-    questions: list[tuple] = []
 
-    def refuse(*args, **kwargs):
-        questions.append(args)
-        return QMessageBox.No
-
-    monkeypatch.setattr(QMessageBox, "question", refuse)
-
-    # "否": the edited module stays selected and nothing is lost.
+    # "继续编辑": the edited module stays selected and nothing is lost.
     workspace.module_list.setCurrentRow(1)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模块修改并切换到所选模块？"
+    assert unsaved_question.asked == ["example 的修改还没有保存。要保存吗？"]
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
     assert _module_form_values(workspace) == edited
     assert workspace.has_unsaved_module_edits()
@@ -2536,7 +2554,7 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
         Qt.LeftButton,
         pos=QPoint(target.left() + 12, target.center().y()),
     )
-    assert len(questions) == 2
+    assert len(unsaved_question.asked) == 2
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
     assert workspace.module_list.currentRow() == 0
     assert workspace.module_list.selectedItems() == [workspace.module_list.item(0)]
@@ -2545,18 +2563,14 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     # So is moving down with the keyboard.
     workspace.module_list.setFocus()
     qtbot.keyClick(workspace.module_list, Qt.Key_Down)
-    assert len(questions) == 3
+    assert len(unsaved_question.asked) == 3
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
     assert workspace.module_list.currentRow() == 0
     assert workspace.module_list.selectedItems() == [workspace.module_list.item(0)]
     assert _module_form_values(workspace) == edited
 
-    # "放弃": the switch goes through and the form shows the other module.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the switch goes through and the form shows the other module.
+    unsaved_question.answer = "discard"
     workspace.module_list.setCurrentRow(1)
     assert workspace.module_list.currentRow() == 1
     assert workspace._selected_module_name == "FuncQC"
@@ -2564,19 +2578,143 @@ def test_selecting_another_module_asks_before_unsaved_edits_are_dropped(
     assert not workspace.has_unsaved_module_edits()
 
 
-def test_saving_or_discarding_clears_the_gate_and_a_clean_form_switches_freely(
+def test_saving_from_the_question_stores_the_edits_and_shows_the_chosen_module(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    workspace.resize(640, 520)
+    workspace.show()
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    assert workspace.add_module("FuncQC", "功能质控")
+    workspace.module_list.setCurrentRow(0)
+    _edit_module_form(workspace)
+    # A new name too: the list is rebuilt and the chosen module found again.
+    workspace.module_name.setText("renamed")
+    unsaved_question.answer = "save"
+
+    target = workspace.module_list.visualItemRect(workspace.module_list.item(1))
+    qtbot.mouseClick(
+        workspace.module_list.viewport(),
+        Qt.LeftButton,
+        pos=QPoint(target.left() + 12, target.center().y()),
+    )
+
+    qtbot.waitUntil(lambda: workspace._selected_module_name == "FuncQC")
+    assert len(unsaved_question.asked) == 1
+    assert [(module.name, module.label) for module in config.modules()] == [
+        ("renamed", "未保存的模块标签"),
+        ("FuncQC", "功能质控"),
+    ]
+    assert workspace.module_label.text() == "功能质控"
+    assert not workspace.has_unsaved_module_edits()
+    assert _selected_module_rows(workspace) == [1]
+
+
+def test_a_failed_save_from_the_question_stays_on_the_edited_module(
+    qtbot,
+    tmp_path,
+    unsaved_question,
 ) -> None:
     workspace, config = _workspace(qtbot, tmp_path)
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
     assert workspace.add_module("FuncQC", "功能质控")
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: pytest.fail("a clean module form must not ask"),
+    workspace.module_list.setCurrentRow(0)
+    before = config.modules()
+    workspace.module_name.setText("FuncQC")
+    edited = _module_form_values(workspace)
+    unsaved_question.answer = "save"
+
+    workspace.module_list.setCurrentRow(1)
+
+    qtbot.waitUntil(lambda: workspace.module_list.currentRow() == 0)
+    assert workspace.error_label.text() == "模块名重复"
+    assert config.modules() == before
+    assert _module_form_values(workspace) == edited
+    assert workspace._selected_module_name == "example"
+
+    # Creating a module instead is refused the same way.
+    workspace.new_module_button.click()
+    assert _module_form_values(workspace) == edited
+    assert workspace._selected_module_name == "example"
+
+    # Once the edits are dropped, their error does not stay on the next module.
+    unsaved_question.answer = "discard"
+    workspace.module_list.setCurrentRow(1)
+    assert workspace._selected_module_name == "FuncQC"
+    assert workspace.error_label.text() == ""
+
+
+def test_new_module_button_asks_before_unsaved_edits_are_dropped(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    edited = _edit_module_form(workspace)
+
+    workspace.new_module_button.click()
+    assert unsaved_question.asked == ["example 的修改还没有保存。要保存吗？"]
+    assert _module_form_values(workspace) == edited
+    assert workspace._selected_module_name == "example"
+
+    unsaved_question.answer = "save"
+    workspace.new_module_button.click()
+    assert config.modules()[0].label == "未保存的模块标签"
+    assert workspace._selected_module_name is None
+    assert workspace.module_name.text() == ""
+
+    # The refresh that follows a save leaves the empty form: what is typed
+    # next must not end up in another module.
+    workspace.refresh(config.snapshot())
+    assert workspace._selected_module_name is None
+    assert workspace.module_name.text() == ""
+    assert _selected_module_rows(workspace) == []
+    workspace.new_module_button.click()
+    assert len(unsaved_question.asked) == 2
+
+
+@pytest.mark.parametrize("answer", ["save", "discard", "cancel"])
+def test_starting_qc_asks_about_unsaved_edits_first(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+    answer: str,
+) -> None:
+    launched: list[tuple[str, str]] = []
+    workspace, config = _workspace(
+        qtbot,
+        tmp_path,
+        module_launcher=lambda name: launched.append((name, config.modules()[0].label)) or True,
     )
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    stored = config.modules()[0].label
+    edited = _edit_module_form(workspace)
+    unsaved_question.answer = answer
+
+    workspace.module_start_buttons["example"].click()
+
+    assert len(unsaved_question.asked) == 1
+    if answer == "cancel":
+        assert launched == []
+        assert _module_form_values(workspace) == edited
+        return
+    expected = "未保存的模块标签" if answer == "save" else stored
+    assert launched == [("example", expected)]
+    assert workspace.module_label.text() == expected
+    assert not workspace.has_unsaved_module_edits()
+
+
+def test_saving_or_discarding_clears_the_gate_and_a_clean_form_switches_freely(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    assert workspace.add_module("FuncQC", "功能质控")
 
     # Clean form: rows switch and a refresh reloads the stored module, as before.
     workspace.module_list.setCurrentRow(1)
@@ -2606,6 +2744,7 @@ def test_saving_or_discarding_clears_the_gate_and_a_clean_form_switches_freely(
 
     workspace.module_list.setCurrentRow(1)
     assert workspace._selected_module_name == "FuncQC"
+    assert unsaved_question.asked == []
 
 
 # ---- N-4a (R3, T20): the remaining gaps of the dirty-form gate -------------
@@ -2651,28 +2790,19 @@ def _importable_project_dir(tmp_path) -> Path:
 def test_new_module_input_asks_before_another_module_is_selected(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     workspace, _config = _workspace(qtbot, tmp_path)
     workspace.resize(640, 520)
     workspace.show()
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
     assert workspace.add_module("FuncQC", "功能质控")
-    questions: list[tuple] = []
-
-    def refuse(*args, **kwargs):
-        questions.append(args)
-        return QMessageBox.No
-
-    # Installed before anything can ask: a failed assertion must not leave a
-    # real dialog behind when pytest-qt closes the widgets.
-    monkeypatch.setattr(QMessageBox, "question", refuse)
 
     # A pristine new-module form has nothing to lose: rows switch without asking.
     workspace._prepare_new_module()
     assert not workspace.has_unsaved_module_edits()
     workspace.module_list.setCurrentRow(1)
-    assert questions == []
+    assert unsaved_question.asked == []
     assert workspace._selected_module_name == "FuncQC"
 
     typed = _type_new_module_name(workspace)
@@ -2680,11 +2810,9 @@ def test_new_module_input_asks_before_another_module_is_selected(
     assert workspace._selected_module_name is None
     assert workspace.module_list.currentRow() == -1
 
-    # "否": the input stays and the list selects no module.
+    # "继续编辑": the input stays and the list selects no module.
     workspace.module_list.setCurrentRow(0)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模块修改并切换到所选模块？"
+    assert unsaved_question.asked == ["DraftQC 的修改还没有保存。要保存吗？"]
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == -1)
     assert _module_form_values(workspace) == typed
     assert workspace.has_unsaved_module_edits()
@@ -2698,18 +2826,14 @@ def test_new_module_input_asks_before_another_module_is_selected(
         Qt.LeftButton,
         pos=QPoint(target.left() + 12, target.center().y()),
     )
-    assert len(questions) == 2
+    assert len(unsaved_question.asked) == 2
     qtbot.waitUntil(lambda: workspace.module_list.currentRow() == -1)
     assert _module_form_values(workspace) == typed
     assert workspace.has_unsaved_module_edits()
     assert _selected_module_rows(workspace) == []
 
-    # "放弃": the switch goes through and the form shows that module.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the switch goes through and the form shows that module.
+    unsaved_question.answer = "discard"
     workspace.module_list.setCurrentRow(1)
     assert workspace.module_list.currentRow() == 1
     assert workspace._selected_module_name == "FuncQC"
@@ -2738,14 +2862,15 @@ def test_new_module_input_survives_a_same_project_refresh(
     assert _module_form_values(workspace) == typed
     assert workspace.has_unsaved_module_edits()
 
-    # A clean new-module form has nothing to keep: the refresh shows the
-    # stored modules again, as before.
+    # The form stays while it is still empty too: another module must not
+    # take its place just before the person types.
     workspace.discard_module_button.click()
     assert not workspace.has_unsaved_module_edits()
     workspace.refresh(config.snapshot())
     assert not workspace.has_unsaved_module_edits()
-    assert workspace._selected_module_name == "example"
-    assert workspace.module_list.currentRow() == 0
+    assert workspace._selected_module_name is None
+    assert workspace.module_name.text() == ""
+    assert workspace.module_list.currentRow() == -1
 
 
 def test_refresh_and_move_keep_unsaved_module_edits_and_rebuild_the_list(
@@ -2859,7 +2984,7 @@ def test_importing_a_module_file_keeps_unsaved_module_edits_and_adds_the_row(
 
 _DIRECT_SHELL_WARNING = (
     "直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，"
-    "或切换为 Shell 解释器（该字符放入引号内可作普通字符）"
+    "或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）"
 )
 _DIRECT_SHELL_COMMAND = 'printf "%s\\n" "${easyqcid}"; echo "${site}"'
 
@@ -3750,7 +3875,7 @@ def test_debug_apply_and_save_creates_a_new_module_like_save_module(
     # 「添加命令组」的调试窗口：应用后才加行
     dialog = editor.open_new_group_debug()
     dialog.code_edit.setPlainText("open ${report}")
-    dialog.shell_radio.click()
+    choose_mode(dialog, "shell")
     results, closes = _ends_of(dialog)
 
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
@@ -3792,7 +3917,7 @@ def test_debug_apply_and_save_keeps_the_window_while_the_form_is_invalid(
     assert dialog.code_edit.toPlainText() == "viewer --edited {image}"
     assert "第 1 行" in workspace.error_label.text()
     assert "“5-1”" in workspace.error_label.text()
-    assert editor.groups() == (("viewer --edited {image}", "direct"),)
+    assert editor.groups() == (("viewer --edited {image}", default_command_mode()),)
     assert workspace.has_unsaved_module_edits()
     assert results == []
 
@@ -3801,7 +3926,7 @@ def test_debug_apply_and_save_keeps_the_window_while_the_form_is_invalid(
     qtbot.mouseClick(dialog.apply_button, Qt.LeftButton)
 
     assert _commands(next(m for m in config.modules() if m.name == name)) == [
-        ("viewer --edited {image}", "direct")
+        ("viewer --edited {image}", default_command_mode())
     ]
     assert _stored_scores(config, name) == [
         ("1-5", "1,2,3,4,5", ["1", "2", "3", "4", "5"])
@@ -3824,7 +3949,7 @@ def test_debug_apply_and_save_saves_nothing_while_the_shell_syntax_warning_is_ca
     stored_before = _stored_module(config, name)
     editor = workspace.command_editor
     dialog = editor.open_debug(editor.cards[0])
-    assert editor.cards[0].values()[1] == "direct"
+    choose_mode(dialog, "direct")
     dialog.code_edit.setPlainText("viewer {image} | report")
     results, _closes = _ends_of(dialog)
     questions = []
@@ -3884,7 +4009,7 @@ def test_debug_cancel_still_asks_before_dropping_edits_and_saves_nothing(
     assert len(questions) == 1
     assert editor.debug_window() is dialog and dialog.isVisible()
     assert dialog.code_edit.toPlainText() == "viewer {image}"
-    assert editor.groups() == (("", "direct"),)
+    assert editor.groups() == (("", default_command_mode()),)
     assert _stored_module(config, name) == stored_before
     assert results == []
 
@@ -3898,7 +4023,7 @@ def test_debug_cancel_still_asks_before_dropping_edits_and_saves_nothing(
 
     assert editor.debug_window() is None
     assert results == [QDialog.DialogCode.Rejected]
-    assert editor.groups() == (("", "direct"),)
+    assert editor.groups() == (("", default_command_mode()),)
     assert _stored_module(config, name) == stored_before
     assert not workspace.has_unsaved_module_edits()
 
@@ -3977,3 +4102,504 @@ def test_module_filter_and_command_debugger_read_associated_columns(
     config.create_project("OTHER", tmp_path / "other")
     workspace.refresh(_plain_configuration_snapshot(config, "OTHER", subjects))
     assert "restscore" not in workspace._module_filter_subjects.columns
+
+
+def test_a_refresh_keeps_showing_and_editing_the_text_of_a_constant(qtbot, tmp_path) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    config.set_constant("data_dir", "{project_dir}/../data")
+    workspace.refresh(config.snapshot())
+    table = workspace.constants_table
+
+    # The built-in folder is no constant of the project, so it has no row.
+    assert [table.item(row, 0).text() for row in range(table.rowCount())] == ["data_dir"]
+    assert table.item(0, 1).text() == "{project_dir}/../data"
+    assert table.item(0, 3).text().endswith("data")
+
+    # Saving what the form was filled with changes nothing.
+    workspace._edit_constant_row(0, 0)
+    workspace.save_constant_button.click()
+    assert config.constants() == {"data_dir": "{project_dir}/../data"}
+
+
+def test_a_single_cell_of_the_constants_table_can_be_copied(qtbot, tmp_path) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    config.set_constant("data_dir", "/data")
+    config.set_constant("viewer", '"{data_dir}/my tools/view" --title "T1"')
+    workspace._refresh_constants()
+    workspace.tabs.setCurrentWidget(workspace.constants_tab)
+    workspace.resize(1100, 700)
+    workspace.show()
+    workspace.activateWindow()
+    table = workspace.constants_table
+    table.setFocus()
+    qtbot.waitUntil(table.hasFocus)
+    row = _constant_row(workspace, "viewer")
+    clipboard = QApplication.clipboard()
+
+    def click(row: int, column: int, modifier=Qt.NoModifier) -> None:
+        spot = table.visualItemRect(table.item(row, column)).center()
+        qtbot.mouseClick(table.viewport(), Qt.LeftButton, modifier, spot)
+
+    for column, text in (
+        (0, "viewer"),
+        (1, '"{data_dir}/my tools/view" --title "T1"'),
+        (3, '"/data/my tools/view" --title "T1"'),
+    ):
+        click(row, column)
+        assert [(index.row(), index.column()) for index in table.selectedIndexes()] == [
+            (row, column)
+        ]
+        clipboard.setText("before")
+        qtbot.keyClick(table, Qt.Key_C, Qt.ControlModifier)
+        assert clipboard.text() == text
+
+    # Everything: names and values, nothing for the column of buttons.
+    table.selectAll()
+    qtbot.keyClick(table, Qt.Key_C, Qt.ControlModifier)
+    assert [line.count("\t") for line in clipboard.text().split("\n")] == [2, 2]
+
+    # The menu copies the cell under the mouse; a double click still edits.
+    table.clearSelection()
+    spot = table.visualItemRect(table.item(row, 0)).center()
+    table.customContextMenuRequested.emit(spot)
+    menu = workspace.active_constants_context_menu
+    assert [action.text() for action in menu.actions()] == ["复制"]
+    menu.actions()[0].trigger()
+    menu.close()
+    assert clipboard.text() == "viewer"
+    click(row, 0)
+    qtbot.mouseDClick(table.viewport(), Qt.LeftButton, Qt.NoModifier, spot)
+    assert workspace.constant_name.text() == "viewer"
+
+
+def _drag_row_number(qtbot, table, row: int, target_y: int, *, hold: int = 0) -> int:
+    header = table.verticalHeader()
+    port = header.viewport()
+    start = header.sectionViewportPosition(row) + header.sectionSize(row) // 2
+    qtbot.mousePress(port, Qt.LeftButton, Qt.NoModifier, QPoint(8, start))
+    step = 4 if target_y > start else -4
+    for y in [*range(start, target_y, step), target_y]:
+        qtbot.mouseMove(port, QPoint(8, y))
+        QApplication.processEvents()
+    if hold:
+        qtbot.wait(hold)
+    # The line on the table shows where the row lands.
+    promised = header.drop_row(target_y)
+    assert header.drop_line.isVisible()
+    qtbot.mouseRelease(port, Qt.LeftButton, Qt.NoModifier, QPoint(8, target_y))
+    QApplication.processEvents()
+    assert not header.drop_line.isVisible()
+    return promised
+
+
+def test_constants_are_reordered_by_dragging_the_row_numbers(qtbot, tmp_path) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    names = [f"c{number:02d}" for number in range(30)]
+    for name in names:
+        config.set_constant(name, f"/{name}")
+    workspace._refresh_constants()
+    workspace.tabs.setCurrentWidget(workspace.constants_tab)
+    workspace.resize(1100, 800)
+    workspace.show()
+    qtbot.waitExposed(workspace)
+    table = workspace.constants_table
+    header = table.verticalHeader()
+
+    def shown() -> list[str]:
+        assert [header.logicalIndex(row) for row in range(table.rowCount())] == list(
+            range(table.rowCount())
+        )
+        return [table.item(row, 0).text() for row in range(table.rowCount())]
+
+    # The third row to the top, buttons and all.
+    _drag_row_number(qtbot, table, 2, 4)
+    names.insert(0, names.pop(2))
+    qtbot.waitUntil(lambda: list(config.constants()) == names)
+    assert shown() == names
+    assert {index.row() for index in table.selectedIndexes()} == {0}
+    table.cellWidget(0, 2).findChildren(QPushButton)[0].click()
+    assert workspace.constant_name.text() == "c02"
+
+    # Held at the lower edge, the table scrolls to rows that were out of sight.
+    visible = header.viewport().height() // header.sectionSize(0)
+    landed = _drag_row_number(qtbot, table, 0, header.viewport().height() - 3, hold=1200)
+    qtbot.waitUntil(lambda: list(config.constants()).index("c02") > visible + 2)
+    assert shown().index("c02") == landed
+    assert shown() == list(config.constants())
+    assert sorted(shown()) == sorted(names)
+    # What is being edited stays in the form.
+    assert workspace.constant_name.text() == "c02"
+
+    # A drag over the cells selects them and moves nothing.
+    order = shown()
+    table.scrollToTop()
+    qtbot.mousePress(
+        table.viewport(), Qt.LeftButton, Qt.NoModifier,
+        table.visualItemRect(table.item(0, 0)).center(),
+    )
+    qtbot.mouseMove(table.viewport(), table.visualItemRect(table.item(2, 0)).center())
+    qtbot.mouseRelease(table.viewport(), Qt.LeftButton)
+    assert shown() == order == list(config.constants())
+
+    # While searching the numbers cannot be dragged, and the tooltip says why.
+    workspace.constant_search.setText("c1")
+    assert not header.sectionsMovable()
+    assert "清空搜索框" in field_help_text(header.viewport(), workspace.language)
+    workspace.constant_search.clear()
+    assert header.sectionsMovable()
+    assert "拖动" in field_help_text(header.viewport(), workspace.language)
+
+
+def test_a_constant_that_cannot_be_moved_goes_back_to_its_place(
+    qtbot, tmp_path, monkeypatch
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    for name in ("a", "b", "c"):
+        config.set_constant(name, f"/{name}")
+    workspace._refresh_constants()
+    workspace.tabs.setCurrentWidget(workspace.constants_tab)
+    workspace.resize(1100, 800)
+    workspace.show()
+    qtbot.waitExposed(workspace)
+
+    def refuse(_name, _position):
+        raise ConfigurationError("not saved")
+
+    monkeypatch.setattr(config, "move_constant", refuse)
+    table = workspace.constants_table
+    _drag_row_number(qtbot, table, 2, 4)
+    qtbot.waitUntil(lambda: workspace.constant_error_label.text() == "not saved")
+    assert [table.verticalHeader().logicalIndex(row) for row in range(3)] == [0, 1, 2]
+
+
+def test_constants_page_points_out_names_that_look_like_a_mistake(
+    qtbot, tmp_path, monkeypatch
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    table = workspace.constants_table
+    config.replace_subjects(pd.DataFrame({"easyqcid": ["A"], "scan": ["1"]}))
+    config.set_constant("data_dir", "/data")
+    config.set_constant("t1", "{data_dri}/{scan}/T1.nii.gz")
+    config.set_constant("home", "$HOME/bin")
+    workspace._refresh_subjects()
+    workspace._refresh_constants()
+
+    item = table.item(_constant_row(workspace, "t1"), 3)
+    assert not table.isColumnHidden(3)
+    assert item.text() == "没有叫 data_dri 的常量；scan 是名单的列，不能用在常量里"
+    assert item.foreground().color() == QColor(PALETTE["warning"])
+    assert table.item(_constant_row(workspace, "home"), 3).text() == ""
+
+    # It speaks the language of the interface and goes away once corrected.
+    workspace.language.set_language("en")
+    workspace.retranslate_ui()
+    item = table.item(_constant_row(workspace, "t1"), 3)
+    assert item.text().startswith("There is no constant called data_dri; scan is a list column")
+    config.set_constant("t1", "{data_dir}/T1.nii.gz")
+    workspace._refresh_constants()
+    assert table.item(_constant_row(workspace, "t1"), 3).text() == "/data/T1.nii.gz"
+
+
+def test_constants_page_shows_what_a_value_built_on_others_stands_for(
+    qtbot, tmp_path, monkeypatch
+) -> None:
+    workspace, config = _workspace(qtbot, tmp_path)
+    table = workspace.constants_table
+    config.set_constant("data_dir", "/data")
+    workspace._refresh_constants()
+    # Nothing to work out: no extra column.
+    assert table.isColumnHidden(3)
+
+    config.set_constant("subjects_dir", "{data_dir}/SUBJECTS_DIR")
+    workspace._refresh_constants()
+    row = _constant_row(workspace, "subjects_dir")
+    assert not table.isColumnHidden(3)
+    # Between the text and the buttons.
+    assert table.horizontalHeader().visualIndex(3) == 2
+    assert table.item(row, 1).text() == "{data_dir}/SUBJECTS_DIR"
+    assert table.item(row, 3).text() == "/data/SUBJECTS_DIR"
+    assert table.item(_constant_row(workspace, "data_dir"), 3).text() == ""
+
+    # Editing starts from the text, not from the value; searching finds both.
+    workspace._edit_constant_name("subjects_dir")
+    assert workspace.constant_value.text() == "{data_dir}/SUBJECTS_DIR"
+    workspace.constant_search.setText("/data/subj")
+    assert not table.isRowHidden(row)
+    workspace.constant_search.clear()
+
+    # A circle is refused with the reason, and the page keeps the old text.
+    workspace._edit_constant_name("data_dir")
+    workspace.constant_value.setText("{subjects_dir}/x")
+    workspace._save_constant()
+    assert "成了一圈" in workspace.constant_error_label.text()
+    assert config.constants()["data_dir"] == "/data"
+
+    # Deleting says who needs it.
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda _parent, _title, text, *_args: asked.append(text) or QMessageBox.No,
+    )
+    workspace._delete_constant("data_dir")
+    workspace._delete_constant("subjects_dir")
+    assert "subjects_dir" in asked[0] and "算不出来" in asked[0]
+    assert "算不出来" not in asked[1]
+
+
+@pytest.mark.parametrize(
+    ("values", "shown"),
+    [
+        ("4", "数值"),
+        ("0-4", "数值"),
+        ("1,2,3", "数值"),
+        ("good,bad,fair", "类别"),
+        ("Done", "类别"),
+        ("Grade1", "类别"),
+        ("1,2,NA", "类别"),
+        ("5-1", ""),
+        ("a,,b", ""),
+        ("", ""),
+        ("999999999", ""),
+    ],
+)
+def test_score_table_shows_the_type_while_options_are_typed(
+    qtbot, tmp_path, values, shown
+) -> None:
+    workspace, _config = _workspace(qtbot, tmp_path)
+    workspace._prepare_new_module()
+    table = workspace.score_table
+    assert table.item(0, 2).text() == "类别"
+
+    table.item(0, 1).setText(values)
+
+    assert table.item(0, 2).text() == shown
+    assert not table.item(0, 2).flags() & Qt.ItemIsEditable
+    # The type follows its row, and new rows have one too.
+    workspace._append_score_row(("Motion", "0-4"))
+    table.selectRow(1)
+    workspace._move_score_row(-1)
+    assert [table.item(row, 2).text() for row in range(2)] == ["数值", shown]
+
+
+def _module_page(qtbot, tmp_path, *modules: str):
+    workspace, config = _workspace(qtbot, tmp_path)
+    config.replace_subjects(
+        pd.DataFrame(
+            {
+                "easyqcid": ["s1", "s2", "s3", "s4", "s5"],
+                "site": ["B", "A", "B", "A", "B"],
+                "age": [30, 20, 25, 40, 25],
+            }
+        )
+    )
+    for module in config.modules():
+        config.remove_module(module.name)
+    for name in modules:
+        config.add_module(name, name)
+    workspace.refresh(config.snapshot())
+    workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    workspace.resize(1200, 800)
+    workspace.show()
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+    return workspace, config
+
+
+def _drag_module(qtbot, workspace, row: int, target_y: int, *, hold: int = 0) -> None:
+    modules = workspace.module_list
+    port = modules.viewport()
+    start = modules.visualItemRect(modules.item(row)).center().y()
+    # On the name in the row, as a person does: the row's widget passes it on.
+    qtbot.mousePress(port, Qt.LeftButton, Qt.NoModifier, QPoint(30, start))
+    step = 5 if target_y > start else -5
+    for y in [*range(start, target_y, step), target_y]:
+        qtbot.mouseMove(port, QPoint(30, y))
+        QApplication.processEvents()
+    assert modules.drop_line.isVisible()
+    if hold:
+        qtbot.wait(hold)
+    qtbot.mouseRelease(port, Qt.LeftButton, Qt.NoModifier, QPoint(30, target_y))
+    QApplication.processEvents()
+    assert not modules.drop_line.isVisible()
+
+
+def test_modules_are_reordered_by_dragging(qtbot, tmp_path, unsaved_question) -> None:
+    names = [f"M{number:02d}" for number in range(20)]
+    workspace, config = _module_page(qtbot, tmp_path, *names)
+    modules = workspace.module_list
+
+    def shown() -> list[str]:
+        return [modules.item(row).data(Qt.UserRole) for row in range(modules.count())]
+
+    def stored() -> list[str]:
+        return [module.name for module in config.modules()]
+
+    _drag_module(qtbot, workspace, 2, 3)
+    names.insert(0, names.pop(2))
+    qtbot.waitUntil(lambda: stored() == names)
+    assert shown() == names
+    # The dragged module stays selected, and its row still has its button.
+    assert workspace._selected_module_name == "M02"
+    assert all(modules.itemWidget(modules.item(row)) for row in range(modules.count()))
+
+    # Held at the lower edge, the list scrolls to rows that were out of sight.
+    in_sight = modules.viewport().height() // modules.visualItemRect(modules.item(0)).height()
+    _drag_module(qtbot, workspace, 0, modules.viewport().height() - 3, hold=1500)
+    qtbot.waitUntil(lambda: stored().index("M02") > in_sight + 1)
+    assert shown() == stored()
+    assert sorted(stored()) == sorted(names)
+
+    # A plain click selects and moves nothing.
+    before = stored()
+    modules.scrollToTop()
+    spot = modules.visualItemRect(modules.item(1)).center()
+    qtbot.mouseClick(modules.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(30, spot.y()))
+    assert workspace._selected_module_name == before[1]
+    assert stored() == before
+
+    # Unsaved edits: whoever keeps them keeps the order too.
+    workspace.module_label.setText("edited")
+    top = modules.visualItemRect(modules.item(3)).center().y()
+    qtbot.mousePress(modules.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(30, top))
+    qtbot.mouseRelease(modules.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(30, top))
+    qtbot.waitUntil(lambda: workspace._selected_module_name == before[1])
+    assert len(unsaved_question.asked) == 1
+    assert workspace.module_label.text() == "edited"
+    assert stored() == before
+
+
+def _apply_order(qtbot, workspace, mode: str, rules=()) -> None:
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    dialog = workspace._module_order_dialog
+    dialog.mode_buttons[mode].setChecked(True)
+    assert dialog.sort_panel.isVisible() == (mode == "columns")
+    if rules:
+        dialog.sort_panel.set_rules(rules)
+    dialog.apply_button.click()
+    assert workspace._module_order_dialog is None, dialog.error_label.text()
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+
+
+def _previewed(qtbot, workspace) -> list[str]:
+    qtbot.mouseClick(workspace.view_filtered_list_button, Qt.LeftButton)
+    table = workspace._module_list_preview_dialogs[-1].table_workspace
+    return [
+        table.service.validate_qc_identity(table.result, position)
+        for position in range(table.result.matched_total)
+    ]
+
+
+@pytest.mark.parametrize("language", ("zh_CN", "en"))
+@pytest.mark.parametrize("width", (900, 1200))
+def test_the_buttons_of_the_qc_list_are_in_one_row(qtbot, tmp_path, language, width) -> None:
+    workspace, _config = _module_page(qtbot, tmp_path, "AnatQC")
+    workspace.language.set_language(language)
+    workspace.resize(width, 800)
+    QApplication.processEvents()
+    row = [
+        workspace.module_filter_title,
+        workspace.set_module_filter_button,
+        workspace.clear_module_filter_button,
+        workspace.set_module_order_button,
+        workspace.view_filtered_list_button,
+    ]
+    buttons = [widget.geometry() for widget in row[1:]]
+    assert len({button.top() for button in buttons}) == 1
+    # Side by side, none cut off or on top of another.
+    for left, right in zip(row, row[1:]):
+        assert left.geometry().right() < right.geometry().left()
+    for button in row[1:]:
+        assert button.width() >= button.minimumSizeHint().width()
+    assert buttons[-1].right() <= workspace.module_filter_section.width()
+    # What is set stands in the line below.
+    summaries = (workspace.module_filter_summary, workspace.module_order_summary)
+    assert all(label.geometry().top() > buttons[0].bottom() for label in summaries)
+    assert summaries[0].geometry().right() < summaries[1].geometry().left()
+
+
+def test_the_order_of_a_modules_list_is_chosen_and_shown(qtbot, tmp_path) -> None:
+    workspace, config = _module_page(qtbot, tmp_path, "AnatQC", "FuncQC")
+    config.save_module_filter("AnatQC", _expression(value="B"))
+    workspace._refresh_modules("AnatQC")
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+    assert workspace.module_order_summary.text() == "顺序：按名单"
+    assert _previewed(qtbot, workspace) == ["s1", "s3", "s5"]
+
+    _apply_order(qtbot, workspace, "columns", (SortRule("age", False), SortRule("easyqcid", False)))
+    assert workspace.module_order_summary.text() == "顺序：按 age（降序）、easyqcid（降序） 排序"
+    assert _previewed(qtbot, workspace) == ["s1", "s5", "s3"]
+    # The other module is not concerned, and the filter stays.
+    assert [module.qc_order is None for module in config.modules()] == [False, True]
+    assert workspace.module_filter_summary.text() == "已筛选：3 条"
+
+    _apply_order(qtbot, workspace, "random")
+    seed = config.modules()[0].qc_order["seed"]
+    assert workspace.module_order_summary.text() == "顺序：随机"
+    assert _previewed(qtbot, workspace) == list(shuffled(["s1", "s3", "s5"], seed))
+
+    # Saving the module form or another filter keeps the order.
+    workspace.module_label.setText("Anatomy")
+    workspace.save_module_button.click()
+    assert config.modules()[0].label == "Anatomy"
+    assert config.modules()[0].qc_order["seed"] == seed
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+    qtbot.mouseClick(workspace.clear_module_filter_button, Qt.LeftButton)
+    qtbot.waitUntil(
+        lambda: not workspace.module_filter_task_controller.busy
+        and workspace.module_filter_summary.text() == "全部名单"
+    )
+    assert _previewed(qtbot, workspace) == list(shuffled(["s1", "s2", "s3", "s4", "s5"], seed))
+
+    # Opened again it shows what is set; the number behind the order is not shown.
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    dialog = workspace._module_order_dialog
+    assert dialog.mode == "random" and dialog.reshuffle_button.isVisible()
+    assert not [label for label in dialog.findChildren(QLabel) if str(seed) in label.text()]
+    assert not dialog.reshuffled_label.isVisible()
+    dialog.reshuffle_button.click()
+    assert dialog.reshuffled_label.isVisible()
+    dialog.reject()
+    assert config.modules()[0].qc_order["seed"] == seed
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    dialog = workspace._module_order_dialog
+    dialog.reshuffle_button.click()
+    dialog.apply_button.click()
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+    assert config.modules()[0].qc_order["seed"] != seed
+
+    _apply_order(qtbot, workspace, "list")
+    assert config.modules()[0].qc_order is None
+    assert workspace.module_order_summary.text() == "顺序：按名单"
+
+
+def test_an_order_by_a_column_that_is_gone_is_reported_and_can_be_replaced(
+    qtbot, tmp_path
+) -> None:
+    workspace, config = _module_page(qtbot, tmp_path, "AnatQC")
+    _apply_order(qtbot, workspace, "columns", (SortRule("age"), SortRule("site")))
+    config.replace_subjects(pd.DataFrame({"easyqcid": ["s1", "s2"], "site": ["B", "A"]}))
+    workspace.refresh(config.snapshot())
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+
+    assert "age" in workspace.module_filter_error_label.text()
+    assert not workspace.view_filtered_list_button.isEnabled()
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    dialog = workspace._module_order_dialog
+    assert "age" in dialog.error_label.text()
+    assert dialog.sort_panel.rules() == (SortRule("site"),)
+    dialog.apply_button.click()
+    qtbot.waitUntil(lambda: not workspace.module_filter_task_controller.busy)
+    assert workspace.module_filter_error_label.text() == ""
+    assert _previewed(qtbot, workspace) == ["s2", "s1"]
+
+    # No rule at all, or unsaved edits: refused with the reason.
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    dialog = workspace._module_order_dialog
+    dialog.sort_panel.set_rules(())
+    dialog.apply_button.click()
+    assert dialog.isVisible() and dialog.error_label.text()
+    dialog.reject()
+    workspace.module_label.setText("edited")
+    qtbot.mouseClick(workspace.set_module_order_button, Qt.LeftButton)
+    assert workspace._module_order_dialog is None
+    assert "保存或放弃" in workspace.error_text

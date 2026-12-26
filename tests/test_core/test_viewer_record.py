@@ -79,13 +79,64 @@ def test_a_broken_software_entry_is_refused(value):
 def test_the_list_of_this_computer(tmp_path):
     library = TemplateService(tmp_path)
     assert library.software_versions() == ()
-    assert library.add_software_version(NEW) and library.add_software_version(OTHER)
-    assert not library.add_software_version(SoftwareVersion(" fsleyes ", "1.13.0"))
+    assert library.add_software_versions((NEW, OTHER))
+    written = library.software_path.stat().st_mtime_ns
+    assert not library.add_software_versions((SoftwareVersion(" fsleyes ", "1.13.0"), OTHER))
+    assert library.software_path.stat().st_mtime_ns == written
     assert TemplateService(tmp_path).software_versions() == (OTHER, NEW)
     assert library.remove_software_version(OTHER) and not library.remove_software_version(OTHER)
     library.software_path.write_text('{"software": "x"}', encoding="utf-8")
     with pytest.raises(TemplateServiceError):
         library.software_versions()
+
+
+def test_the_operating_system_is_part_of_a_version(tmp_path):
+    ubuntu = SoftwareVersion("FSLeyes", "1.13.0", " Ubuntu  22.04.4 LTS ")
+    mac = SoftwareVersion("FSLeyes", "1.13.0", "macOS Sonoma (14.5)")
+    assert str(ubuntu) == "FSLeyes 1.13.0 on Ubuntu 22.04.4 LTS" and str(NEW) == "FSLeyes 1.13.0"
+    assert ubuntu.to_dict() == {
+        "name": "FSLeyes", "version": "1.13.0", "system": "Ubuntu 22.04.4 LTS",
+    }
+    # Files from before have no system, and none is written for them.
+    assert software_from_list([NEW.to_dict()]) == (NEW,) and "system" not in NEW.to_dict()
+    assert software_from_list([ubuntu.to_dict(), mac.to_dict()]) == (ubuntu, mac)
+    for broken in (22, None, "x" * 81):
+        with pytest.raises(ValueError):
+            software_from_list([NEW.to_dict() | {"system": broken}])
+
+    # The same version, given with its system, takes the place of the bare one;
+    # the bare one does not come back.
+    library = TemplateService(tmp_path)
+    library.add_software_versions((NEW, OTHER))
+    assert library.add_software_versions((ubuntu,)) and not library.add_software_versions((NEW,))
+    assert library.add_software_versions((mac,))
+    assert TemplateService(tmp_path).software_versions() == (OTHER, mac, ubuntu)
+    assert library.remove_software_version(mac)
+    assert library.software_versions() == (OTHER, ubuntu)
+
+
+def test_a_corrected_or_removed_version_does_not_come_back_from_a_module(tmp_path):
+    library = TemplateService(tmp_path)
+    typo = SoftwareVersion("FSLeyes", "1.13.o")
+    library.add_software_versions((typo, OTHER))
+    library.replace_software_version(typo, NEW)
+    assert library.software_versions() == (OTHER, NEW)
+    assert library.remove_software_version(OTHER)
+
+    # A module still states both; opening its project does not list them again.
+    library = TemplateService(tmp_path)
+    assert not library.add_software_versions((typo, OTHER), found=True)
+    assert library.add_software_versions((OLD, typo), found=True)
+    assert library.software_versions() == (OLD, NEW)
+    # Entered again by the user, it is back, and stays when it is found.
+    assert library.add_software_versions((OTHER,))
+    assert library.software_versions() == (OTHER, OLD, NEW)
+    # Corrected to one that is listed already: one entry. Letter case counts.
+    library.replace_software_version(OLD, NEW)
+    library.replace_software_version(NEW, SoftwareVersion("fsleyes", "1.13.0"))
+    assert [str(item) for item in library.software_versions()] == [
+        "FreeSurfer 7.4.1", "fsleyes 1.13.0",
+    ]
 
 
 def test_the_journal_reports_a_changed_version_as_a_command_change():

@@ -9,11 +9,80 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractButton,
     QSizePolicy,
+    QHeaderView,
     QTableWidget,
+    QTableWidgetItem,
 )
 
-from gui_qt.i18n import LanguageController, translate_ui_text
+from core.column_types import CATEGORY, NUMBER, is_number_text
+from gui_qt.i18n import (
+    LanguageController,
+    get_or_create_language_controller,
+    translate_ui_text,
+)
+from gui_qt.theme import configure_data_grid
 from models.qcmodule import Score
+
+SCORE_ROW_HEIGHT = 32
+# Item, options, and what the options make of it: a number or a category.
+VALUES_COLUMN = 1
+TYPE_COLUMN = 2
+
+
+def score_type(values: str) -> str:
+    """``number``, ``category`` or, while the text is not usable, nothing.
+
+    ``4`` and ``0-4`` give numbers. So do numbers separated by commas, which
+    is how both are stored; any other option makes the score a category.
+    """
+
+    try:
+        # Row 1 only names the row in the message, which nobody sees here.
+        options = [option for option in score_options_text(1, values).split(",") if option]
+    except ValueError:
+        return ""  # Refused on saving, with the reason.
+    if not options:
+        return ""
+    return NUMBER if all(map(is_number_text, options)) else CATEGORY
+
+
+def show_score_types(table: QTableWidget) -> None:
+    """Write the type of every score into the read-only last column."""
+
+    if table.columnCount() <= TYPE_COLUMN:
+        return
+    language = get_or_create_language_controller()
+    was_blocked = table.blockSignals(True)
+    try:
+        for row in range(table.rowCount()):
+            values = table.item(row, VALUES_COLUMN)
+            kind = score_type(values.text() if values is not None else "")
+            item = table.item(row, TYPE_COLUMN)
+            if item is None:
+                item = QTableWidgetItem()
+                item.setFlags(Qt.ItemIsSelectable | Qt.ItemIsEnabled)
+                table.setItem(row, TYPE_COLUMN, item)
+            item.setText(language.tr(f"score.type.{kind}") if kind else "")
+            item.setToolTip(language.tr(f"score.type.{kind}.help") if kind else "")
+    finally:
+        table.blockSignals(was_blocked)
+
+
+def set_up_score_columns(table: QTableWidget) -> None:
+    """Give a score table its columns; the type follows what is typed."""
+
+    table.setColumnCount(TYPE_COLUMN + 1)
+    header = table.horizontalHeader()
+    header.setStretchLastSection(False)
+    header.setSectionResizeMode(0, QHeaderView.Interactive)
+    header.setSectionResizeMode(VALUES_COLUMN, QHeaderView.Stretch)
+    header.setSectionResizeMode(TYPE_COLUMN, QHeaderView.ResizeToContents)
+
+    def changed(item: QTableWidgetItem) -> None:
+        if item.column() == VALUES_COLUMN:
+            show_score_types(item.tableWidget())
+
+    table.itemChanged.connect(changed)
 
 
 def sync_score_table_height(table: QTableWidget) -> int:
@@ -22,6 +91,11 @@ def sync_score_table_height(table: QTableWidget) -> int:
     if not isinstance(table, QTableWidget):
         raise TypeError("score table height requires QTableWidget")
     table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    if table.property("dataGrid") != "true":
+        configure_data_grid(table)
+        # High enough for the editor that opens in a cell.
+        table.verticalHeader().setMinimumSectionSize(SCORE_ROW_HEIGHT)
+    show_score_types(table)
     table.resizeRowsToContents()
     header_height = table.horizontalHeader().height()
     if header_height <= 0:

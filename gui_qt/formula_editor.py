@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from PySide6.QtCore import Signal, Slot
-from PySide6.QtGui import QTextCursor, QFontDatabase
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.column_types import BOOLEAN, CATEGORY, NUMBER, TEXT, ColumnType, is_number_text
 from core.custom_functions import CUSTOM_FUNCTION_CATEGORY, custom_function_registry
 from core.formula_engine import FormulaEngine
 from core.formula_parser import FormulaError, FormulaParser
@@ -40,7 +41,7 @@ from gui_qt.formula_templates import (
 from gui_qt.field_help import install_field_help, install_item_help, keyed_item_help
 from gui_qt.formula_help import FUNCTION_ARGUMENTS, FUNCTION_EXAMPLES, example_lines, function_help_html
 from gui_qt.i18n import get_or_create_language_controller, protect_user_text
-from gui_qt.theme import set_button_role
+from gui_qt.theme import code_font, set_button_role
 
 
 class FormulaQuickTemplatePanel(QWidget):
@@ -64,14 +65,19 @@ class FormulaQuickTemplatePanel(QWidget):
         columns: tuple[str, ...],
         parent: QWidget | None = None,
         *,
-        numeric_columns: frozenset[str] = frozenset(),
+        column_types: Mapping[str, ColumnType] | None = None,
     ) -> None:
         super().__init__(parent)
         if not columns:
             raise ValueError("公式模板至少需要一个可用列")
         self._columns = columns
-        # Columns whose values are numbers: 条件生成 compares them with a number.
-        self._numeric_columns = numeric_columns
+        self._language = get_or_create_language_controller()
+        # What the columns hold: 条件生成 compares numbers with a number. A
+        # column that is not in here is taken as text.
+        self._column_types = dict(column_types or {})
+        self._numbers_as_text = frozenset(
+            name for name, found in self._column_types.items() if found.as_text
+        )
         self.setObjectName("formulaQuickTemplates")
         self.setAccessibleName("快捷公式模板")
 
@@ -256,12 +262,48 @@ class FormulaQuickTemplatePanel(QWidget):
         self.condition_true_edit.setAccessibleName("条件成立文本")
         self.condition_false_edit = QLineEdit(page)
         self.condition_false_edit.setAccessibleName("条件不成立文本")
+        self.condition_type_label = QLabel(page)
+        self.condition_type_label.setObjectName("conditionColumnType")
+        self.condition_type_label.setProperty("role", "tertiary")
+        self.condition_type_label.setWordWrap(True)
         form.addRow("来源列", self.condition_column_combo)
+        form.addRow("", self.condition_type_label)
         form.addRow("比较", self.condition_operator_combo)
         form.addRow("比较值", self.condition_compare_edit)
         form.addRow("成立时", self.condition_true_edit)
         form.addRow("不成立时", self.condition_false_edit)
+        self.condition_column_combo.currentIndexChanged.connect(
+            self._show_condition_type
+        )
+        self._show_condition_type()
         return page
+
+    def follow_language(self, controller) -> None:
+        """Called by the controller that localizes this window."""
+
+        self._language = controller
+        self._show_condition_type()
+
+    @Slot()
+    def _show_condition_type(self) -> None:
+        """Say what the chosen column holds, with the options of a score."""
+
+        found = self._column_type(str(self.condition_column_combo.currentData()))
+        language = self._language
+        options = list(found.options)
+        if len(options) > 12:
+            options = [*options[:11], "…", options[-1]]
+        self.condition_type_label.setText(
+            language.tr(
+                f"column.type.{found.kind}.options",
+                options=language.list_separator().join(options),
+            )
+            if options
+            else language.tr(f"column.type.{found.kind}")
+        )
+
+    def _column_type(self, column: str) -> ColumnType:
+        return self._column_types.get(column) or ColumnType(TEXT)
 
     def _build_cleanup_page(self) -> QWidget:
         page, form = self._page()
@@ -411,15 +453,37 @@ class FormulaQuickTemplatePanel(QWidget):
         return float(text) if any(char in text for char in ".eE") else int(text)
 
     def _condition_compare_value(self) -> object:
-        """A numeric source column is compared with a number, any other column with text."""
+        """Numbers are compared with a number, yes/no with TRUE or FALSE, the rest with text."""
         text = self.condition_compare_edit.text()
-        column = str(self.condition_column_combo.currentData())
-        if column not in self._numeric_columns:
+        kind = self._column_type(str(self.condition_column_combo.currentData())).kind
+        if kind == CATEGORY and self.condition_operator_combo.currentData() not in {"=", "<>"}:
+            raise ValueError("类别没有大小，请用 = 或 <> 比较")
+        if kind == BOOLEAN:
+            answer = {"true": True, "是": True, "1": True, "false": False, "否": False, "0": False}
+            if text.strip().casefold() not in answer:
+                raise ValueError("这一列只有是和否，比较值请填 TRUE 或 FALSE")
+            return answer[text.strip().casefold()]
+        if kind != NUMBER:
             return text
         try:
             return self._parse_number(text.strip())
         except ValueError as exc:
             raise ValueError("数值列的比较值必须是数字") from exc
+
+    def _condition_results(self) -> tuple[object, object]:
+        """Both results as numbers when that is what they are, otherwise as text.
+
+        A column of one type can be sorted and calculated with, so a number
+        beside a word stays text; beside an empty field it leaves blanks.
+        """
+        texts = (self.condition_true_edit.text(), self.condition_false_edit.text())
+        written = [text.strip() for text in texts if text.strip()]
+        if not written or not all(is_number_text(text) for text in written):
+            return texts
+        true, false = (
+            self._parse_number(text.strip()) if text.strip() else None for text in texts
+        )
+        return true, false
 
     def _random_seed(self) -> int:
         text = self.random_seed_edit.text().strip()
@@ -444,8 +508,8 @@ class FormulaQuickTemplatePanel(QWidget):
                 str(self.condition_column_combo.currentData()),
                 str(self.condition_operator_combo.currentData()),
                 self._condition_compare_value(),
-                self.condition_true_edit.text(),
-                self.condition_false_edit.text(),
+                *self._condition_results(),
+                numbers_as_text=self._numbers_as_text,
             ),
             "cleanup": lambda: render_cleanup_formula(
                 str(self.cleanup_column_combo.currentData()),
@@ -464,11 +528,13 @@ class FormulaQuickTemplatePanel(QWidget):
                 left,
                 operator,
                 str(self.numeric_right_column_combo.currentData()),
+                self._numbers_as_text,
             )
         return render_numeric_fixed_formula(
             left,
             operator,
             self._numeric_fixed_value(),
+            self._numbers_as_text,
         )
 
     @Slot()
@@ -496,12 +562,12 @@ class FormulaEditorWidget(QWidget):
         parent: QWidget | None = None,
         *,
         side_by_side: bool = False,
-        numeric_columns: frozenset[str] = frozenset(),
+        column_types: Mapping[str, ColumnType] | None = None,
     ) -> None:
         """``side_by_side`` puts the current formula beside the tools (saves height).
 
-        ``numeric_columns`` names the columns that hold numbers: 条件生成 then
-        compares them with a number instead of with text.
+        ``column_types`` tells what the columns hold: 条件生成 then compares
+        numbers with a number instead of with text, scores included.
         """
 
         super().__init__(parent)
@@ -525,7 +591,7 @@ class FormulaEditorWidget(QWidget):
         self.quick_panel = FormulaQuickTemplatePanel(
             self._columns,
             self.tabs,
-            numeric_columns=numeric_columns,
+            column_types=column_types,
         )
         self.tabs.addTab(self.quick_panel, "快捷模板")
         self.tabs.addTab(self._build_advanced_page(), "高级公式")
@@ -555,7 +621,7 @@ class FormulaEditorWidget(QWidget):
         )
         self.formula_edit.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         # Brackets, quotes and commas line up in a fixed-pitch face.
-        formula_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        formula_font = code_font()
         formula_font.setPointSizeF(max(formula_font.pointSizeF(), self.font().pointSizeF()))
         self.formula_edit.setFont(formula_font)
         self.formula_edit.setSizePolicy(

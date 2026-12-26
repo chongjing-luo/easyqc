@@ -2,7 +2,7 @@
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QLabel, QMessageBox
 
 from core.configuration_service import ConfigurationService
 from core.project_service import ProjectService
@@ -10,6 +10,7 @@ from core.project_template_service import ProjectTemplateService
 from core.table_service import TableService
 from core.template_service import TemplateService
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
+from gui_qt.field_help import field_help_text
 from gui_qt.i18n import LanguageController
 from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 
@@ -135,14 +136,23 @@ def test_template_editor_warns_once_before_persisting_direct_shell_syntax(
         ]
 
 
-def test_both_editors_show_the_translated_per_group_hint(qtbot, tmp_path):
+def test_the_command_groups_are_explained_on_hover_not_on_the_page(qtbot, tmp_path):
     workspace, _, templates = _workspace(qtbot, tmp_path)
     page = QtCrossProjectSettingsPage(templates, workspace.language)
     qtbot.addWidget(page)
     for language in ("zh_CN", "en"):
         workspace.language.set_language(language)
         workspace.retranslate_ui()
-        expected = workspace.language.tr("cross.command_groups_hint")
-        assert expected != "cross.command_groups_hint"
-        assert workspace.module_command_hint.text() == expected
-        assert page.module_editor.module_command_hint.text() == expected
+        help_text = workspace.language.tr("help.module.commands")
+        for widget in (
+            workspace.module_viewer_title,
+            workspace.command_editor.add_button,
+            page.module_editor.command_editor.add_button,
+        ):
+            assert help_text in field_help_text(widget, workspace.language)
+        shown = [
+            label.text()
+            for section in (workspace.module_viewer_section, page.module_editor.viewer_group)
+            for label in section.findChildren(QLabel)
+        ]
+        assert shown and help_text not in shown

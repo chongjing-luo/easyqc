@@ -311,19 +311,6 @@ def _check_plan(python_executable: str) -> AutomatedCheckPlanV1:
         "tests/test_core",
         "tests/test_utils",
         "tests/test_smoke.py",
-        "tests/test_scripts/test_replacement_first_throughput.py",
-    )
-    runtime_targets = (
-        "tests/test_models/test_managed_runtime.py",
-        "tests/test_core/test_managed_runtime_acquisition.py",
-        "tests/test_core/test_managed_runtime_cli.py",
-        "tests/test_core/test_managed_runtime_launcher.py",
-        "tests/test_core/test_managed_runtime_lock.py",
-        "tests/test_core/test_managed_runtime_platform.py",
-        "tests/test_core/test_managed_runtime_real_transaction.py",
-        "tests/test_core/test_managed_runtime_transaction.py",
-        "tests/test_core/test_managed_runtime_uv.py",
-        "tests/test_scripts/test_managed_runtime_entry.py",
     )
     return AutomatedCheckPlanV1.from_json_object(
         {
@@ -357,20 +344,6 @@ def _check_plan(python_executable: str) -> AutomatedCheckPlanV1:
                     ],
                     "timeout_seconds": 1800.0,
                     "report_path": "reports/qt-offscreen-suite.json",
-                    "classification": "test-report",
-                },
-                {
-                    "name": "managed-runtime-suite",
-                    "argv": [
-                        python_executable,
-                        "-m",
-                        "pytest",
-                        *runtime_targets,
-                        "-q",
-                        "--tb=line",
-                    ],
-                    "timeout_seconds": 1800.0,
-                    "report_path": "reports/managed-runtime-suite.json",
                     "classification": "test-report",
                 },
             ],

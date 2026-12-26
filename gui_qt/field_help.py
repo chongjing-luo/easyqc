@@ -1,4 +1,4 @@
-"""Hover help with an example for fields, buttons and list items (Patterns R2-1).
+"""Hover help with an example for fields, buttons and list items.
 
 A field's own tooltip often shows the user's value (a module name, a path)
 or simply repeats a button's text. ``install_field_help`` keeps that and adds

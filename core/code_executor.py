@@ -9,19 +9,38 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
+from core.batch_file import CREATION_FLAGS, write_batch_file
 from core.command_output import (
     CommandOutputBatch,
     CommandOutputEvent,
     CommandOutputJournal,
     ViewerExecutionContext,
 )
+from core.command_values import (
+    PLACEHOLDER,
+    ScriptValueError,
+    fill_direct,
+    fill_script,
+    fill_shell,
+    script_names,
+)
+from core.script_command import (
+    PYTHON,
+    SCRIPT_FILE,
+    SUFFIXES,
+    ScriptCommand,
+    parse_script,
+    script_arguments,
+)
 from core.terminal_environment import COMMAND_WAIT, terminal_environment
 from utils.logger import log_error
+from utils.record_text import english_text
 
 
 class CodeExecutorError(Exception):
@@ -45,6 +64,8 @@ class TaskkillRefusedError(ProcessTreeStopError):
 
 
 _VIEWER_STARTUP_TIMEOUT = 0.35
+# Seconds viewers get to end by themselves before they are killed.
+VIEWER_EXIT_TIMEOUT = 3.0
 
 
 # A command started without waiting is left to ``confirm_pending_startup``
@@ -65,6 +86,16 @@ _GROUP_NEARBY_PIDS = 32
 # Shell convention for "command could not be executed / not found".
 _SPAWN_FAILURE_RETURNCODE = 127
 
+def _process_groups() -> bool:
+    """Whether this host can signal process groups.
+
+    A facility of the host, whatever system the project is for: a project
+    that says Linux, opened on Windows, has none. Asked each time, so that a
+    test can stand in for the host.
+    """
+
+    return hasattr(os, "killpg") and hasattr(os, "getpgid")
+
 
 def group_has_live_members(pgid: int) -> bool:
     """POSIX: whether any process that is not a zombie is in group ``pgid``.
@@ -75,6 +106,8 @@ def group_has_live_members(pgid: int) -> bool:
     in a container whose init does not reap) is not a running viewer.
     """
 
+    if not _process_groups():
+        return False
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -172,17 +205,20 @@ _LEGACY_MRICROGL_PATTERN = re.compile(
 # Characters that only a Shell interprets as separators; in direct execution
 # they would silently corrupt argv (e.g. "x.nii;" becomes a filename).
 _DIRECT_MODE_SEPARATOR_CHARS = (";", "&", "|")
-_SCRIPT_KEYWORD = "SCRIPT"
 
 
-def _is_script_template(template: str) -> bool:
-    """True when the template's first token is the SCRIPT keyword."""
+def _script_problem(script: ScriptCommand) -> str:
+    """What is missing to run a script, or nothing."""
 
-    stripped = template.lstrip()
-    return bool(stripped) and (
-        stripped.split(None, 1)[0] == _SCRIPT_KEYWORD
-        or stripped.startswith(_SCRIPT_KEYWORD + "\n")
-    )
+    if not script.program:
+        return "没有填写用来运行脚本的程序"
+    return "" if script.body.strip() else "脚本是空的"
+
+
+def is_multicmd(command: str) -> bool:
+    """Whether ``command`` stands for several commands (the MULTICMD form)."""
+
+    return split_multicmd_template(command) is not None
 
 
 def split_multicmd_template(template: str) -> tuple[str, str] | None:
@@ -268,9 +304,9 @@ def _separator_runtime_warning_line(command: str) -> str | None:
     text = command.strip()
     if not text or _LEGACY_MRICROGL_PATTERN.match(text):
         return None
-    if _is_script_template(text):
-        header = text.split("\n", 1)[0]
-        text = header[len(_SCRIPT_KEYWORD):].strip()
+    script = parse_script(text)
+    if script is not None:
+        text = script.program
     found = _unquoted_shell_separators(text)
     if not found:
         return None
@@ -279,6 +315,55 @@ def _separator_runtime_warning_line(command: str) -> str | None:
         f"EasyQC 警告：直接执行按字面参数传递 Shell 分隔符 {shown}；"
         "该命令不会被拆分成多条执行（保存时的警告已确认过此写法）"
     )
+
+
+def default_command_mode(system: str | None = None) -> str:
+    """How a new command group runs: "shell", but "direct" on Windows.
+
+    EasyQC cannot tell there whether a viewer that a Shell started has ended.
+    """
+
+    return "direct" if (system or platform.system()) == "Windows" else "shell"
+
+
+_EXPLORER = re.compile(r"""\s*(?:"[^"]*\bexplorer(?:\.exe)?"|(?:\S*[\\/])?explorer(?:\.exe)?)(?=\s)""", re.I)
+
+
+def _explorer_argument(argument: str) -> str:
+    """An argument for the Windows Explorer, which opens no path with ``/``.
+
+    A ``/`` in front starts an option (``/select,D:/data``); an address of a
+    web page stays as it is.
+    """
+
+    if "://" in argument:
+        return argument
+    return argument[:1] + argument[1:].replace("/", "\\")
+
+
+def _with_explorer_paths(text: str) -> str:
+    """The lines of a batch file with paths Explorer can open.
+
+    List columns hold ``sub-001/anat`` on every system, as projects move
+    between them; the Explorer is the program that does not take it.
+    """
+
+    return "\n".join(_explorer_command(line) for line in text.splitlines())
+
+
+def _explorer_command(command: str) -> str:
+    match = _EXPLORER.match(command)
+    if match is None or _unquoted_shell_separators(command):
+        return command
+    arguments = re.sub(
+        r'"[^"]*"|[^\s"]+',
+        lambda part: (
+            '"' + _explorer_argument(part[0][1:-1]) + '"'
+            if part[0].startswith('"') else _explorer_argument(part[0])
+        ),
+        command[match.end():],
+    )
+    return match[0] + arguments
 
 
 def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
@@ -298,9 +383,9 @@ def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     stripped = text.strip()
     if not stripped or _LEGACY_MRICROGL_PATTERN.match(stripped):
         return None
-    if _is_script_template(text):
-        header = stripped.split("\n", 1)[0]
-        segments = [header[len(_SCRIPT_KEYWORD):].strip()]
+    script = parse_script(text)
+    if script is not None:
+        segments = [script.program]
     else:
         parts = split_multicmd_template(text)
         if parts is None:
@@ -327,7 +412,7 @@ def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     shown = "、".join(f"「{item}」" for item in dict.fromkeys(found))
     return (
         f"直接执行不支持 Shell 分隔符 {shown}：多命令请改用 MULTICMD 与 "
-        f"{_MULTICMD_SEPARATOR} 分隔，或切换为 Shell 解释器"
+        f"{_MULTICMD_SEPARATOR} 分隔，或改用 Shell 或批处理执行"
         "（该字符放入引号内可作普通字符）"
     )
 
@@ -540,13 +625,7 @@ class CodeExecutor:
     # Expand known EasyQC variables in one pass. Unknown names in all three
     # supported forms remain literal, allowing the selected command interpreter
     # to handle Shell-local/environment variables without a separate escape.
-    _BRACE_PLACEHOLDER = re.compile(r"\$\{(\w+)\}|\{(\w+)\}")
-    _BARE_DOLLAR = re.compile(r"\$(\w+)")
-    _PLACEHOLDER = re.compile(
-        r"\$\{(?P<dollar_brace>\w+)\}"
-        r"|\{(?P<brace>\w+)\}"
-        r"|\$(?P<bare>\w+)"
-    )
+    _PLACEHOLDER = PLACEHOLDER
 
     def parse_template(self, template: str, variables: Mapping[str, Any]) -> str:
         """Replace known names once, preserving unknown tokens exactly.
@@ -573,8 +652,16 @@ class CodeExecutor:
         self,
         template: str,
         variables: Mapping[str, Any],
+        *,
+        data: Collection[str] = (),
+        shell: bool = False,
     ) -> tuple[str, dict[int, str]]:
         """Expand one viewer template into an ordered, explicit command plan.
+
+        ``data`` names the variables that are list columns, not constants:
+        their values are escaped for the place they land in, so that a cell
+        can neither run a command of its own (``shell``) nor break the quotes
+        (:mod:`core.command_values`).
 
         Structure comes from the raw template only: the SCRIPT, MULTICMD
         keywords and ";|" separators are located before variable
@@ -584,21 +671,24 @@ class CodeExecutor:
         keeps its keyword because execution recognises it by token.
         """
 
-        if _is_script_template(template):
-            header, _, body = template.strip().partition("\n")
-            viewer_text = header[len(_SCRIPT_KEYWORD):].strip()
-            carrier = (
-                f"{_SCRIPT_KEYWORD} {self.parse_template(viewer_text, variables)}"
-                f"\n{self.parse_template(body, variables)}"
-            )
+        windows = self.system == "Windows"
+        script = parse_script(template)
+        if script is not None:
+            program = fill_direct(script.program, variables, data, windows=windows)
+            try:
+                body = fill_script(script.body, variables, data, script.language)
+            except ScriptValueError as exc:
+                raise CodeExecutorError(str(exc)) from exc
+            carrier = ScriptCommand(program, body, script.language).text
             return carrier, {0: carrier}
+        fill = fill_shell if shell else fill_direct
         parts = split_multicmd_template(template)
         if parts is None:
-            rendered = self.parse_template(template, variables)
+            rendered = fill(template, variables, data, windows=windows)
             return rendered, {0: rendered}
         prefix_text, command_text = parts
         segments = split_multicmd_segments(command_text)
-        rendered_prefix = self.parse_template(prefix_text, variables).strip()
+        rendered_prefix = fill(prefix_text, variables, data, windows=windows).strip()
         prefix = ""
         if rendered_prefix:
             prefix = (
@@ -607,7 +697,7 @@ class CodeExecutor:
                 else f"{rendered_prefix};"
             )
         commands = [
-            f"{prefix}{self.parse_template(segment, variables)}"
+            f"{prefix}{fill(segment, variables, data, windows=windows)}"
             for segment in segments
         ]
         return _MULTICMD_SEPARATOR.join(commands), {
@@ -624,10 +714,9 @@ class CodeExecutor:
             if found:
                 # 保存时已弹框确认过的配置可以执行；这里只留日志线索，
                 # 分隔符按字面参数传给程序（与确认前的旧行为一致）。
+                shown = ", ".join("newline" if item == "换行" else item for item in found)
                 log_error(
-                    "警告：直接执行按字面参数传递 Shell 分隔符 "
-                    + "、".join(found)
-                    + f"：{command}",
+                    f"Direct execution passes Shell separators literally ({shown}): {command}",
                     "CodeExecutor",
                     show_popup=False,
                 )
@@ -645,7 +734,10 @@ class CodeExecutor:
         """Split one normalized command line the way this platform starts it."""
 
         if self.system == "Windows":
-            return self._split_windows_command_line(command)
+            parts = self._split_windows_command_line(command)
+            if parts and re.split(r"[\\/]", parts[0])[-1].lower() in {"explorer", "explorer.exe"}:
+                parts[1:] = map(_explorer_argument, parts[1:])
+            return parts
         return shlex.split(command, posix=True)
 
     def preview_command(self, command: str, *, shell: bool) -> CommandPreview:
@@ -660,23 +752,26 @@ class CodeExecutor:
 
         if not isinstance(command, str):
             raise TypeError("command preview requires str")
-        if _is_script_template(command):
-            header, _, body = command.strip().partition("\n")
-            viewer = header[len(_SCRIPT_KEYWORD):].strip()
-            if not viewer:
-                return CommandPreview("script", error="SCRIPT 模板首行缺少查看器命令")
-            if not body.strip():
-                return CommandPreview("script", error="SCRIPT 模板缺少脚本文本")
+        script = parse_script(command)
+        if script is not None:
+            problem = _script_problem(script)
+            if problem:
+                return CommandPreview("script", error=problem)
             try:
-                parts = self._split_plain(self._normalize_command_text(viewer))
+                parts = self._script_program(script.program, self._split_plain)
             except (ValueError, CodeExecutorError) as exc:
                 # The Windows splitter raises its own controlled error where
                 # POSIX raises ValueError; a preview reports either as an error.
                 return CommandPreview("script", error=f"无法拆分参数：{exc}")
-            return CommandPreview("script", tuple(parts), script_text=body)
+            arguments = script_arguments(
+                script.language, parts, SCRIPT_FILE, windows=self.system == "Windows"
+            )
+            return CommandPreview("script", tuple(arguments), script_text=script.file_text(self.system))
         if shell:
             if not command.strip():
                 return CommandPreview("shell", error="命令不能为空")
+            if self.system == "Windows":
+                command = _with_explorer_paths(command)
             return CommandPreview("shell", shell_text=command)
         normalized = self._normalize_command_text(command)
         legacy = _LEGACY_MRICROGL_PATTERN.match(normalized)
@@ -689,7 +784,7 @@ class CodeExecutor:
                 return CommandPreview("script", error=f"无法拆分参数：{exc}")
             return CommandPreview(
                 "script",
-                tuple(parts),
+                (*parts, SCRIPT_FILE),
                 script_text=legacy.group("script").replace("\\n", "\n"),
             )
         try:
@@ -782,13 +877,17 @@ class CodeExecutor:
     ) -> str | list[str]:
         """Return one command in the shape required by the selected mode."""
 
-        if isinstance(command, str) and _is_script_template(command):
-            return self._split_script_command(command)
+        script = parse_script(command) if isinstance(command, str) else None
+        if script is not None:
+            return self._start_script(script)
         if not shell_enabled:
             return self.split_command(command)
         if isinstance(command, str):
             if not command.strip():
                 raise CodeExecutorError("命令不能为空")
+            if self.system == "Windows":
+                command, batch_file = write_batch_file(_with_explorer_paths(command))
+                self._pending_temp_files.append(batch_file)
             return command
         parts = [str(part) for part in command]
         self._validate_command_parts(parts)
@@ -823,37 +922,43 @@ class CodeExecutor:
         self._pending_temp_files.append(script_path)
         return viewer_parts + [str(script_path)]
 
-    def _split_script_command(self, command: str) -> list[str]:
-        """Turn one SCRIPT carrier into a direct viewer + temp-script launch.
+    @staticmethod
+    def _script_program(
+        text: str, split: Callable[[str], list[str]],
+    ) -> list[str]:
+        """The program of a script and its own options.
 
-        ``SCRIPT <viewer>\\n<body>`` is EasyQC's readable form for
-        script-driven viewers (MRIcroGL and friends). The body is written
-        verbatim to a temp file and the viewer is launched directly with
-        it, regardless of the module's interpreter setting: no shell ever
-        parses the script text. The viewer command is validated before the
-        temp file exists so a malformed carrier leaks nothing.
+        The path of an existing file is one program, also with spaces in it.
         """
 
-        header, _, body = command.partition("\n")
-        viewer = header[len(_SCRIPT_KEYWORD):].strip()
-        if not viewer:
-            raise CodeExecutorError("SCRIPT 模板首行缺少查看器命令")
-        if not body.strip():
-            raise CodeExecutorError("SCRIPT 模板缺少脚本文本")
-        viewer_parts = self.split_command(viewer)
+        return [text] if Path(text).is_file() else split(text)
+
+    def _start_script(self, script: ScriptCommand) -> list[str]:
+        """Write the script to a temporary file; the arguments that run it.
+
+        The program is started directly, whatever mode the command group has:
+        no Shell ever reads the script. The program is checked before the file
+        exists, so a wrong command leaves nothing behind.
+        """
+
+        problem = _script_problem(script)
+        if problem:
+            raise CodeExecutorError(problem)
+        program = self._script_program(script.program, self.split_command)
+        # MATLAB runs only files whose name is a valid identifier, as this is.
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            suffix=".py",
+            suffix=SUFFIXES[script.language],
             prefix="easyqc_script_",
             delete=False,
         ) as handle:
-            handle.write(body)
-            if not body.endswith("\n"):
-                handle.write("\n")
+            handle.write(script.file_text(self.system))
             script_path = Path(handle.name)
         self._pending_temp_files.append(script_path)
-        return viewer_parts + [str(script_path)]
+        return script_arguments(
+            script.language, program, str(script_path), windows=self.system == "Windows"
+        )
 
     def _consume_pending_temp_files(self) -> list[Path]:
         temp_files = self._pending_temp_files
@@ -866,7 +971,7 @@ class CodeExecutor:
                 temp_file.unlink(missing_ok=True)
             except Exception as exc:
                 log_error(
-                    f"viewer 临时文件清理失败: {temp_file}: {exc}",
+                    f"Temporary viewer file was not removed: {temp_file}: {exc}",
                     "CodeExecutor",
                     show_popup=False,
                 )
@@ -923,6 +1028,10 @@ class CodeExecutor:
             if stderr_path is not None
             else ""
         )
+        # Checked a moment later, when the window may show another item.
+        context = self._process_contexts.get(process.pid)
+        if context is not None and context.easyqcid:
+            command_label = f"{context.easyqcid} · {command_label}"
         message = f"查看器启动后立即退出: {command_label} (exit={returncode})"
         return f"{message}: {detail}" if detail else message
 
@@ -972,11 +1081,26 @@ class CodeExecutor:
         """Render a sequence command for display without changing execution."""
 
         if isinstance(command, str):
-            return command
+            script = parse_script(command)
+            return command if script is None else f"{script.description}: {script.body}"
         parts = [str(part) for part in command]
         if self.system == "Windows":
             return subprocess.list2cmdline(parts)
         return shlex.join(parts)
+
+    def _child_environment(self, command: str | Sequence[str]) -> dict[str, str]:
+        """The environment a command is started with.
+
+        A temporary Python script writes what it prints in UTF-8, the encoding
+        EasyQC reads it with: on Windows a Python would otherwise write in the
+        code page of the console.
+        """
+
+        environment = dict(external_command_environment(system=self.system))
+        script = parse_script(command) if isinstance(command, str) else None
+        if script is not None and script.language == PYTHON:
+            environment["PYTHONUTF8"] = "1"
+        return environment
 
     def run_command(
         self,
@@ -985,29 +1109,32 @@ class CodeExecutor:
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
         shell_enabled = self.shell_enabled
-        script_carrier = isinstance(command, str) and _is_script_template(command)
+        script_carrier = isinstance(command, str) and parse_script(command) is not None
         args = self._command_for_subprocess(
             command,
             shell_enabled=shell_enabled,
         )
-        command_label = self._command_label(args)
+        effective_shell = shell_enabled and not script_carrier
+        command_label = self._command_label(command if effective_shell else args)
         temp_files = self._consume_pending_temp_files()
+        options = {"creationflags": CREATION_FLAGS} if effective_shell and self.system == "Windows" else {}
         try:
             return subprocess.run(
                 args,
                 cwd=cwd,
-                env=external_command_environment(system=self.system),
-                shell=shell_enabled and not script_carrier,
+                env=self._child_environment(command),
+                shell=effective_shell,
                 check=False,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 capture_output=True,
                 timeout=self.timeout if timeout is None else timeout,
+                **options,
             )
         except OSError as exc:
             log_error(
-                f"命令运行失败: {command_label}: {exc}",
+                f"Command did not run: {command_label}: {exc}",
                 "CodeExecutor",
                 show_popup=False,
             )
@@ -1069,15 +1196,15 @@ class CodeExecutor:
 
         self._require_open()
         shell_enabled = self.shell_enabled if shell is None else bool(shell)
-        script_carrier = isinstance(command, str) and _is_script_template(command)
+        script_carrier = isinstance(command, str) and parse_script(command) is not None
         effective_shell = shell_enabled and not script_carrier
         args = self._command_for_subprocess(
             command,
             shell_enabled=shell_enabled,
         )
-        command_label = self._command_label(args)
+        command_label = self._command_label(command if effective_shell else args)
         temp_files = self._consume_pending_temp_files()
-        child_environment = external_command_environment(system=self.system)
+        child_environment = self._child_environment(command)
         journal = self._output_journal()
         try:
             capture = journal.begin_execution(
@@ -1104,7 +1231,10 @@ class CodeExecutor:
         }
 
         if self.system == "Windows":
-            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            popen_kwargs["creationflags"] = (
+                CREATION_FLAGS if effective_shell
+                else getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            )
         else:
             popen_kwargs["start_new_session"] = True
 
@@ -1119,7 +1249,7 @@ class CodeExecutor:
                 f"命令启动失败: {command_label}: {exc}",
             )
             log_error(
-                f"viewer 启动失败: {command_label}: {exc}",
+                f"Viewer did not start: {command_label}: {exc}",
                 "CodeExecutor",
                 show_popup=False,
             )
@@ -1183,7 +1313,7 @@ class CodeExecutor:
                 command_label,
                 returncode,
             )
-            log_error(message, "CodeExecutor", show_popup=False)
+            log_error(english_text(message), "CodeExecutor", show_popup=False)
             self._forget_process(process)
             failures.append(message)
         if failures:
@@ -1415,6 +1545,13 @@ class CodeExecutor:
             self._finalize_process_output(process, returncode)
             self._forget_process(process)
 
+    def has_running_commands(self) -> bool:
+        """Whether any command runs; cheap enough to ask several times a second."""
+
+        self._require_open()
+        self._reconcile_finished_processes()
+        return bool(self.current_processes)
+
     def running_commands(self) -> tuple[RunningCommand, ...]:
         """Commands EasyQC still tracks, in start order (ended ones dropped)."""
 
@@ -1432,7 +1569,7 @@ class CodeExecutor:
             for process in self.current_processes
         )
 
-    def stop_commands(self, execution_ids, timeout: float = 5) -> int:
+    def stop_commands(self, execution_ids, timeout: float = VIEWER_EXIT_TIMEOUT) -> int:
         """Stop the tracked commands with these ids; return how many stopped.
 
         Ids that are no longer tracked (the command ended meanwhile) are
@@ -1447,20 +1584,39 @@ class CodeExecutor:
             for process in self.current_processes
             if self._process_execution_ids.get(process.pid) in wanted
         ]
-        for process in targets:
-            self._stop_process(process, timeout)
+        self._stop_together(targets, timeout)
         return len(targets)
 
-    def close_current_processes(self, timeout: float = 5) -> None:
-        remaining: list[subprocess.Popen] = []
-        for process in tuple(self.current_processes):
+    def close_current_processes(self, timeout: float = VIEWER_EXIT_TIMEOUT) -> None:
+        self.current_processes = self._stop_together(self.current_processes, timeout)
+
+    def _stop_together(self, processes, timeout: float) -> list[subprocess.Popen]:
+        """Stop these commands; return those that must be kept.
+
+        All are told to end before any is waited for, and the waiting is
+        ``timeout`` in all: the interface stands still meanwhile.
+        """
+
+        processes = tuple(processes)
+        if self.system != "Windows" and _process_groups() and len(processes) > 1:
+            for process in processes:
+                if process.poll() is None:
+                    self._mark_stop_requested(process)
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+        kept = []
+        deadline = time.monotonic() + timeout
+        for process in processes:
             if not self._stop_process(process, timeout):
-                remaining.append(process)
-        self.current_processes = remaining
+                kept.append(process)
+            timeout = max(0.05, deadline - time.monotonic())
+        return kept
 
     def _signal_group_until_gone(self, pgid: int, timeout: float) -> None:
         """POSIX: SIGTERM the group, then SIGKILL whatever is left at timeout."""
 
+        if not _process_groups():
+            return
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(pgid, sig)
@@ -1523,10 +1679,12 @@ class CodeExecutor:
                         "<viewer>",
                     )
                     log_error(
-                        self._startup_failure_message(
-                            process,
-                            command_label,
-                            returncode,
+                        english_text(
+                            self._startup_failure_message(
+                                process,
+                                command_label,
+                                returncode,
+                            )
                         ),
                         "CodeExecutor",
                         show_popup=False,
@@ -1538,8 +1696,12 @@ class CodeExecutor:
             tree_stop_error: ProcessTreeStopError | None = None
             if self.system == "Windows":
                 tree_stop_error = self._stop_tree(process, force=False)
-            else:
+            elif _process_groups():
                 os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+            else:
+                # A POSIX-style system named on a host without process groups:
+                # the launcher alone can be asked.
+                process.terminate()
 
             try:
                 if isinstance(tree_stop_error, TaskkillRefusedError):
@@ -1550,8 +1712,10 @@ class CodeExecutor:
             except subprocess.TimeoutExpired:
                 if self.system == "Windows":
                     tree_stop_error = self._stop_tree(process, force=True)
-                else:
+                elif _process_groups():
                     os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                else:
+                    process.kill()
                 returncode = process.wait()
             if returncode is None:
                 returncode = process.returncode
@@ -1563,8 +1727,8 @@ class CodeExecutor:
                 # Said out loud, once per stop: what the command started may
                 # still run after only its own process was ended.
                 log_error(
-                    "无法结束进程树，只结束了直接子进程 "
-                    f"(PID {process.pid}): {tree_stop_error}",
+                    "The process tree was not stopped, only the process itself "
+                    f"(PID {process.pid}): {english_text(tree_stop_error)}",
                     "CodeExecutor",
                     show_popup=False,
                 )
@@ -1573,7 +1737,16 @@ class CodeExecutor:
             return True
         except ProcessLookupError as exc:
             try:
-                returncode = process.poll()
+                # The group was already gone when it was signalled, as when a
+                # viewer ends on its own right after the group's SIGTERM: ask
+                # the launcher directly, then give it the rest of the timeout
+                # to report how it ended.
+                with suppress(OSError):
+                    process.terminate()
+                try:
+                    returncode = process.wait(timeout=max(0.0, timeout))
+                except subprocess.TimeoutExpired:
+                    returncode = process.poll()
                 if returncode is None:
                     raise RuntimeError(
                         "viewer process disappeared before its return code "
@@ -1584,17 +1757,18 @@ class CodeExecutor:
                 return True
             except Exception as recovery_exc:
                 log_error(
-                    "viewer 进程清理失败 "
+                    "Viewer process was not cleaned up "
                     f"(PID {getattr(process, 'pid', '?')}): "
-                    f"{recovery_exc}",
+                    f"{english_text(recovery_exc)}",
                     "CodeExecutor",
                     show_popup=False,
                 )
                 return False
         except Exception as exc:
             log_error(
-                f"viewer 进程清理失败 (PID {getattr(process, 'pid', '?')}): "
-                f"{exc}",
+                "Viewer process was not cleaned up "
+                f"(PID {getattr(process, 'pid', '?')}): "
+                f"{english_text(exc)}",
                 "CodeExecutor",
                 show_popup=False,
             )
@@ -1612,8 +1786,7 @@ class CodeExecutor:
                 for process in self.current_processes
             ]
             raise CodeExecutorError(
-                "viewer process cleanup is incomplete for PID(s): "
-                f"{process_ids!r}"
+                f"还有查看器进程没有结束，PID: {process_ids!r}"
             )
         if self._command_output_journal is not None:
             self._command_output_journal.close()
@@ -1623,6 +1796,12 @@ class CodeExecutor:
 def template_variable_names(template: str) -> set[str]:
     """Names written as ``${name}``, ``{name}`` or ``$name`` in one template."""
 
+    script = parse_script(template)
+    if script is not None:
+        # Each language has its own idea of what is code and what is not.
+        return template_variable_names(script.program) | script_names(
+            script.body, script.language
+        )
     names: set[str] = set()
     for match in CodeExecutor._PLACEHOLDER.finditer(str(template or "")):
         name = (
@@ -1643,13 +1822,4 @@ def validate_template_columns(code: str, available_columns: set[str]) -> list[st
     a name in ${var}/{var}/$var may intentionally belong to the Shell rather
     than EasyQC. Shell command substitutions such as $(mktemp) are not names.
     """
-    referenced: set[str] = set()
-    for match in CodeExecutor._BRACE_PLACEHOLDER.finditer(code):
-        name = match.group(1) or match.group(2)
-        if name:
-            referenced.add(name)
-    for match in CodeExecutor._BARE_DOLLAR.finditer(code):
-        referenced.add(match.group(1))
-
-    missing = referenced - set(available_columns)
-    return sorted(missing)
+    return sorted(template_variable_names(code) - set(available_columns))

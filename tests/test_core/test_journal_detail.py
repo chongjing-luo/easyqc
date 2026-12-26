@@ -20,6 +20,8 @@ from core.journal_service import (
 )
 from core.journal_text import filter_text, module_items
 from core.project_service import ProjectService
+from core.result_column import FORMULA, PYTHON, ResultColumn
+from core.result_columns import ResultColumnState
 from core.row_scope import SelectedRows
 from core.table_service import TableService
 from models.derived_formula import DerivedColumnFormula
@@ -223,7 +225,10 @@ def test_an_export_says_what_the_file_holds(setup, tmp_path):
         columns=("easyqcid", "z"),
         expression=_where(FilterCondition("site", "==", "B")),
         sort_rules=(SortRule("fd", False),),
-        python_runs=((("z",), "df['z'] = 1"), (("hidden",), "df['hidden'] = 2")),
+        made=(
+            ResultColumnState(ResultColumn(("z",), PYTHON, "df['z'] = 1"), ("z",), stale=True),
+            ResultColumnState(ResultColumn(("hidden",), FORMULA, "1"), ("hidden",)),
+        ),
     )
     entry = _last(setup)
     assert (entry.tag, entry.title) == ("table.export", "out.csv")
@@ -234,7 +239,8 @@ def test_an_export_says_what_the_file_holds(setup, tmp_path):
         'Filter: [site] = "B"',
         "Sorted by: [fd] descending",
         "Columns (2): easyqcid, z",
-        "Columns made by Python for this table: z. Code:",
+        "Added in the results table: z (values of an earlier run)",
+        "Python code:",
         "    df['z'] = 1",
     ]
 
@@ -271,6 +277,15 @@ def test_result_associations_are_recorded(setup):
     assert changed.title == "Changed Copy site"
     assert changed.text.splitlines() == [
         "Changed rule “Copy site”", "Ignore spaces around the matched values: yes → no",
+    ]
+    service.save_result_associations([{**rule, "trim": False, "enabled": False}], notify=False)
+    off = _last(setup)
+    assert (off.title, off.text) == ("Turned off Copy site", "Turned off rule “Copy site”")
+    service.save_result_associations([rule], notify=False)
+    on = _last(setup)
+    assert on.title == "Turned on Copy site"
+    assert on.text.splitlines() == [
+        "Turned on rule “Copy site”", "Ignore spaces around the matched values: no → yes",
     ]
     service.save_result_associations([], notify=False)
     deleted = _last(setup)

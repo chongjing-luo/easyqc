@@ -6,12 +6,14 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+from core.code_executor import default_command_mode
 from core.template_service import TemplateService
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import module_command_groups
 from gui_qt.qc_preferences import auto_open_viewer_on_start, row_commands_close_previous
 from models.qcmodule import QCModule, Score, Tag
+from tests.test_gui_qt.test_command_debug_dialog import choose_mode
 
 
 def _page(qtbot, tmp_path):
@@ -228,7 +230,7 @@ def test_cross_project_page_module_editor_preserves_hidden_payload(
     page.module_editor.clear()
     assert page.module_editor.score_table.rowCount() == 1
     assert page.module_editor.score_table.height() < two_rows_height
-    assert page.module_editor.command_editor.cards[0].values()[1] == "direct"
+    assert page.module_editor.command_editor.cards[0].values()[1] == default_command_mode()
     page.module_editor.load_module(module)
     page.module_editor.module_label.setText("Edited label")
     card = page.module_editor.command_editor.cards[0]
@@ -439,7 +441,7 @@ def _edit_template_form(editor) -> dict:
 def test_selecting_another_template_asks_before_unsaved_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     page, templates, _language = _page(qtbot, tmp_path)
     first = templates.add_module(_template("AnatQC", "解剖模板"), display_order=10)
@@ -448,19 +450,9 @@ def test_selecting_another_template_asks_before_unsaved_edits_are_dropped(
     page.tabs.setCurrentWidget(page.modules_tab)
     editor = page.module_editor
     edited = _edit_template_form(editor)
-    questions: list[tuple] = []
-
-    def refuse(*args, **kwargs):
-        questions.append(args)
-        return QMessageBox.No
-
-    monkeypatch.setattr(QMessageBox, "question", refuse)
-
-    # "否": the edited template stays selected and nothing is lost.
+    # "继续编辑": the edited template stays selected and nothing is lost.
     page.module_list.setCurrentRow(1)
-    assert len(questions) == 1
-    assert questions[0][1] == "尚未保存"
-    assert questions[0][2] == "放弃当前未保存的模板修改并切换到所选模板？"
+    assert unsaved_question.asked == ["AnatQC — 解剖模板 的修改还没有保存。要保存吗？"]
     qtbot.waitUntil(lambda: page.module_list.currentRow() == 0)
     assert page.module_list.selectedItems() == [page.module_list.item(0)]
     assert page._editing_module_id == first.module_id
@@ -470,38 +462,58 @@ def test_selecting_another_template_asks_before_unsaved_edits_are_dropped(
     # A real click on another row is refused the same way.
     target = page.module_list.visualItemRect(page.module_list.item(1))
     qtbot.mouseClick(page.module_list.viewport(), Qt.LeftButton, pos=target.center())
-    assert len(questions) == 2
+    assert len(unsaved_question.asked) == 2
     qtbot.waitUntil(lambda: page.module_list.currentRow() == 0)
     assert page.module_list.selectedItems() == [page.module_list.item(0)]
     assert _template_form_values(editor) == edited
 
-    # "放弃": the switch goes through and the editor shows the other template.
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: QMessageBox.Yes,
-    )
+    # "不保存": the switch goes through and the editor shows the other template.
+    unsaved_question.answer = "discard"
     page.module_list.setCurrentRow(1)
     assert page.module_list.currentRow() == 1
     assert editor.module_name.text() == "FuncQC"
     assert not page.has_unsaved_module_template_edits()
 
 
-def test_saving_or_discarding_a_template_clears_the_gate_and_a_clean_editor_switches_freely(
+def test_saving_from_the_question_stores_the_template_and_shows_the_chosen_one(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     page, templates, _language = _page(qtbot, tmp_path)
     first = templates.add_module(_template("AnatQC", "解剖模板"), display_order=10)
     templates.add_module(_template("FuncQC", "功能模板"), display_order=20)
     page.refresh_modules(first.module_id)
     editor = page.module_editor
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_args, **_kwargs: pytest.fail("a clean template editor must not ask"),
-    )
+    unsaved_question.answer = "save"
+
+    # It cannot be saved: the edited template stays, with the reason shown.
+    _edit_template_form(editor)
+    editor.module_name.setText("")
+    page.module_list.setCurrentRow(1)
+    qtbot.waitUntil(lambda: page.module_list.currentRow() == 0)
+    assert editor.error_label.text()
+    assert page.has_unsaved_module_template_edits()
+    assert templates.module(first.module_id).module.label == "解剖模板"
+
+    editor.module_name.setText("AnatQC")
+    page.module_list.setCurrentRow(1)
+    qtbot.waitUntil(lambda: editor.module_name.text() == "FuncQC")
+    assert page.module_list.currentRow() == 1
+    assert templates.module(first.module_id).module.label == "未保存的模板标签"
+    assert not page.has_unsaved_module_template_edits()
+
+
+def test_saving_or_discarding_a_template_clears_the_gate_and_a_clean_editor_switches_freely(
+    qtbot,
+    tmp_path,
+    unsaved_question,
+) -> None:
+    page, templates, _language = _page(qtbot, tmp_path)
+    first = templates.add_module(_template("AnatQC", "解剖模板"), display_order=10)
+    templates.add_module(_template("FuncQC", "功能模板"), display_order=20)
+    page.refresh_modules(first.module_id)
+    editor = page.module_editor
 
     # Clean editor: rows switch and a refresh reloads the stored template, as before.
     page.module_list.setCurrentRow(1)
@@ -528,6 +540,7 @@ def test_saving_or_discarding_a_template_clears_the_gate_and_a_clean_editor_swit
 
     page.module_list.setCurrentRow(1)
     assert editor.module_name.text() == "FuncQC"
+    assert unsaved_question.asked == []
 
 
 def test_a_blank_new_template_is_clean_until_edited(qtbot, tmp_path) -> None:
@@ -590,26 +603,23 @@ def _edited_page(qtbot, tmp_path, language: str = "zh_CN"):
 def test_creating_a_template_asks_before_unsaved_edits_are_dropped(
     qtbot,
     tmp_path,
-    monkeypatch,
+    unsaved_question,
 ) -> None:
     page, templates, first, edited = _edited_page(qtbot, tmp_path)
     editor = page.module_editor
-    dialogs = _DialogRecorder(monkeypatch, QMessageBox.No)
 
-    # "否": the edited template stays in the editor, nothing is asked twice.
+    # "继续编辑": the edited template stays in the editor, nothing is asked twice.
     page.new_module_button.click()
-    assert len(dialogs.prompts) == 1
-    assert dialogs.prompts[0][1] == "尚未保存"
-    assert dialogs.prompts[0][2] == "放弃当前未保存的模板修改并新建模板？"
+    assert unsaved_question.asked == ["AnatQC — 解剖模板 的修改还没有保存。要保存吗？"]
     assert page._editing_module_id == first.module_id
     assert page.module_list.selectedItems() == [page.module_list.item(0)]
     assert _template_form_values(editor) == edited
     assert page.has_unsaved_module_template_edits()
 
-    # "是": a blank new template replaces the edited one; the library is untouched.
-    dialogs.answer = QMessageBox.Yes
+    # "不保存": a blank new template replaces the edited one; the library is untouched.
+    unsaved_question.answer = "discard"
     page.new_module_button.click()
-    assert len(dialogs.prompts) == 2
+    assert len(unsaved_question.asked) == 2
     assert page._editing_module_id is None
     assert page.module_list.selectedItems() == []
     assert editor.module_name.text() == ""
@@ -623,6 +633,7 @@ def test_importing_a_template_asks_before_the_library_is_written(
     qtbot,
     tmp_path,
     monkeypatch,
+    unsaved_question,
 ) -> None:
     page, templates, first, edited = _edited_page(qtbot, tmp_path)
     editor = page.module_editor
@@ -633,22 +644,19 @@ def test_importing_a_template_asks_before_the_library_is_written(
         "getOpenFileName",
         lambda *_args, **_kwargs: (str(incoming), ""),
     )
-    dialogs = _DialogRecorder(monkeypatch, QMessageBox.No)
 
-    # "否": nothing is written to the template library, the editor keeps the edits.
+    # "继续编辑": nothing is written to the template library, the editor keeps the edits.
     page.import_module_button.click()
-    assert len(dialogs.prompts) == 1
-    assert dialogs.prompts[0][1] == "尚未保存"
-    assert dialogs.prompts[0][2] == "放弃当前未保存的模板修改并导入模板？"
+    assert unsaved_question.asked == ["AnatQC — 解剖模板 的修改还没有保存。要保存吗？"]
     assert templates.modules() == before
     assert page._editing_module_id == first.module_id
     assert _template_form_values(editor) == edited
     assert page.has_unsaved_module_template_edits()
 
-    # "是": the file is imported and its template is shown.
-    dialogs.answer = QMessageBox.Yes
+    # "不保存": the file is imported and its template is shown.
+    unsaved_question.answer = "discard"
     page.import_module_button.click()
-    assert len(dialogs.prompts) == 2
+    assert len(unsaved_question.asked) == 2
     assert page.module_error_label.text() == ""
     assert editor.module_name.text() == "ImportedQC"
     assert editor.module_label.text() == "导入的模板"
@@ -797,7 +805,7 @@ def test_debug_apply_and_save_creates_a_new_template(qtbot, tmp_path) -> None:
 
     assert [record.module.name for record in templates.modules().records] == ["AnatQC"]
     assert module_command_groups(templates.modules().records[0].module) == [
-        ("viewer {image}", "direct")
+        ("viewer {image}", default_command_mode())
     ]
     assert editor.command_editor.debug_window() is None
     assert results == [QDialog.DialogCode.Accepted]
@@ -876,7 +884,7 @@ def test_debug_apply_and_save_stores_nothing_while_the_shell_syntax_warning_is_c
         qtbot, tmp_path, code="viewer {image} | report"
     )
     stored_before = templates.module(first.module_id).module.to_legacy_dict()
-    dialog.direct_radio.click()
+    choose_mode(dialog, "direct")
     dialogs = _DialogRecorder(monkeypatch, QMessageBox.No)
     results, _closes = _ends_of(dialog)
 

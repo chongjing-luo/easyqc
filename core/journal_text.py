@@ -23,7 +23,10 @@ from typing import Any, NamedTuple
 
 from core.custom_functions import custom_function_registry
 from core.formula_parser import FormulaError, FormulaParser
-from models.qcmodule import QCModule, module_software, ordered_command_groups
+from core.module_order import ORDER_RANDOM, module_order
+from core.result_column import FORMULA, ResultColumn
+from core.script_command import parse_script
+from models.qcmodule import QCModule, ordered_command_groups
 from models.result_association import ResultAssociationRule
 from models.table_view_state import (
     FORMULA_FILTER_OPERATOR,
@@ -235,7 +238,7 @@ def _filter_item_text(expression: FilterExpression | None) -> str:
 # bookkeeping or belongs to a rating.
 _MODULE_SKIPPED = frozenset({
     "name", "label", "rater", "scores", "tags", "code", "interper", "commands",
-    "software", "qc_filter", "time", "easyqcid", "value", "code_exe",
+    "software", "qc_filter", "qc_order", "time", "easyqcid", "value", "code_exe",
 })
 _MODULE_OTHER_NAMES = {
     "control": "Close running viewers before opening the next",
@@ -245,6 +248,18 @@ _MODULE_OTHER_NAMES = {
     "button": "Button style",
     "showing": "Shown",
 }
+
+
+def _order_text(payload: Mapping[str, Any]) -> str:
+    order = module_order(payload)
+    if order.mode == ORDER_RANDOM:
+        return f"random (seed {order.seed})"
+    keys = [
+        f"{rule.formula or f'[{rule.column}]'} {'ascending' if rule.ascending else 'descending'}"
+        for rule in order.sort_rules
+    ]
+    formulas = [rule.formula for rule in order.sort_rules if rule.formula]
+    return "\n".join([", ".join(keys), *function_lines(*formulas)]) if keys else ""
 
 
 def module_items(payload: Mapping[str, Any]) -> list[Item]:
@@ -270,12 +285,17 @@ def module_items(payload: Mapping[str, Any]) -> list[Item]:
     for number, (code, mode, software) in enumerate(commands, 1):
         if not str(code or "").strip():
             continue
+        script = parse_script(str(code))
+        if script is not None:
+            code = script.body
+            mode = script.description
         items.append(Item(f"command.{number}", f"Command {number}", str(code).strip()))
         items.append(Item(f"mode.{number}", f"Command {number} mode", str(mode)))
         items.append(
             Item(f"software.{number}", f"Command {number} software", names(software))
         )
     items.append(Item("filter", "QC list filter", _filter_item_text(_stored_filter(module.qc_filter))))
+    items.append(Item("order", "QC order", _order_text(payload)))
     # Whatever else a module has, now or in a later format, is not left out.
     defaults = QCModule(name=module.name, label=module.label).to_legacy_dict()
     stored = module.to_legacy_dict()
@@ -328,12 +348,30 @@ def association_change_lines(
             _names, body = change_lines(
                 association_items(old[rule_id]), association_items(new[rule_id])
             )
-            if not body:
+            if old[rule_id].enabled != new[rule_id].enabled:
+                word = "Turned on" if new[rule_id].enabled else "Turned off"
+            elif not body:
                 continue
-        name = (new.get(rule_id) or old[rule_id]).name
-        summary.append(f"{word} {name}")
-        lines.extend([f"{word} rule “{name}”", *body])
+        rule = new.get(rule_id) or old[rule_id]
+        if word in ("Added", "Deleted") and not rule.enabled:
+            body.append("Applied: no")
+        summary.append(f"{word} {rule.name}")
+        lines.extend([f"{word} rule “{rule.name}”", *body])
     return summary, lines
+
+
+def result_column_lines(column: ResultColumn) -> list[str]:
+    """How a column of the results table is made: formula or code, and its rows."""
+
+    lines = (
+        [f"Formula: {column.source}", *function_lines(column.source)]
+        if column.kind == FORMULA
+        else ["Python code:", *indent(column.source.strip("\n"))]
+    )
+    if filter_text(column.filter):
+        lines.append(f"Only rows that meet: {filter_text(column.filter)}")
+        lines.extend(function_lines(*filter_formulas(column.filter)))
+    return lines
 
 
 # ---------------------------------------------------------------------- files
@@ -362,6 +400,7 @@ __all__ = [
     "item_lines",
     "module_items",
     "names",
+    "result_column_lines",
     "sort_text",
     "value_change_lines",
     "value_text",

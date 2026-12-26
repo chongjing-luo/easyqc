@@ -97,6 +97,18 @@ class Rating:
 
         return f"{self.module_name}-{self.rater}-{self.easyqcid}.json"
 
+    @property
+    def is_unrated(self) -> bool:
+        """Whether a module with scores was left as it opens: nothing chosen,
+        ticked or noted. Tags alone say something unticked too ("no problem")."""
+
+        return (
+            bool(self.scores)
+            and all(value in (None, "") for value in self.scores.values())
+            and not any(self.tags.values())
+            and not str(self.notes or "").strip()
+        )
+
     @classmethod
     def from_module(cls, module: _ModuleLike) -> "Rating":
         return cls(
@@ -113,6 +125,15 @@ class Rating:
 
     @classmethod
     def from_legacy_dict(cls, data: dict[str, Any]) -> "Rating":
+        for key in ("name", "rater", "easyqcid"):
+            if key not in data:
+                raise ValueError(f"评分文件缺少 {key}")
+        for key in ("scores", "tags"):
+            if not isinstance(data.get(key, {}), dict):
+                raise ValueError(f"评分文件的 {key} 必须是对象")
+        for key in ("notes", "time"):
+            if not isinstance(data.get(key), (str, datetime, type(None))):
+                raise ValueError(f"评分文件的 {key} 必须是文本")
         return cls(
             module_name=data["name"],
             rater=data["rater"],

@@ -25,7 +25,7 @@ from typing import NamedTuple
 import pytest
 
 import build as build_script
-from scripts.build_native_installer import read_product_version
+from build_native_installer import read_product_version
 
 
 EASYQC_ROOT = Path(__file__).resolve().parents[2]
@@ -37,7 +37,8 @@ def _checkout(root: Path, version_source: str) -> Path:
     """A self-contained checkout: the entry declares the version, never runs."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "easyqc.py").write_text(version_source, encoding="utf-8")
-    (root / "easyqc.spec").write_text("# fixture spec: never executed\n", encoding="utf-8")
+    (root / "packaging").mkdir(exist_ok=True)
+    (root / "packaging" / "easyqc.spec").write_text("# fixture spec: never executed\n", encoding="utf-8")
     return root
 
 
@@ -69,7 +70,7 @@ def _legacy_build(
     renamed: list[str] = []
     steps: list[str] = []
     for name, value in (
-        ("SCRIPT_DIR", checkout),
+        ("PROJECT_ROOT", checkout),
         ("DIST_DIR", tmp_path / "dist"),
         ("BUILD_DIR", tmp_path / "build"),
     ):
@@ -105,20 +106,9 @@ def _legacy_build(
     return _LegacyBuild(environments, renamed, steps)
 
 
-def _forget_scripts_package(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Makes ``scripts`` unimportable, as in a checkout without ``scripts/``."""
-    for name in [name for name in sys.modules if name.split(".")[0] == "scripts"]:
-        monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setattr(
-        sys,
-        "path",
-        [
-            entry
-            for entry in sys.path
-            if not (Path(entry or ".").resolve() / "scripts").is_dir()
-        ],
-    )
-    assert importlib.util.find_spec("scripts") is None, "scripts is still importable"
+def _forget_installer_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Makes ``build_native_installer`` unimportable, as if the file were gone."""
+    monkeypatch.setitem(sys.modules, "build_native_installer", None)
 
 
 def test_legacy_build_without_version_takes_the_product_version_of_its_checkout(
@@ -343,7 +333,7 @@ def test_unvalidated_version_cannot_reach_rename_output(
 def test_legacy_build_aborts_when_the_product_version_cannot_be_imported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    _forget_scripts_package(monkeypatch)
+    _forget_installer_module(monkeypatch)
     build = _legacy_build(
         monkeypatch, tmp_path, _checkout(tmp_path / "checkout", _declaring("3.4.5"))
     )
@@ -354,7 +344,7 @@ def test_legacy_build_aborts_when_the_product_version_cannot_be_imported(
     output = capsys.readouterr().out
     assert stop.value.code == 1
     assert ABORT_MESSAGE in output
-    assert "scripts.build_native_installer" in output
+    assert "build_native_installer" in output
     # No literal stands in for the version, and nothing was built or renamed.
     assert "1.0.0" not in output
     assert "打包完成" not in output

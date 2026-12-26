@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QEvent, QSettings, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QButtonGroup,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -37,12 +39,14 @@ from core.assignment import (
     count_assigned,
     parse_rater_names,
 )
+from core.column_types import column_types
 from core.formula_engine import (
     FormulaEngine,
     FormulaEvaluation,
     FormulaEvaluationError,
 )
 from core.formula_parser import FormulaError, ParsedFormula
+from core.result_column import PYTHON, ResultColumn
 from core.row_scope import FilteredRows, RowScopeError, SelectedRows, row_mask
 from gui_qt.independent_windows import make_independent, place_table_window
 from gui_qt.field_help import (
@@ -60,6 +64,7 @@ from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
 from gui_qt.theme import (
     configure_data_grid,
     set_button_role,
+    segmented_control,
     set_label_tone,
     size_window_to_screen,
     tool_icon,
@@ -69,6 +74,19 @@ from models.derived_formula import DerivedColumnFormula
 # A preview task: off the GUI thread, it returns ("formula", …) or
 # ("assignment", …) and what the dialog needs to show that result.
 _PreviewJob = Callable[[], tuple[str, tuple[Any, ...]]]
+
+
+@dataclass(frozen=True)
+class ResultsTarget:
+    """Keeping a new column in the results table, as well as writing it to the list.
+
+    ``save_formula`` (formula, rows to compute) runs on a worker and returns the
+    column's name. ``editing`` is the column being changed; it stays where it is.
+    """
+
+    save_formula: Callable[[DerivedColumnFormula, tuple[str, ...] | None], str]
+    python: PythonTabConfig
+    editing: ResultColumn | None = None
 
 
 class DerivedColumnDialog(QDialog):
@@ -90,6 +108,8 @@ class DerivedColumnDialog(QDialog):
         allow_overwrite: bool = False,
         python: PythonTabConfig | None = None,
         filtered_rows: FilteredRows | None = None,
+        score_options: Mapping[str, tuple[str, ...]] | None = None,
+        results: ResultsTarget | None = None,
     ) -> None:
         """Open the window on ``preview_source``, the whole table to preview.
 
@@ -114,6 +134,9 @@ class DerivedColumnDialog(QDialog):
             str(c) for c in self._preview_source.columns
         )
         self._assignment_handler = assignment_handler
+        # Where the column goes can be chosen (the results page), or it is the list.
+        self._results = results
+        self._list_python = python
         # "只计算筛选出的行": the rows the table filter showed when this window
         # opened, kept by easyqcid. None hides the option (no table filter).
         self._filtered_rows = filtered_rows
@@ -212,11 +235,7 @@ class DerivedColumnDialog(QDialog):
 
         columns = tuple(str(column) for column in self._preview_source.columns)
         # Read off the table's dtypes; the table itself is neither copied nor changed.
-        numeric_columns = frozenset(
-            str(column)
-            for column, dtype in self._preview_source.dtypes.items()
-            if dtype.kind in "iuf"
-        )
+        types = column_types(self._preview_source, score_options)
 
         # Mode tabs: quick template (default) / advanced formula / Python /
         # rater assignment. Quick template and advanced formula are two views
@@ -240,7 +259,7 @@ class DerivedColumnDialog(QDialog):
             columns,
             self.quick_page,
             side_by_side=True,
-            numeric_columns=numeric_columns,
+            column_types=types,
         )
         self.editor.setObjectName("derivedColumnFormulaEditor")
         self.editor.setAccessibleName("新增列公式编辑器")
@@ -256,7 +275,9 @@ class DerivedColumnDialog(QDialog):
         self.python_page: PythonColumnPage | None = None
         if python is not None:
             self.python_page = PythonColumnPage(
-                python, self, columns=self._preview_source.columns
+                python if results is None else results.python,
+                self,
+                columns=self._preview_source.columns,
             )
             self.python_page.resultChanged.connect(self._python_result_changed)
             self.python_page.busyChanged.connect(self._python_busy_changed)
@@ -283,7 +304,7 @@ class DerivedColumnDialog(QDialog):
         self.scope_row = QWidget(content)
         self.scope_row.setObjectName("derivedColumnScopeRow")
         scope_layout = QVBoxLayout(self.scope_row)
-        scope_layout.setContentsMargins(0, 8, 0, 0)
+        scope_layout.setContentsMargins(0, 8, 0, 8)
         scope_layout.setSpacing(2)
         self.scope_check = QCheckBox("只计算筛选出的行", self.scope_row)
         self.scope_check.setObjectName("derivedColumnScope")
@@ -323,6 +344,8 @@ class DerivedColumnDialog(QDialog):
         self.scope_row.setVisible(filtered_rows is not None)
         content_layout.addWidget(self.scope_row)
         self.scope_check.toggled.connect(self._scope_toggled)
+
+        content_layout.addWidget(self._build_destination_row(content))
 
         # One result line under the editor: counts, a sample, and the buttons.
         result_bar = QFrame(content)
@@ -494,6 +517,79 @@ class DerivedColumnDialog(QDialog):
         self._sync_scope_ui()
         self._install_help()
         self._restore_geometry()
+        if results is not None and results.editing is not None:
+            self._show_column(results.editing)
+
+    # ---- where the column goes -------------------------------------------
+
+    def _build_destination_row(self, parent: QWidget) -> QWidget:
+        """ "只在结果表" or "写进总名单"; only the results page has the choice."""
+
+        row = self.destination_row = QWidget(parent)
+        row.setObjectName("derivedColumnDestination")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 2, 0, 10)
+        layout.setSpacing(10)
+        self.results_button = QPushButton("只在结果表", row)
+        self.list_button = QPushButton("写进总名单", row)
+        choice = QButtonGroup(row)
+        for button in (self.results_button, self.list_button):
+            button.setCheckable(True)
+            button.setAccessibleName(button.text())
+            choice.addButton(button)
+        self.results_button.setChecked(self._results is not None)
+        self.list_button.setChecked(self._results is None)
+        layout.addWidget(QLabel("存到", row))
+        layout.addWidget(
+            segmented_control(
+                row, (self.results_button, self.list_button),
+                object_name="derivedColumnDestinationChoice",
+            )
+        )
+        self.destination_hint = QLabel("", row)
+        self.destination_hint.setProperty("role", "secondary")
+        self.destination_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout.addWidget(self.destination_hint, 1)
+        row.setVisible(self._results is not None and self._results.editing is None)
+        self.results_button.toggled.connect(self._destination_changed)
+        return row
+
+    def _to_results(self) -> bool:
+        return self._results is not None and self.results_button.isChecked()
+
+    @Slot(bool)
+    def _destination_changed(self, to_results: bool) -> None:
+        if self.python_page is not None and self._results is not None:
+            # Other rules apply: a run for the other place cannot be used.
+            self.python_page.set_config(
+                self._results.python if to_results else self._list_python
+            )
+        self._set_error("")
+        self._sync_mode_controls()
+        self._sync_scope_ui()
+
+    def _sync_destination_hint(self) -> None:
+        if not self._to_results():
+            hint = "存现在的值，以后评分改了也不变"
+        elif self._current_mode() == "python":
+            hint = "评分改了以后，点一下重新运行"
+        else:
+            hint = "评分改了会自动重算"
+        self.destination_hint.setText(translate_ui_text(hint))
+
+    def _show_column(self, column: ResultColumn) -> None:
+        """Open on a column that exists, to change how it is made."""
+
+        self.setWindowTitle("修改列")
+        if column.kind == PYTHON:
+            if self.python_page is not None:
+                self.python_page.code_edit.setPlainText(column.source)
+                self.mode_tabs.setCurrentWidget(self.python_page)
+        else:
+            self.mode_tabs.setCurrentWidget(self.advanced_page)
+            self.name_edit.setText(column.names[0])
+            self.editor.set_formula(column.source)
+        self.scope_check.setChecked(column.filter is not None and self._scope_mask is not None)
 
     def _install_help(self) -> None:
         """Hover help (with examples) for the fields, tabs and list items."""
@@ -582,12 +678,17 @@ class DerivedColumnDialog(QDialog):
                     "均衡时计入它们已分到的数量。"
                 )
             return f"只给这 {n} 行分配评分者；其余 {m} 行留空。"
-        if mode == "python":
-            if self.python_page is not None and self.python_page.config.target == "results":
+        if self._to_results():
+            if mode == "python":
                 return (
-                    f"df 只含这 {n} 行，均值、排名等整列运算也只在这些行内算；"
-                    f"其余 {m} 行的新列留空。"
+                    f"df 只含符合这个筛选条件的行（现在 {n} 行），其余 {m} 行留空；"
+                    "重新运行时按同样的条件再选一次。"
                 )
+            return (
+                f"只算符合这个筛选条件的行（现在 {n} 行），其余 {m} 行留空；"
+                "以后按同样的条件重新判断。"
+            )
+        if mode == "python":
             return (
                 f"df 只含这 {n} 行，均值、排名等整列运算也只在这些行内算；"
                 f"其余 {m} 行：新增的列留空，修改的列保留原值。"
@@ -599,13 +700,14 @@ class DerivedColumnDialog(QDialog):
 
     def _sync_scope_ui(self) -> None:
         filtered = self._filtered_rows
+        busy = self._background_busy() or (
+            self.python_page is not None and self.python_page.busy
+        )
+        self.destination_row.setEnabled(not busy)
         if filtered is not None:
             total = len(self._preview_source)
             count = self.scope_count
             available = self._scope_mask is not None
-            busy = self._background_busy() or (
-                self.python_page is not None and self.python_page.busy
-            )
             self.scope_check.setEnabled(available and not busy)
             if not available:
                 label = "只计算筛选出的行"
@@ -685,7 +787,12 @@ class DerivedColumnDialog(QDialog):
         self.assign_strata_combo = QComboBox(page)
         self.assign_strata_combo.setAccessibleName("分层列")
         self.assign_strata_combo.addItem("（不分层）", None)
+        # The raters are assigned on the list itself: a rating column, which
+        # only the preview has, cannot be used.
+        own = set(self._existing_columns)
         for column_name in self._preview_source.columns:
+            if own and str(column_name) not in own:
+                continue
             self.assign_strata_combo.addItem(str(column_name), str(column_name))
         form.addRow("分层列（可选）", self.assign_strata_combo)
         layout.addLayout(form)
@@ -814,8 +921,11 @@ class DerivedColumnDialog(QDialog):
 
     def _sync_mode_controls(self) -> None:
         python = self._current_mode() == "python"
-        self.overwrite_check.setVisible(self._allow_overwrite and not python)
+        self.overwrite_check.setVisible(
+            self._allow_overwrite and not python and not self._to_results()
+        )
         self.preview_button.setVisible(not python)
+        self._sync_destination_hint()
         if python and self.python_page is not None:
             self.generate_button.setText(self.python_page.apply_label())
             busy = self._background_busy()
@@ -823,6 +933,8 @@ class DerivedColumnDialog(QDialog):
         else:
             self.generate_button.setText("生成列")
             self.generate_button.setEnabled(not self._background_busy())
+        if self._results is not None and self._results.editing is not None:
+            self.generate_button.setText("保存修改")
 
     @Slot()
     def _python_result_changed(self) -> None:
@@ -870,7 +982,11 @@ class DerivedColumnDialog(QDialog):
         self._sync_preview_hints()
 
     def _overwrite_requested(self) -> bool:
-        return self._allow_overwrite and self.overwrite_check.isChecked()
+        return (
+            self._allow_overwrite
+            and self.overwrite_check.isChecked()
+            and not self._to_results()
+        )
 
     def _request_formula(self) -> DerivedColumnFormula:
         request = DerivedColumnFormula(
@@ -879,6 +995,12 @@ class DerivedColumnDialog(QDialog):
         )
         if "." in request.name:
             raise ValueError("新增列名不能包含点号(.);点号保留给评分结果列")
+        if self._to_results():
+            if request.name in self._preview_source.columns:
+                raise ValueError(
+                    f"列已存在: {request.name}。要改结果表里新增的列，请到“管理新增列”"
+                )
+            return request
         if request.name in self._preview_source.columns:
             is_rating_column = request.name not in self._existing_columns
             if is_rating_column:
@@ -1242,7 +1364,25 @@ class DerivedColumnDialog(QDialog):
         self.preview_controller.cancel()
         self._save_geometry()
         self.preview_window.close()
+        if self.python_page is not None:
+            self.python_page.shutdown()
         super().done(result)
+
+    @Slot()
+    def release(self) -> None:
+        """Destroy the closed window, and with it its copy of the table.
+
+        Destroying it would wait for a task that still runs (a script that was
+        told to stop), so that is let end first.
+        """
+
+        controllers = [self.task_controller, self.preview_controller]
+        if self.python_page is not None:
+            controllers.append(self.python_page.controller)
+        if all(controller.idle for controller in controllers):
+            self.deleteLater()
+        else:
+            QTimer.singleShot(500, self.release)
 
     @staticmethod
     def _row_error_summary(evaluation: FormulaEvaluation) -> str:
@@ -1317,6 +1457,13 @@ class DerivedColumnDialog(QDialog):
             return
         overwrite = self._overwrite_requested()
         rows = self._scope_rows()
+        if self._to_results():
+            save = self._results.save_formula
+            self._revision += 1
+            self._pending_request = (self._revision, ("formula", request))
+            self._set_error("")
+            self.task_controller.submit(self._revision, lambda: save(request, rows))
+            return
         if overwrite and request.name in self._existing_columns:
             if rows is None:
                 question = (
@@ -1466,7 +1613,11 @@ class DerivedColumnDialog(QDialog):
     def _background_busy(self) -> bool:
         """A commit or a preview task is running off the GUI thread."""
 
-        return self.task_controller.busy or self.preview_controller.busy
+        return (
+            self.task_controller.busy
+            or self.preview_controller.busy
+            or (self.python_page is not None and self.python_page.busy)
+        )
 
     @Slot(bool)
     def _background_busy_changed(self, _busy: bool) -> None:
@@ -1508,8 +1659,6 @@ class DerivedColumnDialog(QDialog):
     def reject(self) -> None:
         if self.task_controller.busy:
             return
-        if self.python_page is not None:
-            self.python_page.shutdown()
         super().reject()
 
     @Slot(str)
@@ -1530,4 +1679,4 @@ class DerivedColumnDialog(QDialog):
         return str(value)
 
 
-__all__ = ["DerivedColumnDialog"]
+__all__ = ["DerivedColumnDialog", "ResultsTarget"]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui_qt.field_help import install_field_help, install_item_help, keyed_item_help
+from gui_qt.theme import MessageLabel, code_font
 from models.table_view_state import SortRule
 
 # Column-combo data of the trailing "sort by formula" entry.
@@ -48,7 +48,7 @@ class SortRuleRow(QFrame):
         self.formula_edit = QLineEdit(self)
         self.formula_edit.setObjectName("sortFormula")
         self.formula_edit.setClearButtonEnabled(True)
-        self.formula_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.formula_edit.setFont(code_font())
         self.formula_edit.setPlaceholderText("例如 ABS([fd_mean] - 0.3)")
         self.formula_edit.setToolTip(
             "按公式的结果排序，写法与“新增列 › 高级公式”相同；只影响当前视图，不改表格。"
@@ -153,8 +153,10 @@ class SortPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         heading = QLabel("排序优先级", self)
+        heading.setProperty("role", "cardTitle")
         layout.addWidget(heading)
         hint = QLabel("从上到下依次应用排序规则。", self)
+        hint.setProperty("role", "secondary")
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -176,8 +178,9 @@ class SortPanel(QWidget):
         scroll.setWidget(self.rows_host)
         layout.addWidget(scroll, 1)
 
-        self.error_label = QLabel("", self)
+        self.error_label = MessageLabel("", self)
         self.error_label.setObjectName("sortError")
+        self.error_label.setProperty("role", "error")
         self.error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.error_label.setWordWrap(True)
         self.error_label.setAccessibleName("排序草稿错误")

@@ -310,16 +310,14 @@ def test_table_service_read_csv_keeps_a_byte_order_mark_out_of_a_typed_table(
 
 
 def test_table_service_read_csv_reads_an_ordinary_utf8_table_as_pandas_does(tmp_path) -> None:
-    """M-27: no mark and no type record: the same inference as before."""
+    """M-27: no mark and no type record: pandas' inference, integers kept."""
     path = tmp_path / "plain.csv"
     path.write_bytes("easyqcid,姓名,备注,年龄\nS001,张三,,29\nS002,李四,x,\n".encode("utf-8"))
 
     result = TableService.read_csv(path)
 
-    pd.testing.assert_frame_equal(
-        result,
-        pd.read_csv(path, encoding="utf-8", converters={"easyqcid": lambda value: value}),
-    )
+    expected = pd.read_csv(path, encoding="utf-8", converters={"easyqcid": lambda value: value})
+    pd.testing.assert_frame_equal(result, expected.astype({"年龄": "Int64"}))
 
 
 def test_table_service_read_csv_decodes_the_whole_file_only_when_pandas_refuses_it(

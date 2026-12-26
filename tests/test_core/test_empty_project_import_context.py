@@ -45,6 +45,7 @@ def test_cleared_master_context_keeps_existing_rating_files(tmp_path):
         rating_dir=project.rating_dir / module["name"] / "tester",
         code_executor=services.code_executor,
     )
+    workflow.set_notes("seen")
     workflow.save()
     ratings = {path: path.read_bytes() for path in project.rating_dir.rglob("*.json")}
     assert ratings

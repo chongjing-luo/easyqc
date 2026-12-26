@@ -10,7 +10,8 @@ run belongs to the page: ``ListGeneratorEditor`` (QC list import › 代码生�
 two places reached through ``CodeTemplates``: the project settings ("本项目")
 and the installation ("所有项目"). ``CodeTemplatesPanel`` lists and deletes them
 and edits their name and remark; the "管理模板…" window and the cross-project
-settings page use it.
+settings page use it. The templates that come with EasyQC ("内置",
+``core.builtin_templates``) are in the menu only: they can be loaded, not changed.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal, Slot
-from PySide6.QtGui import QAction, QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -42,7 +43,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.builtin_templates import builtin_templates
 from core.configuration_service import ConfigurationError, ConfigurationService
+from core.constant_values import PROJECT_DIR
 from core.list_generator import (
     COLUMN_CODE,
     LIST_CODE,
@@ -59,6 +62,7 @@ from gui_qt.i18n import (
 )
 from gui_qt.theme import (
     CONTROL_SPACING,
+    code_font,
     segmented_control,
     set_button_role,
     set_label_tone,
@@ -66,11 +70,13 @@ from gui_qt.theme import (
     size_window_to_screen,
 )
 from utils.logger import log_error
+from utils.record_text import english_text
 
 SCOPE_PROJECT = "project"
 SCOPE_INSTALLATION = "installation"
 SCOPES = (SCOPE_PROJECT, SCOPE_INSTALLATION)
-LANGUAGE_LABELS = {"python": "Python", "shell": "Shell"}
+# Comes with EasyQC: loaded from the menu, never a place to save to.
+SCOPE_BUILTIN = "builtin"
 
 
 @dataclass(frozen=True)
@@ -93,7 +99,7 @@ class CodeKind:
 
         if len(self.languages) == 1:
             return script.name
-        return f"{script.name}{separator}{LANGUAGE_LABELS[script.language]}"
+        return f"{script.name}{separator}{_tr(f'listgen.language.{script.language}')}"
 
 
 LIST_CODE_KIND = CodeKind(LIST_CODE, ("python", "shell"), "listcode")
@@ -132,6 +138,12 @@ class CodeTemplates:
             scopes.append(SCOPE_INSTALLATION)
         return tuple(scopes)
 
+    def menu_scopes(self) -> tuple[str, ...]:
+        """The places the menu lists: where templates are kept, then the built-in ones."""
+
+        built_in = (SCOPE_BUILTIN,) if builtin_templates(self.kind.key) else ()
+        return (*self.available_scopes(), *built_in)
+
     def _keeper(self, scope: str) -> ConfigurationService | TemplateService:
         """Both keep templates through the same methods."""
 
@@ -140,6 +152,8 @@ class CodeTemplates:
         return self.configuration if scope == SCOPE_PROJECT else self.templates
 
     def scripts(self, scope: str) -> tuple[ListGeneratorScript, ...]:
+        if scope == SCOPE_BUILTIN:
+            return builtin_templates(self.kind.key)
         if scope not in self.available_scopes():
             return ()
         return self._keeper(scope).code_templates(self.kind.key)
@@ -176,7 +190,7 @@ def _template_errors() -> tuple[type[Exception], ...]:
 
 def _monospace_edit(parent: QWidget, *, read_only: bool) -> QPlainTextEdit:
     edit = QPlainTextEdit(parent)
-    edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+    edit.setFont(code_font())
     edit.setLineWrapMode(QPlainTextEdit.NoWrap)
     edit.setTabStopDistance(edit.fontMetrics().horizontalAdvance(" ") * 4)
     edit.setReadOnly(read_only)
@@ -821,7 +835,7 @@ class CodeEditor(QWidget):
         self.language_group.setExclusive(True)
         self.language_buttons: dict[str, QPushButton] = {}
         for language in self.kind.languages:
-            button = QPushButton(LANGUAGE_LABELS[language], self)
+            button = QPushButton(self)
             button.setCheckable(True)
             self.language_group.addButton(button)
             button.clicked.connect(
@@ -997,7 +1011,7 @@ class CodeEditor(QWidget):
         script = self.loaded_template()
         parts = [self.kind.tr("window_title")]
         if len(self.kind.languages) > 1:
-            parts.append(LANGUAGE_LABELS[self._language])
+            parts.append(_tr(f"listgen.language.{self._language}"))
         if script is not None:
             parts.append(script.name)
         return " · ".join(parts)
@@ -1067,7 +1081,7 @@ class CodeEditor(QWidget):
     def _fill_templates_menu(self) -> None:
         menu = self.templates_menu
         menu.clear()
-        for scope in self.store.available_scopes():
+        for scope in self.store.menu_scopes():
             # A plain disabled entry: the style sheet draws no section titles.
             if menu.actions():
                 menu.addSeparator()
@@ -1108,7 +1122,7 @@ class CodeEditor(QWidget):
             constants = dict(self._constants() or {})
         except Exception as exc:  # noqa: BLE001 - the failure is shown and logged
             log_error(
-                f"读取常量失败: {type(exc).__name__}: {exc}",
+                f"Constants were not read: {type(exc).__name__}: {english_text(exc)}",
                 type(self).__name__,
                 show_popup=False,
             )
@@ -1117,10 +1131,9 @@ class CodeEditor(QWidget):
             )
             failed.setEnabled(False)
             return
-        if not constants:
+        if not set(constants) - {PROJECT_DIR}:
             empty = menu.addAction(_tr("listgen.constants.none"))
             empty.setEnabled(False)
-            return
         for name, value in constants.items():
             shown = str(value)
             if len(shown) > 50:
@@ -1224,7 +1237,9 @@ class CodeEditor(QWidget):
         """
 
         self._close(self.save_dialog, self.templates_dialog)
-        if self._loaded is not None and self._loaded[0] != SCOPE_INSTALLATION:
+        if self._loaded is not None and self._loaded[0] not in (
+            SCOPE_INSTALLATION, SCOPE_BUILTIN,
+        ):
             self._loaded = None
             self._sync_loaded_template()
 
@@ -1289,6 +1304,8 @@ class CodeEditor(QWidget):
         self.constants_button.setText(_tr("listgen.constants"))
         self.stop_button.setText(_tr("listgen.stop"))
         self.language_track.setAccessibleName(_tr("listgen.language"))
+        for language, button in self.language_buttons.items():
+            button.setText(_tr(f"listgen.language.{language}"))
         self.code_edit.setAccessibleName(self.kind.tr("code"))
         self.output_edit.setAccessibleName(_tr("listgen.output"))
         self._retranslate_language_texts()
@@ -1302,7 +1319,6 @@ __all__ = [
     "CodeTemplatesDialog",
     "CodeTemplatesPanel",
     "CodeWindow",
-    "LANGUAGE_LABELS",
     "LIST_CODE_KIND",
     "SCOPE_INSTALLATION",
     "SCOPE_PROJECT",

@@ -21,7 +21,7 @@ def test_command_only_rejects_snapshot_invalidated_inside_the_same_project(tmp_p
         config.delete_subject_rows(("S01_rest02",), notify=False)
     context.snapshot()
 
-    with pytest.raises(ProjectContextError, match="stale|失效|名单|current"):
+    with pytest.raises(ProjectContextError, match="请刷新项目后再试|当前项目里没有"):
         context.launch_row_command(stale, "S01_rest02", "RestQC")
     assert executor.commands == []
 
@@ -46,7 +46,7 @@ def test_association_output_cannot_claim_a_configured_but_unrated_result_field(t
     rule["fields"] = [["score1", "OtherQC.rater1.score1"]]
     before = config.current_project.settings_path.read_bytes()
 
-    with pytest.raises(ValueError, match="重名|reserved|collision"):
+    with pytest.raises(ValueError, match="保留的名字"):
         config.save_result_associations([rule], notify=False)
 
     assert config.current_project.settings_path.read_bytes() == before

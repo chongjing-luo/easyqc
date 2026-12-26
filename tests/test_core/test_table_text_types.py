@@ -236,10 +236,8 @@ def test_csv_without_type_record_keeps_digits_a_number_cannot_give_back(cells, e
 
 
 @pytest.mark.parametrize("cells", [
-    ["5", "", "7"],  # blanks: floats, as pandas reads them
     ["0", "7", "10"],
     ["100", "-5", "15"],
-    ["9007199254740992", "5", ""],  # large, but exact as pandas reads it
     ["12345678901234567890", "12345678901234567891", "5"],  # beyond int64, exact
     ["1e5", "2E3", ""],
     ["1.50", "2.5", "3"],  # decimals are pandas' business, not digits
@@ -249,6 +247,12 @@ def test_csv_without_type_record_reads_numbers_that_come_back_as_pandas_does(cel
 
     expected = pd.read_csv(BytesIO(payload), converters={"easyqcid": lambda value: value})
     pd.testing.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("cells", [["5", "", "7"], ["9007199254740993", "5", ""], ["-1", "", "0"]])
+def test_integers_with_a_blank_among_them_stay_integers(cells):
+    result, _payload = _untyped_read(cells)
+    assert ["" if pd.isna(value) else str(value) for value in result["code"]] == cells
 
 
 @pytest.mark.parametrize("failure_target", ["csv", "types"])

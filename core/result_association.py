@@ -45,6 +45,9 @@ from models.table_view_state import filter_expression_from_json_object
 RESULT_COLUMN = re.compile(r"(?P<module>[^.]+)\.(?P<rater>[^.]+)\.(?:score\d+|tag\d+|notes|time)\Z")
 _RATING_VALUE = re.compile(r"\.(?:score\d+|tag\d+|notes|time)$")
 MAX_CONFLICT_EXAMPLES = 3
+# New columns of one rule: a table of more is not something to look at, and
+# building it takes minutes and gigabytes.
+MAX_GENERATED_COLUMNS = 1000
 # The kinds of AssociationConflict.
 CONFLICT_MANY_TO_ONE = "many_to_one"
 CONFLICT_REPEATED_DISCRIMINATOR = "repeated_discriminator"
@@ -176,10 +179,11 @@ def _validate_rules(rules: Sequence[ResultAssociationRule]) -> None:
         if rule.rule_id in identifiers:
             raise ValueError(f"duplicate association rule_id: {rule.rule_id!r}")
         identifiers.add(rule.rule_id)
-        for _, output in rule.fields:
+        # A rule that is off makes no columns: another may use its names.
+        for _, output in rule.fields if rule.enabled else ():
             # A discriminated rule shows output + suffix, never the bare name.
             if not rule.discriminator and output in outputs:
-                raise ValueError(f"duplicate association output name: {output!r}")
+                raise ValueError(f"新列名重复: {output!r}")
             outputs.add(output)
         filter_expression_from_json_object(rule.source_filter)
         filter_expression_from_json_object(rule.target_filter)
@@ -223,6 +227,20 @@ def rule_columns(rule: ResultAssociationRule) -> set[str]:
     return columns
 
 
+def missing_list_columns(rule: ResultAssociationRule, available: Iterable[object]) -> list[str]:
+    """List columns a rule reads that are not among ``available``, sorted.
+
+    Result columns (``Module.rater.field``) are never missing: they come from
+    ratings, and are blank until somebody rates.
+    """
+
+    present = set(available)
+    return sorted(
+        column for column in rule_columns(rule)
+        if column not in present and RESULT_COLUMN.fullmatch(column) is None
+    )
+
+
 def result_modules(rule: ResultAssociationRule) -> tuple[tuple[str, str], ...]:
     """(module, rater) of the result columns a rule copies, in field order."""
 
@@ -252,13 +270,14 @@ def _prepare_table(table: pd.DataFrame, rules: Sequence[ResultAssociationRule]) 
         seen.add(identity)
     missing: list[str] = []
     for rule in rules:
-        for column in sorted(rule_columns(rule)):
-            if column in table.columns or column in missing:
-                continue
-            if RESULT_COLUMN.fullmatch(column) is None:
-                raise ValueError(f"结果关联用到的列不在总表中：{column}")
-            # A result column nobody has rated yet: blank, not an error.
-            missing.append(column)
+        absent = missing_list_columns(rule, table.columns)
+        if absent:
+            raise ValueError(f"结果关联用到的列不在总表中：{', '.join(absent)}")
+        # A result column nobody has rated yet: blank, not an error.
+        missing.extend(
+            column for column in sorted(rule_columns(rule))
+            if column not in table.columns and column not in missing
+        )
         for _, output in rule.fields:
             # A discriminated rule shows output + suffix, never the bare name.
             if not rule.discriminator and output in table.columns:
@@ -457,7 +476,7 @@ _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
 
 
 def _rank_order_key(shown: str, normalized: str) -> tuple[int, float | str, str]:
-    """Sort key for ``{序号}``: numbers by value first, then other texts.
+    """Sort key for ``{index}``: numbers by value first, then other texts.
 
     ``shown`` is the value as written (trimmed); ``normalized`` as compared
     (trimmed, case-folded when the rule says so). A value that reads as a
@@ -485,8 +504,8 @@ def _name_part(value: str) -> str:
 def _expand_suffix(suffix: str, shown: Sequence[str], rank: str, columns: Sequence[str]) -> str:
     """The suffix as written for one combination of discriminator values.
 
-    ``{值}`` is every column's value joined by ``_``, ``{值:列名}`` one
-    column's value and ``{序号}`` the rank. A dot in a value is written as
+    ``{value}`` is every column's value joined by ``_``, ``{value:column}`` one
+    column's value and ``{index}`` the rank. A dot in a value is written as
     ``_`` (``1.5`` gives ``_1_5``): a dot in a column name would read as a
     rating column. One pass over the suffix, so a value that itself reads like
     a placeholder stays as written.
@@ -512,7 +531,7 @@ def _match_discriminated_rule(
     column is blank take no part. The sources of one target are told apart by
     the normalized values of the discriminator columns (like keys); a target
     whose sources repeat a combination of values is left out and reported.
-    ``{序号}`` is the rank of the combination among all those matched in the
+    ``{index}`` is the rank of the combination among all those matched in the
     rule, ordered by the first column, then the next, so one combination keeps
     one suffix on every target row.
     """
@@ -603,6 +622,12 @@ def _match_discriminated_rule(
     ordered = sorted(first, key=lambda value: _rank_key(first[value], value))
     slot_of = {value: slot for slot, value in enumerate(ordered)}
     ranks = {value: str(slot + 1) for slot, value in enumerate(ordered)}
+    count = len(ordered) * len(rule.fields)
+    if count > MAX_GENERATED_COLUMNS:
+        raise _GeneratedNameError(
+            f"关联“{rule.name}”：区分列有 {len(ordered):,} 种取值，会生成 {count:,} 列，"
+            f"超过上限 {MAX_GENERATED_COLUMNS:,} 列。请换一列取值较少的列来区分"
+        )
     suffix = DEFAULT_OUTPUT_SUFFIX if rule.output_suffix is None else rule.output_suffix
     expansions = [
         _expand_suffix(suffix, first[value], ranks[value], rule.discriminator)
@@ -632,7 +657,7 @@ def _match_discriminated_rule(
         raise _GeneratedNameError(
             f"关联“{rule.name}”：几个不同的区分列组合展开成了同一个后缀（{examples}）。"
             "区分列的值里含有下划线时，用值写的后缀会把它们连混："
-            "后缀改用 {序号}，或者把各列的值分开写"
+            "后缀改用 {index}，或者把各列的值分开写"
         )
     names = tuple(
         output + expansion for _source, output in rule.fields for expansion in expansions
@@ -776,7 +801,8 @@ def project_associations(
     type; blank stays blank); with none it is empty. A target row matching
     several sources is left empty and reported in ``conflicts``; with
     ``strict`` (used when saving) it raises ValueError instead. Rules read
-    only the table, never another rule's output.
+    only the table, never another rule's output. Rules that are off are
+    skipped: no columns, and no check of the columns they read.
 
     A rule with one or more discriminator columns gives every source row
     matched to a target row its own columns (output name + suffix); only
@@ -787,6 +813,8 @@ def project_associations(
     name that is already a column of the table.
     """
 
+    _validate_rules(rules)
+    rules = tuple(rule for rule in rules if rule.enabled)
     table = _prepare_table(table, rules)
     rating_index: set[tuple[str, str, str]] = set()
     for rating in ratings:
@@ -918,6 +946,36 @@ def project_associations(
     )
 
 
+def project_usable_associations(
+    table: pd.DataFrame,
+    ratings: Sequence[Rating],
+    rules: Sequence[ResultAssociationRule],
+) -> tuple[AssociationProjection, tuple[str, ...]]:
+    """:func:`project_associations` for a project being read.
+
+    A saved rule the table no longer fits (a list column it reads is gone, as
+    in a project cloned without its list, or a new column name is now a list
+    column) is left out, with one message saying why, so the project still
+    opens and the rule can be changed there. The other rules work as usual.
+    """
+
+    try:
+        return project_associations(table, ratings, rules), ()
+    except (TypeError, ValueError):
+        pass
+    usable: list[ResultAssociationRule] = []
+    messages: list[str] = []
+    projection = project_associations(table, ratings, ())
+    for rule in rules:
+        try:
+            projection = project_associations(table, ratings, (*usable, rule))
+        except (TypeError, ValueError) as exc:
+            messages.append(f"关联“{rule.name}”这次没有生成新列：{exc}")
+        else:
+            usable.append(rule)
+    return projection, tuple(messages)
+
+
 __all__ = [
     "AssociationConflict",
     "AssociationMatch",
@@ -931,8 +989,10 @@ __all__ = [
     "conflict_message",
     "filter_columns",
     "match_association",
+    "missing_list_columns",
     "parse_association_rules",
     "project_associations",
+    "project_usable_associations",
     "result_modules",
     "rule_columns",
     "suggest_discriminators",

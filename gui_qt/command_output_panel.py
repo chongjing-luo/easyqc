@@ -19,7 +19,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
-    QFontDatabase,
     QImage,
     QPainter,
     QPixmap,
@@ -44,8 +43,9 @@ from gui_qt.i18n import (
     protect_user_text,
 )
 from gui_qt.icons import glyph_icon
-from gui_qt.theme import PALETTE, set_label_tone
+from gui_qt.theme import PALETTE, code_font, set_label_tone
 from utils.logger import log_error
+from utils.record_text import english_text
 
 
 _KIND_PREFIXES = {
@@ -338,7 +338,7 @@ class QtCommandOutputPanel(QWidget):
         self.output_edit.setReadOnly(True)
         self.output_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.output_edit.setFont(
-            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+            code_font()
         )
         self.output_edit.document().setMaximumBlockCount(maximum_blocks)
         self.output_edit.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -562,7 +562,7 @@ class QtCommandOutputPanel(QWidget):
         text = event.text
         if event.kind == "warning":
             # EasyQC's own notes (not program output) follow the interface
-            # language; the log file keeps the text as recorded.
+            # language; the log file has them in English.
             text = self.language.translate_source(text)
         return (
             f"[{timestamp}] [{event.execution_id}] "
@@ -641,9 +641,9 @@ class QtCommandOutputPanel(QWidget):
                     )
                 )
                 if self._status_detail:
-                    messages.append(self._status_detail)
+                    messages.append(self.language.translate_source(self._status_detail))
             elif self._status_detail:
-                messages.append(self._status_detail)
+                messages.append(self.language.translate_source(self._status_detail))
             else:
                 messages.append(
                     self.language.tr("command_output.status.log_available")
@@ -898,8 +898,8 @@ class CommandFailureWatcher(QObject):
             # Nothing is skipped then: once the provider answers, the polls
             # report every failure in the output, earlier ones included.
             log_error(
-                f"命令失败监视器读不到已有的命令输出，恢复后会从头提示命令失败: "
-                f"{type(exc).__name__}: {exc}",
+                "Earlier command output was not read; failures are reported once it can be: "
+                f"{type(exc).__name__}: {english_text(exc)}",
                 "CommandFailureWatcher",
                 show_popup=False,
             )
@@ -920,9 +920,8 @@ class CommandFailureWatcher(QObject):
             self._poll_failures += 1
             if self._poll_failures % _WATCHER_LOG_EVERY_FAILURES == 1:
                 log_error(
-                    f"命令失败监视器读取命令输出失败"
-                    f"（连续第 {self._poll_failures} 次），仍会继续轮询: "
-                    f"{type(exc).__name__}: {exc}",
+                    f"Command output was not read ({self._poll_failures} in a row), "
+                    f"still polling: {type(exc).__name__}: {english_text(exc)}",
                     "CommandFailureWatcher",
                     show_popup=False,
                 )

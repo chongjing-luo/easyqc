@@ -136,6 +136,7 @@ def read_typed_csv(payload: bytes, schema: dict | None) -> pd.DataFrame:
         converters.update({name: lambda value: value for name in preserved})
     try:
         frame = pd.read_csv(BytesIO(payload), encoding=encoding, converters=converters)
+        require_header_for_every_column(frame)
     except UnicodeDecodeError:
         # Name the first byte that does not decode: pandas reports a position
         # relative to its chunk, or 0.
@@ -192,6 +193,20 @@ def read_typed_csv(payload: bytes, schema: dict | None) -> pd.DataFrame:
     return frame
 
 
+def require_header_for_every_column(frame: pd.DataFrame) -> None:
+    """Refuse a table whose rows have more cells than its header has names.
+
+    pandas then takes the first cells of each row for row labels, and every
+    name silently stands over the values of the next column.
+    """
+
+    if len(frame) and not isinstance(frame.index, pd.RangeIndex):
+        names = len(frame.columns)
+        raise ValueError(
+            f"表头有 {names} 列，数据却有 {names + frame.index.nlevels} 列；请补全表头或删去多余的分隔符"
+        )
+
+
 def read_edited_csv(payload: bytes, schema: dict) -> pd.DataFrame:
     """``payload``, edited outside EasyQC, as ``read_typed_csv`` reads it with ``schema``.
 
@@ -236,6 +251,37 @@ def keep_written_digits(frame: pd.DataFrame, payload: bytes, encoding: str) -> p
     for name in numbers:
         if not _digits_come_back(written[name], frame[name]):
             frame[name] = written[name].to_numpy()
+    return keep_integers_with_gaps(frame, written)
+
+
+def keep_integers_with_gaps(
+    frame: pd.DataFrame, written: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """``frame`` with integer columns that have missing cells kept integer.
+
+    pandas reads ``1``, blank, ``3`` as 1.0, missing, 3.0, and a viewer command
+    then asks for ``run-1.0``. Such a column becomes a nullable integer one.
+    With ``written`` (the cells as they stand in the file) that needs every
+    cell to be written as an integer, so ``1.0`` stays a decimal; without it
+    (a table made by code) every number must be whole. No I/O.
+    """
+
+    for name in frame.columns:
+        values = frame[name]
+        if values.dtype != np.float64 or not values.isna().any():
+            continue
+        numbers = values.dropna()
+        if numbers.empty or _printed_integers(numbers) is None:
+            continue
+        if written is None:
+            if (numbers.abs() >= 2**53).any():
+                continue  # no longer exact as decimals
+        elif not all(
+            isinstance(cell, int) or _INTEGER_TEXT.fullmatch(str(cell).strip())
+            for cell in written.loc[numbers.index, name]
+        ):
+            continue
+        frame[name] = values.astype("Int64")
     return frame
 
 
@@ -385,6 +431,9 @@ def table_text_encoding(payload: bytes) -> str:
     for mark, encoding in _TEXT_MARKS:
         if payload.startswith(mark):
             return encoding
+    if b"\x00" in payload[:4096]:
+        # Read as UTF-8 this gives a table of empty columns without a word.
+        raise ValueError("文件里有空字节，像是没有编码标记的 UTF-16；请另存为 UTF-8 编码")
     return "utf-8"
 
 

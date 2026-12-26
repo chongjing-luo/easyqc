@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import pandas as pd
 from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, Signal
-from PySide6.QtGui import QDoubleValidator, QFontDatabase
+from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,12 +19,17 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QWidget,
 )
 
 from gui_qt.field_help import install_field_help, install_item_help
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
+from gui_qt.theme import code_font
 from models.table_view_state import (
     FORMULA_FILTER_OPERATOR,
     ColumnKind,
@@ -112,12 +118,29 @@ def _number_validator(parent: QWidget) -> QDoubleValidator:
     return validator
 
 
+def _date_time(value: Any) -> QDateTime | None:
+    """A stored date as the editor shows it; what the filter reads as a date
+    may be written in more ways than Qt knows."""
+
+    parsed = QDateTime.fromString(str(value), Qt.DateFormat.ISODate)
+    if parsed.isValid():
+        return parsed
+    moment = pd.to_datetime(value, errors="coerce")
+    if pd.isna(moment):
+        return None
+    return QDateTime.fromString(moment.strftime("%Y-%m-%dT%H:%M:%S"), Qt.DateFormat.ISODate)
+
+
 class _CurrentEditorStack(QStackedWidget):
-    """Size the stack for its visible editor, not its largest hidden editor."""
+    """Size the stack for its visible editor, not its largest hidden editor.
+
+    It asks for no more width than it needs, as the row shares it out equally.
+    """
 
     def sizeHint(self) -> QSize:
         current = self.currentWidget()
-        return current.sizeHint() if current is not None else super().sizeHint()
+        height = (current.sizeHint() if current is not None else super().sizeHint()).height()
+        return QSize(self.minimumSizeHint().width(), height)
 
     def minimumSizeHint(self) -> QSize:
         current = self.currentWidget()
@@ -130,6 +153,41 @@ class _CurrentEditorStack(QStackedWidget):
     def setCurrentWidget(self, widget: QWidget) -> None:
         super().setCurrentWidget(widget)
         self.updateGeometry()
+
+
+class _NarrowComboBox(QComboBox):
+    """A drop-down that shares a row: it may be narrower than its entries.
+
+    The open list is as wide as they need.
+    """
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        return QSize(110, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        room = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, self
+        )
+        option.currentText = option.fontMetrics.elidedText(
+            option.currentText, Qt.TextElideMode.ElideRight, room.width() - 4
+        )
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+    def showPopup(self) -> None:  # noqa: N802 - Qt API
+        view = self.view()
+        view.setMinimumWidth(max(self.width(), min(view.sizeHintForColumn(0) + 32, 480)))
+        super().showPopup()
 
 
 class FilterConditionRow(QFrame):
@@ -177,27 +235,45 @@ class FilterConditionRow(QFrame):
         layout = QGridLayout(self)
         self._grid = layout
         self._formula_layout = False
-        layout.setContentsMargins(8, 8, 8, 8)
+        # In line with the group's own controls above and below the rows.
+        layout.setContentsMargins(0, 8, 0, 8)
         layout.setHorizontalSpacing(8)
         layout.setVerticalSpacing(5)
 
-        self.enabled_checkbox = QCheckBox("启用", self)
+        # Three columns of the same width: column, operator, value. The check box
+        # and the remove button stand in the first and the last heading.
+        self.column_header = QWidget(self)
+        column_header = QHBoxLayout(self.column_header)
+        self.enabled_checkbox = QCheckBox("启用", self.column_header)
         self.enabled_checkbox.setChecked(True)
-        self.column_label = QLabel("列", self)
+        self.column_label = QLabel("列", self.column_header)
         self.operator_label_widget = QLabel("条件", self)
-        self.value_label = QLabel("值", self)
-        self.remove_button = QPushButton("删除", self)
+        self.value_header = QWidget(self)
+        value_header = QHBoxLayout(self.value_header)
+        self.value_label = QLabel("值", self.value_header)
+        self.remove_button = QPushButton("删除", self.value_header)
         self.remove_button.setObjectName("removeFilterCondition")
-        self.column_combo = QComboBox(self)
+        for header, first, last in (
+            (column_header, self.enabled_checkbox, self.column_label),
+            (value_header, self.value_label, self.remove_button),
+        ):
+            header.setContentsMargins(0, 0, 0, 0)
+            header.setSpacing(8)
+            header.addWidget(first)
+            if header is value_header:
+                header.addStretch(1)
+            header.addWidget(last)
+        column_header.addStretch(1)
+        self.column_combo = _NarrowComboBox(self)
         self.column_combo.setObjectName("filterColumn")
-        self.operator_combo = QComboBox(self)
+        self.operator_combo = _NarrowComboBox(self)
         self.operator_combo.setObjectName("filterOperator")
 
         self.value_stack = _CurrentEditorStack(self)
         self.literal_edit = QLineEdit(self.value_stack)
         self.literal_edit.setObjectName("filterValue")
         self.literal_edit.setClearButtonEnabled(True)
-        self.choice_combo = QComboBox(self.value_stack)
+        self.choice_combo = _NarrowComboBox(self.value_stack)
         self.choice_combo.setObjectName("filterChoice")
         self.membership_edit = QPlainTextEdit(self.value_stack)
         self.membership_edit.setObjectName("filterMembership")
@@ -238,7 +314,7 @@ class FilterConditionRow(QFrame):
         self.formula_edit = QLineEdit(self.value_stack)
         self.formula_edit.setObjectName("filterFormula")
         self.formula_edit.setClearButtonEnabled(True)
-        self.formula_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.formula_edit.setFont(code_font())
         self.formula_edit.setPlaceholderText('例如 [fd_mean] > 0.5 AND [site] = "A"')
         self.formula_edit.setToolTip(
             "写法与“新增列 › 高级公式”相同，结果为真的行会保留；"
@@ -262,28 +338,21 @@ class FilterConditionRow(QFrame):
         ):
             self.value_stack.addWidget(widget)
 
-        layout.addWidget(self.enabled_checkbox, 0, 0)
-        layout.addWidget(self.column_label, 0, 1)
-        layout.addWidget(self.operator_label_widget, 0, 2)
-        layout.addWidget(self.value_label, 0, 3)
-        layout.addWidget(self.remove_button, 0, 4)
-        layout.addWidget(
-            self.column_combo, 1, 1, Qt.AlignmentFlag.AlignTop
-        )
-        layout.addWidget(
-            self.operator_combo, 1, 2, Qt.AlignmentFlag.AlignTop
-        )
-        layout.addWidget(self.value_stack, 1, 3, 1, 2)
+        layout.addWidget(self.column_header, 0, 0)
+        layout.addWidget(self.operator_label_widget, 0, 1)
+        layout.addWidget(self.value_header, 0, 2)
+        layout.addWidget(self.column_combo, 1, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.operator_combo, 1, 1, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.value_stack, 1, 2)
 
         self.error_label = QLabel("", self)
         self.error_label.setObjectName("filterConditionError")
         self.error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
-        layout.addWidget(self.error_label, 2, 1, 1, 4)
-        layout.setColumnStretch(1, 2)
-        layout.setColumnStretch(2, 2)
-        layout.setColumnStretch(3, 3)
+        layout.addWidget(self.error_label, 2, 0, 1, 3)
+        for column in range(3):
+            layout.setColumnStretch(column, 1)
 
         self.column_combo.currentIndexChanged.connect(self._refresh_operators)
         self.operator_combo.currentIndexChanged.connect(self._refresh_value_control)
@@ -428,16 +497,13 @@ class FilterConditionRow(QFrame):
             return
         self._formula_layout = formula
         grid = self._grid
-        for widget in (self.value_label, self.value_stack):
+        for widget in (self.value_header, self.value_stack):
             grid.removeWidget(widget)
         self.operator_label_widget.setVisible(not formula)
         self.operator_combo.setVisible(not formula)
-        if formula:
-            grid.addWidget(self.value_label, 0, 2, 1, 2)
-            grid.addWidget(self.value_stack, 1, 2, 1, 3)
-        else:
-            grid.addWidget(self.value_label, 0, 3)
-            grid.addWidget(self.value_stack, 1, 3, 1, 2)
+        first, columns = (1, 2) if formula else (2, 1)
+        grid.addWidget(self.value_header, 0, first, 1, columns)
+        grid.addWidget(self.value_stack, 1, first, 1, columns)
 
     def set_column(self, column: str) -> None:
         index = self.column_combo.findData(column or FORMULA_COLUMN_KEY)
@@ -467,8 +533,8 @@ class FilterConditionRow(QFrame):
                     (self.datetime_range_start, self.datetime_range_end),
                     values,
                 ):
-                    parsed = QDateTime.fromString(str(item), Qt.DateFormat.ISODate)
-                    if parsed.isValid():
+                    parsed = _date_time(item)
+                    if parsed is not None:
                         editor.setDateTime(parsed)
             return
         if self.value_control_kind == "range":
@@ -497,8 +563,8 @@ class FilterConditionRow(QFrame):
             self.choice_combo.setCurrentIndex(self.choice_combo.count() - 1)
             return
         if self.value_control_kind == "datetime":
-            parsed = QDateTime.fromString(str(value), Qt.DateFormat.ISODate)
-            if parsed.isValid():
+            parsed = _date_time(value)
+            if parsed is not None:
                 self.datetime_edit.setDateTime(parsed)
             return
         self.literal_edit.setText("" if value is None else str(value))

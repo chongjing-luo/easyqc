@@ -83,5 +83,5 @@ def test_settings_dialog_uses_current_interface_language(qtbot, tmp_path) -> Non
     qtbot.addWidget(dialog)
 
     assert dialog.windowTitle() == "Settings"
-    assert dialog.direct_radio.text() == "Direct execution (shell=False)"
-    assert dialog.shell_radio.text() == "Shell execution (shell=True)"
+    assert dialog.direct_radio.text() == "Direct execution"
+    assert dialog.shell_radio.text() == "Shell execution"

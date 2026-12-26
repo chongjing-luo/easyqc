@@ -90,7 +90,7 @@ def test_save_rejects_a_score_outside_its_saved_domain_without_overwriting(
     target = service.save_rating(_rating("Good"))
     original_bytes = target.read_bytes()
 
-    with pytest.raises(ValueError, match="score.*1"):
+    with pytest.raises(ValueError, match="评分项 1 "):
         service.save_rating(_rating("Unexpected"))
 
     assert target.read_bytes() == original_bytes
@@ -125,7 +125,7 @@ def test_save_still_rejects_an_integer_score_outside_its_saved_domain(
     target = service.save_rating(_rating("Good"))
     original_bytes = target.read_bytes()
 
-    with pytest.raises(ValueError, match="score.*1"):
+    with pytest.raises(ValueError, match="评分项 1 "):
         service.save_rating(_rating(9, "1,2,3"))
 
     assert target.read_bytes() == original_bytes

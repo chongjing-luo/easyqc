@@ -11,7 +11,17 @@ from PySide6.QtWidgets import QListWidget, QMainWindow
 
 from gui_qt.empty_state import EmptyStateOverlay
 from gui_qt.i18n import LanguageController
-from gui_qt.icons import GLYPHS, application_icon, brand_pixmap, render_glyph_image
+from gui_qt.brand import (
+    CORTEX_LINE,
+    DETAIL_SIZE,
+    ICON_SIZES,
+    RING,
+    TICK,
+    application_icon,
+    brand_image,
+    brand_pixmap,
+)
+from gui_qt.icons import GLYPHS, render_glyph_image
 from gui_qt.theme import (
     apply_easyqc_theme,
     build_theme_stylesheet,
@@ -44,6 +54,26 @@ def test_every_glyph_renders_visible_pixels(qapp):
         ), name
     assert not brand_pixmap(32, dpr=1.0).isNull()
     assert {size.width() for size in application_icon().availableSizes()} >= {16, 32, 256}
+
+
+def test_small_logos_leave_out_the_detail_that_would_blur(qapp):
+    def colors(size: int) -> set[str]:
+        image = brand_image(size)
+        return {
+            image.pixelColor(x, y).name().upper()
+            for x in range(size)
+            for y in range(size)
+            if image.pixelColor(x, y).alpha() == 255
+        }
+
+    for size in ICON_SIZES:
+        shown = colors(size)
+        assert TICK in shown and RING in shown, size
+        assert (CORTEX_LINE in shown) == (size >= DETAIL_SIZE), size
+    # Without the tile, the corners and the inside of the ring stay clear.
+    clear = brand_image(32, tile=False)
+    assert clear.pixelColor(0, 0).alpha() == 0
+    assert clear.pixelColor(14, 14).alpha() == 0
 
 
 def test_theme_indicator_assets_are_cached_pngs_and_need_no_svg_module(qapp):
@@ -115,7 +145,6 @@ def test_navigation_rail_tooltips_follow_language(qtbot, tmp_path) -> None:
         "QC modules",
         "QC results",
     ]
-    assert window.product_tagline_label.text() == "QC WORKSPACE"
 
 
 def test_qc_window_title_carries_item_module_rater_and_unsaved_marker(

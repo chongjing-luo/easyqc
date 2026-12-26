@@ -1,6 +1,6 @@
 """``build.py --clean`` must refuse a dist directory that is not ours to delete.
 
-Every test points ``build.SCRIPT_DIR`` / ``build.BUILD_DIR`` / ``build.DIST_DIR``
+Every test points ``build.PROJECT_ROOT`` / ``build.BUILD_DIR`` / ``build.DIST_DIR``
 at pytest's temporary directories before calling ``clean()``: on the real
 repository it would delete ``build/`` and every ``__pycache__``.
 """
@@ -52,7 +52,7 @@ def isolated_build(monkeypatch, tmp_path, tmp_path_factory):
     dist_dir = tmp_path / "dist"
     working_root = tmp_path_factory.mktemp("t45_cwd")
     for name, path in (
-        ("SCRIPT_DIR", script_dir),
+        ("PROJECT_ROOT", script_dir),
         ("BUILD_DIR", build_dir),
         ("DIST_DIR", dist_dir),
     ):

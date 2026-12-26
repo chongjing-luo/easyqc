@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Callable
 
 from core.list_generator import ListGeneratorResult
-from gui_qt.code_templates import LANGUAGE_LABELS, CodeEditor
+from gui_qt.code_templates import CodeEditor
 from gui_qt.i18n import (
     ENGLISH_TEXTS,
     get_or_create_language_controller,
@@ -44,7 +44,7 @@ class ListGeneratorEditor(CodeEditor):
         """Show what the last run printed and how it ended."""
 
         seconds = f"{result.elapsed:.2f}"
-        language = LANGUAGE_LABELS.get(result.language, result.language)
+        language = _tr(f"listgen.language.{result.language}")
         if result.cancelled:
             status = _tr("listgen.result.stopped", language=language)
         elif result.ok:
@@ -84,7 +84,7 @@ class ListGeneratorEditor(CodeEditor):
         return label, f"{label}\n{code}"
 
     def _source_label(self, tr: Callable[..., str]) -> str:
-        language = LANGUAGE_LABELS[self.code_language]
+        language = tr(f"listgen.language.{self.code_language}")
         template = self.loaded_template()
         if template is not None and template.code == self.code():
             return tr("journal.source.code_template", language=language, name=template.name)

@@ -1,4 +1,4 @@
-"""Original line glyphs and the EasyQC brand mark, painted with QtGui only.
+"""Original line glyphs, painted with QtGui only (the logo is in ``brand``).
 
 Every glyph is drawn on a 24 × 24 logical grid with ``QPainter`` so the
 presentation needs no image files, no QtSvg module and no extra Qt plugins in
@@ -12,17 +12,14 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QGuiApplication,
     QIcon,
     QImage,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPixmap,
-    QRadialGradient,
 )
 
 GRID = 24.0
@@ -140,6 +137,24 @@ def _panel_open(p: QPainter) -> None:
     _polyline(p, (13.4, 9.4), (16.0, 12.0), (13.4, 14.6))
 
 
+def _chevron_left(p: QPainter) -> None:
+    _polyline(p, (15.0, 6.0), (9.0, 12.0), (15.0, 18.0))
+
+
+def _unfold(p: QPainter) -> None:
+    """Two chevrons apart: open every entry of a tree."""
+
+    _polyline(p, (7.0, 8.6), (12.0, 3.8), (17.0, 8.6))
+    _polyline(p, (7.0, 15.4), (12.0, 20.2), (17.0, 15.4))
+
+
+def _fold(p: QPainter) -> None:
+    """Two chevrons that meet: close every entry of a tree."""
+
+    _polyline(p, (7.0, 4.2), (12.0, 9.0), (17.0, 4.2))
+    _polyline(p, (7.0, 19.8), (12.0, 15.0), (17.0, 19.8))
+
+
 def _chevron_down(p: QPainter) -> None:
     _polyline(p, (6.0, 9.0), (12.0, 15.0), (18.0, 9.0))
 
@@ -212,6 +227,14 @@ def _journal(p: QPainter) -> None:
     _line(p, 11.4, 8.2, 16.2, 8.2)
     _line(p, 11.4, 11.6, 16.2, 11.6)
     _line(p, 11.4, 15.0, 14.2, 15.0)
+
+
+def _book(p: QPainter) -> None:
+    """An open book: two pages that meet at the spine."""
+
+    _line(p, 12.0, 6.6, 12.0, 19.4)
+    _polyline(p, (12.0, 6.6), (9.4, 5.0), (3.6, 5.0), (3.6, 17.6), (9.4, 17.6), (12.0, 19.4))
+    _polyline(p, (12.0, 6.6), (14.6, 5.0), (20.4, 5.0), (20.4, 17.6), (14.6, 17.6), (12.0, 19.4))
 
 
 def _plus(p: QPainter) -> None:
@@ -304,9 +327,11 @@ def _link(p: QPainter) -> None:
 
 
 GLYPHS: dict[str, _Painter] = {
+    "book": _book,
     "braces": _braces,
     "check": _check,
     "chevron-down": _chevron_down,
+    "chevron-left": _chevron_left,
     "chevron-right": _chevron_right,
     "chevron-up": _chevron_up,
     "clipboard-check": _clipboard_check,
@@ -317,6 +342,7 @@ GLYPHS: dict[str, _Painter] = {
     "dot": _dot,
     "eraser": _eraser,
     "export": _export,
+    "fold": _fold,
     "folder": _folder,
     "funnel": _funnel,
     "import": _import,
@@ -339,11 +365,12 @@ GLYPHS: dict[str, _Painter] = {
     "sliders": _sliders,
     "table": _table,
     "trash": _trash,
+    "unfold": _unfold,
     "window-return": _window_return,
 }
 
 
-def _device_pixel_ratio(dpr: float | None) -> float:
+def device_pixel_ratio(dpr: float | None) -> float:
     if dpr is not None and dpr > 0:
         return float(dpr)
     app = QGuiApplication.instance()
@@ -396,7 +423,7 @@ def glyph_pixmap(
 ) -> QPixmap:
     """Return one glyph pixmap; ``pad_right`` adds transparent trailing space."""
 
-    ratio = _device_pixel_ratio(dpr)
+    ratio = device_pixel_ratio(dpr)
     pixels = max(1, round(size * ratio))
     image = render_glyph_image(name, color, pixels, stroke=stroke)
     if pad_right > 0:
@@ -451,96 +478,10 @@ def glyph_icon(
     return icon
 
 
-BRAND_TEAL = "#1FC2AE"
-BRAND_BLUE = "#2F5FD8"
-
-
-def paint_brand_mark(painter: QPainter, rect: QRectF) -> None:
-    """Paint the EasyQC mark: an axial slice ring crossed by a check."""
-
-    side = min(rect.width(), rect.height())
-    box = QRectF(
-        rect.center().x() - side / 2,
-        rect.center().y() - side / 2,
-        side,
-        side,
-    )
-    painter.save()
-    try:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        gradient = QLinearGradient(box.topLeft(), box.bottomRight())
-        gradient.setColorAt(0.0, QColor(BRAND_TEAL))
-        gradient.setColorAt(1.0, QColor(BRAND_BLUE))
-        radius = side * 0.27
-        painter.setBrush(QBrush(gradient))
-        painter.drawRoundedRect(box, radius, radius)
-
-        glow = QRadialGradient(
-            QPointF(box.left() + side * 0.28, box.top() + side * 0.2),
-            side * 0.75,
-        )
-        glow.setColorAt(0.0, QColor(255, 255, 255, 70))
-        glow.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.setBrush(QBrush(glow))
-        painter.drawRoundedRect(box, radius, radius)
-
-        center = box.center()
-        ring_pen = QPen(QColor(255, 255, 255, 120))
-        ring_pen.setWidthF(side * 0.065)
-        painter.setPen(ring_pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(center, side * 0.29, side * 0.25)
-        inner_pen = QPen(QColor(255, 255, 255, 70))
-        inner_pen.setWidthF(side * 0.045)
-        painter.setPen(inner_pen)
-        painter.drawEllipse(center, side * 0.16, side * 0.135)
-
-        check_pen = QPen(QColor("#FFFFFF"))
-        check_pen.setWidthF(side * 0.095)
-        check_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        check_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(check_pen)
-        check = QPainterPath(QPointF(box.left() + side * 0.31, box.top() + side * 0.53))
-        check.lineTo(box.left() + side * 0.45, box.top() + side * 0.665)
-        check.lineTo(box.left() + side * 0.715, box.top() + side * 0.375)
-        painter.drawPath(check)
-    finally:
-        painter.restore()
-
-
-def brand_pixmap(size: int, *, dpr: float | None = None) -> QPixmap:
-    ratio = _device_pixel_ratio(dpr)
-    pixels = max(1, round(size * ratio))
-    image = QImage(pixels, pixels, QImage.Format.Format_ARGB32_Premultiplied)
-    image.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(image)
-    try:
-        paint_brand_mark(painter, QRectF(0, 0, pixels, pixels))
-    finally:
-        painter.end()
-    pixmap = QPixmap.fromImage(image)
-    pixmap.setDevicePixelRatio(ratio)
-    return pixmap
-
-
-def application_icon() -> QIcon:
-    """Return the multi-resolution window/taskbar icon."""
-
-    icon = QIcon()
-    for size in (16, 20, 24, 32, 40, 48, 64, 96, 128, 256):
-        icon.addPixmap(brand_pixmap(size, dpr=1.0))
-    return icon
-
-
 __all__ = [
-    "BRAND_BLUE",
-    "BRAND_TEAL",
     "GLYPHS",
-    "application_icon",
-    "brand_pixmap",
+    "device_pixel_ratio",
     "glyph_icon",
     "glyph_pixmap",
-    "paint_brand_mark",
     "render_glyph_image",
 ]

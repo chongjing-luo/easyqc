@@ -94,7 +94,7 @@ def test_save_holds_writer_lock_across_collision_guard_and_publish(
         events.append("body_guard")
         return rating
 
-    def guarded_publish(path: Path, payload: dict) -> None:
+    def guarded_publish(path: Path, payload: dict, **_options) -> None:
         assert path == target
         assert payload["schema_version"] == 3
         assert events == ["lock_enter", "body_guard"]
@@ -538,7 +538,7 @@ def test_save_reports_a_rater_directory_it_cannot_list(
     assert isinstance(exc_info.value.__cause__, OSError)
     assert exc_info.value.__cause__.errno == expected_errno
     assert str(exc_info.value) == (
-        f"cannot inspect rating files in {target.parent}: {exc_info.value.__cause__}"
+        f"不能读取评分文件夹 {target.parent}: {exc_info.value.__cause__}"
     )
     assert not target.exists()
 

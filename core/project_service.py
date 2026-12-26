@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from copy import deepcopy
 from collections.abc import Mapping
@@ -31,6 +32,8 @@ class PreparedProjectLoad:
 
     project: Project
     settings: dict[str, Any]
+    # Modules whose files are gone while the settings file still has a copy.
+    missing_modules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -170,10 +173,18 @@ class ProjectService:
                 f"项目列表里没有项目“{name}”。projects.json 可能被手动改过，"
                 "请到“项目管理”里重新导入。"
             )
-        return self._prepare_project(self.registry.projects[name])
+        return self._prepare_project(self.registry.projects[name], allow_missing=True)
 
-    def _prepare_project(self, project: Project) -> PreparedProjectLoad:
-        """Validate one project directory without registry or active-state writes."""
+    def _prepare_project(
+        self, project: Project, *, allow_missing: bool = False
+    ) -> PreparedProjectLoad:
+        """Validate one project directory without registry or active-state writes.
+
+        With ``allow_missing`` a project opens although its settings file or
+        its modules folder is gone: what is left can still be used, and the
+        context says what is missing. Without both, nothing says that this is
+        a project (an unmounted disk leaves an empty folder), so it is refused.
+        """
 
         if not project.path.is_dir():
             # The whole folder is gone (moved or renamed): say so with the
@@ -182,28 +193,53 @@ class ProjectService:
                 f"项目文件夹不在原来的位置：{project.path}。"
                 "请在“项目管理”里重新导入，或把文件夹改回去"
             )
-        if not project.settings_path.exists():
+        repository = self._module_repository(project)
+        settings_exist = project.settings_path.exists()
+        if not settings_exist and not (allow_missing and repository.root.is_dir()):
             raise FileNotFoundError(
                 f"找不到项目的设置文件：{project.settings_path}。"
-                "请到“项目管理”里重新导入这个项目。"
+                "文件可能被移走了，或磁盘没有挂上。放回去以后再打开项目。"
             )
 
         # Read and validate the candidate before changing the active pair.  A
         # damaged settings file must never leave ``current`` pointing at the
         # new project while ``_settings`` still belongs to the previous one.
-        candidate_settings = FileUtils.safe_json_load(project.settings_path)
+        candidate_settings = (
+            FileUtils.safe_json_load(project.settings_path)
+            if settings_exist
+            else self._settings_without_file(project)
+        )
         if not isinstance(candidate_settings, dict):
             raise ValueError(f"项目设置必须是对象: {project.settings_path}")
         if candidate_settings.get("schema_version") != 3:
             raise ValueError(
                 f"项目设置必须使用 schema_version 3: {project.settings_path}"
             )
-        repository = self._module_repository(project)
-        if not repository.root.is_dir():
+        if not repository.root.is_dir() and not (
+            allow_missing and self._module_dir_is_gone(repository)
+        ):
             raise ValueError(self._missing_module_dir_message(repository))
-        records = self._strict_project_module_records(repository)
+        records = self._current_module_records(repository, {})
+        recorded = self._recorded_modules(candidate_settings) if settings_exist else {}
         candidate_settings["qcmodule"] = repository.settings_mapping(records)
-        return PreparedProjectLoad(project=project, settings=deepcopy(candidate_settings))
+        present = {record.module.name.casefold() for record in records}
+        return PreparedProjectLoad(
+            project=project,
+            settings=deepcopy(candidate_settings),
+            missing_modules=tuple(name for name in recorded if name.casefold() not in present),
+        )
+
+    def _settings_without_file(self, project: Project) -> dict[str, Any]:
+        """Settings of a project whose settings file is gone.
+
+        The open project's are still in memory and the next save writes them
+        again, like a registry deleted by hand. Otherwise a new project's.
+        """
+
+        with self._state_lock:
+            if self.current is not None and self.current.path == project.path:
+                return deepcopy(self._settings)
+        return self.new_settings()
 
     def commit_load(
         self,
@@ -220,7 +256,7 @@ class ProjectService:
             raise ValueError("Prepared project is no longer registered")
         repository = self._module_repository(prepared.project)
         accepted_settings = deepcopy(prepared.settings)
-        module_records = self._strict_project_module_records(repository)
+        module_records = self._current_module_records(repository, prepared.settings)
         accepted_settings["qcmodule"] = repository.settings_mapping(module_records)
         with self._state_lock:
             registered = self.registry.projects.get(prepared.project.name)
@@ -505,7 +541,7 @@ class ProjectService:
             raise ValueError(f"项目路径已登记: {output_dir}")
 
         project = Project(name=project_name, path=output_dir)
-        prepared = self._prepare_project(project)
+        prepared = self._prepare_project(project, allow_missing=True)
         previous_registry = deepcopy(self.registry)
         self.registry.projects[project_name] = project
         try:
@@ -643,11 +679,17 @@ class ProjectService:
             repository = self._module_repository(current)
             # Saving republishes the whole catalog. One that is gone must be
             # reported as missing, not rebuilt from memory or blamed on rating
-            # ownership.
-            if not repository.root.is_dir():
-                raise ValueError(self._missing_module_dir_message(repository))
+            # ownership. A project opened without the folder has no modules to
+            # lose: its next save makes the folder.
+            self._current_module_records(repository, expected.settings)
             with repository.project_write_lock():
-                disk_settings = FileUtils.safe_json_load(current.settings_path)
+                # A settings file deleted while the project is open is written
+                # again from memory.
+                disk_settings = (
+                    FileUtils.safe_json_load(current.settings_path)
+                    if current.settings_path.exists()
+                    else expected.settings
+                )
                 # ``qcmodule`` is left out: it only mirrors the modules folder,
                 # which the next comparison checks against the catalog itself.
                 # A mirror that a module file added or deleted by hand leaves
@@ -660,7 +702,7 @@ class ProjectService:
                         "或另一个窗口保存的），这次没有保存。请先点“刷新项目”，再保存。"
                     )
                 disk_modules = repository.settings_mapping(
-                    self._strict_project_module_records(repository)
+                    self._current_module_records(repository, expected.settings)
                 )
                 if disk_modules != expected.settings.get("qcmodule"):
                     raise ProjectDiskStateConflictError(
@@ -704,11 +746,21 @@ class ProjectService:
             repository = self._module_repository(current)
             # Taking the writer lease would recreate the rating root under a
             # project folder that is gone: refuse before that.
-            if not repository.root.is_dir():
-                raise ValueError(self._missing_module_dir_message(repository))
+            self._current_module_records(repository, self._settings)
             with repository.project_write_lock():
-                raw_settings = FileUtils.safe_json_load(current.settings_path)
-                prepared = self._prepare_project(current)
+                raw_settings = (
+                    FileUtils.safe_json_load(current.settings_path)
+                    if current.settings_path.exists()
+                    else None
+                )
+                prepared = self._prepare_project(current, allow_missing=True)
+                if prepared.missing_modules:
+                    # Rewriting the mirror would drop their last copy; the
+                    # refresh asks what to do with them.
+                    raise ProjectDiskStateConflictError(
+                        f"{self.missing_modules_message(current, prepared.missing_modules)}\n"
+                        "请先点“刷新项目”，再保存。"
+                    )
                 self._settings = deepcopy(prepared.settings)
                 if (
                     isinstance(raw_settings, dict)
@@ -831,7 +883,7 @@ class ProjectService:
             scores={"1": Score(key="1", label=None, num=None, num_=None, value=None)},
             tags={"1": Tag(key="1", label=None, value=False)},
             # New modules close their earlier viewers before opening the next
-            # item's (Patterns R2-10e); saved modules keep their own value.
+            # item's; saved modules keep their own value.
             control=True,
         )
 
@@ -904,6 +956,99 @@ class ProjectService:
                 recover,
             ]
         )
+
+    @staticmethod
+    def _module_dir_is_gone(repository: ModuleRepository) -> bool:
+        """Whether ``modules/`` was simply deleted from a project that is there.
+
+        Not when something else is in its place, or when an interrupted save
+        parked the catalog beside it: that one is to be put back first.
+        """
+
+        return (
+            repository.root.parent.is_dir()
+            and not os.path.lexists(repository.root)
+            and not repository.backup_directories()
+        )
+
+    def _current_module_records(
+        self, repository: ModuleRepository, settings: Mapping[str, Any]
+    ) -> tuple[ModuleRecord, ...]:
+        """The catalog behind ``settings``; one that is gone since then is an error."""
+
+        if repository.root.is_dir():
+            return self._strict_project_module_records(repository)
+        message = self._missing_module_dir_message(repository)
+        if self._module_dir_is_gone(repository):
+            if not settings.get("qcmodule"):
+                return ()
+            message += "\n请先点“刷新项目”，再保存。"
+        raise ValueError(message)
+
+    @staticmethod
+    def _recorded_modules(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        """The copy of every module that a settings file keeps, by name."""
+
+        mirror = settings.get("qcmodule")
+        if not isinstance(mirror, dict):
+            return {}
+        return {
+            str(payload["name"]): payload
+            for payload in mirror.values()
+            if isinstance(payload, dict) and payload.get("name")
+        }
+
+    @classmethod
+    def missing_modules_message(cls, project: Project, names: tuple[str, ...]) -> str:
+        """Name modules whose files are gone, and the folder they were in."""
+
+        return f"模块文件不见了：{'、'.join(names)}（{cls._module_repository(project).root}）。"
+
+    def settle_missing_modules(self, *, restore: bool) -> tuple[dict[str, Any], ...]:
+        """Write missing modules back from the settings file, or drop its copy.
+
+        That copy is the last one, and the next save would replace it. A
+        restored module keeps its ratings, although their name is otherwise
+        reserved: the record shows that they are its own. Returns the modules.
+        """
+
+        with self._state_lock:
+            self._require_current_project()
+            current = self.current
+            assert current is not None
+            repository = self._module_repository(current)
+            with repository.project_write_lock():
+                prepared = self._prepare_project(current, allow_missing=True)
+                if not prepared.missing_modules:
+                    return ()
+                recorded = self._recorded_modules(
+                    FileUtils.safe_json_load(current.settings_path)
+                )
+                missing = tuple(recorded[name] for name in prepared.missing_modules)
+                modules = list(prepared.settings["qcmodule"].values())
+                if restore:
+                    order = {name: place for place, name in enumerate(recorded)}
+                    modules = sorted(
+                        [*modules, *missing],
+                        key=lambda payload: order.get(payload["name"], len(order)),
+                    )
+                    records = repository._records_from_settings(
+                        {str(index): payload for index, payload in enumerate(modules, start=1)}
+                    )
+                    repository._replace_records(records, _trusted_rating_owners=records)
+                previous = self._settings
+                self._settings = {
+                    **prepared.settings,
+                    "qcmodule": {
+                        str(index): payload for index, payload in enumerate(modules, start=1)
+                    },
+                }
+                try:
+                    self._save_project_locked(repository)
+                except Exception:
+                    self._settings = previous
+                    raise
+        return deepcopy(missing)
 
     @staticmethod
     def _strict_project_module_records(

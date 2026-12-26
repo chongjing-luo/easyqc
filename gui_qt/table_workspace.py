@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -45,6 +45,7 @@ from core.table_export_service import (
     TableExportError,
     TableExportService,
 )
+from core.result_column import ResultColumn
 from core.row_scope import FilteredRows, SelectedRows
 from core.table_view_service import (
     QcIdentityError,
@@ -60,7 +61,7 @@ from gui_qt.columns_panel import ColumnsPanel
 from gui_qt.delete_columns_dialog import DeleteColumnsDialog
 from gui_qt.rename_column_dialog import RenameColumnDialog
 from gui_qt.delete_rows_dialog import DeleteRowsDialog
-from gui_qt.derived_column_dialog import DerivedColumnDialog
+from gui_qt.derived_column_dialog import DerivedColumnDialog, ResultsTarget
 from gui_qt.filter_dialog import FilterDialog
 from gui_qt.filter_panel import FilterPanel, operator_label
 from gui_qt.i18n import LanguageController, translate_ui_text
@@ -74,7 +75,7 @@ from gui_qt.sort_dialog import SortDialog, duplicate_sort_columns
 from gui_qt.sort_panel import SortPanel
 from gui_qt.table_model import QtTableModel, QtTableRowReference, content_column_width
 from gui_qt.task_runner import RevisionedTaskController
-from gui_qt.theme import configure_data_grid, set_button_role, tool_icon
+from gui_qt.theme import MessageLabel, configure_data_grid, set_button_role, tool_icon
 from models.derived_formula import DerivedColumnFormula
 from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowContext
 from models.table_view_state import (
@@ -208,6 +209,8 @@ COLUMN_FIT_FRAME_BUDGET_MS = 16
 class QtTableWorkspace(QWidget):
     """Coordinate typed view state, continuous-scroll rendering and identity-safe actions."""
 
+    # The person changed the columns, the filter or the sorting.
+    viewChanged = Signal()
     exportProgress = Signal(int, int, int)
     deriveBusyChanged = Signal(bool)
     mutationBusyChanged = Signal(bool)
@@ -227,7 +230,7 @@ class QtTableWorkspace(QWidget):
         delete_rows_callback: Callable[[tuple[str, ...]], int] | None = None,
         delete_columns_callback: Callable[[tuple[str, ...]], int] | None = None,
         rename_column_callback: Callable[[str, str], int] | None = None,
-        rename_source_columns: Callable[[], tuple[str, ...]] | None = None,
+        list_columns: Callable[[], tuple[str, ...]] | None = None,
         rater_assignment_callback: Callable[..., str] | None = None,
         on_data_mutation_committed: Callable[[], None] | None = None,
         protected_delete_columns: tuple[str, ...] = (),
@@ -252,7 +255,7 @@ class QtTableWorkspace(QWidget):
             raise TypeError("initial_state must be a TableViewState or None")
         if derive_preview_source is not None and not callable(derive_preview_source):
             raise TypeError("derive_preview_source must be callable")
-        if any(value is not None and not callable(value) for value in (rename_column_callback, rename_source_columns, rater_assignment_callback)):
+        if any(value is not None and not callable(value) for value in (rename_column_callback, list_columns, rater_assignment_callback)):
             raise TypeError("Column rename callbacks must be callable")
         deletion_callbacks = (delete_rows_callback, delete_columns_callback)
         if any(callback is not None for callback in deletion_callbacks) and not all(
@@ -342,7 +345,7 @@ class QtTableWorkspace(QWidget):
         self.delete_columns_callback = delete_columns_callback
         self.rename_column_callback = rename_column_callback
         self.rater_assignment_callback = rater_assignment_callback
-        self.rename_source_columns = rename_source_columns
+        self.list_columns = list_columns
         self._renamed_view_state: TableViewState | None = None
         self.on_data_mutation_committed = on_data_mutation_committed
         self.protected_delete_columns = frozenset(protected_delete_columns)
@@ -355,6 +358,7 @@ class QtTableWorkspace(QWidget):
         self.on_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_open_execute_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
         self.on_debug_qc_module: Callable[[str, QcModuleMenuEntry], None] | None = None
+        self.on_show_rating_history: Callable[[QcRecordMenuEntry], None] | None = None
         # Optional: called when an export starts; what it returns records the
         # finished export (on the worker thread).
         self.export_recorder: (
@@ -364,6 +368,11 @@ class QtTableWorkspace(QWidget):
         self.on_write_journal: Callable[[str], None] | None = None
         # Optional Python page in "新增列"; the owner decides table and rules.
         self.python_tab_factory: Callable[[], PythonTabConfig | None] | None = None
+        # Results page: how a new column stays in this table (or, given one of
+        # its columns, how that is changed).
+        self.results_target: Callable[[ResultColumn | None], ResultsTarget] | None = None
+        # The options of the score columns among the given ones, by column.
+        self.score_options: Callable[[Iterable[str]], Mapping[str, tuple[str, ...]]] | None = None
         self.active_row_context_menu: QMenu | None = None
         self.initial_state = (
             self.service.default_state(page_size=page_size)
@@ -384,6 +393,7 @@ class QtTableWorkspace(QWidget):
         self._derive_busy = False
         self._pending_reveal: str | None = None
         self._inspector_origin_revision: int | None = None
+        self._inspector_widths: tuple = ()
         # "筛选后隐藏整列为空的列": on by default; set in 列显示.
         self.hide_empty_columns = True
         self._empty_columns_cache: tuple[object, ...] | None = None
@@ -740,7 +750,7 @@ class QtTableWorkspace(QWidget):
         footer_layout.addWidget(self.selection_status_label)
         table_panel_layout.addWidget(footer)
 
-        self.error_label = QLabel("", self.table_panel)
+        self.error_label = MessageLabel("", self.table_panel)
         self.error_label.setObjectName("tableError")
         self.error_label.setProperty("role", "error")
         self.error_label.setWordWrap(True)
@@ -761,6 +771,10 @@ class QtTableWorkspace(QWidget):
         self.find_edit.returnPressed.connect(lambda: self.find_identity_exact(self.find_edit.text()))
         self.table_view.horizontalHeader().sectionClicked.connect(self._header_clicked)
         self.pinned_view.horizontalHeader().sectionClicked.connect(self._header_clicked)
+        # Dragging a header changes the order; pinned columns stay in front.
+        self._header_restoring = False
+        self.table_view.horizontalHeader().setSectionsMovable(True)
+        self.table_view.horizontalHeader().sectionMoved.connect(self._header_moved)
         self.pinned_view.horizontalHeader().sectionResized.connect(self._pinned_section_resized)
         self.table_view.selectionModel().selectionChanged.connect(self._selection_changed)
         self.table_view.customContextMenuRequested.connect(
@@ -857,42 +871,63 @@ class QtTableWorkspace(QWidget):
         self.inspector_apply_button.clicked.connect(self.apply_view_inspector)
 
     def _rebuild_inspector_panels(self) -> None:
-        """Recreate draft panels when the connected table schema changes."""
+        """Drop the draft panels when the connected table changes.
+
+        They are made again when they are next needed: every saved rating
+        replaces the table, and the inspector is closed most of the time.
+        """
 
         while self.inspector_tabs.count():
             panel = self.inspector_tabs.widget(0)
             self.inspector_tabs.removeTab(0)
             panel.deleteLater()
-        self.inspector_filter_panel = FilterPanel(
-            self.service.profiles,
-            self.inspector_tabs,
-        )
-        self.inspector_sort_panel = SortPanel(
-            tuple(self.initial_state.columns.order),
-            self.inspector_tabs,
-        )
-        self.inspector_columns_panel = ColumnsPanel(
-            self._columns_with_current_widths(self.applied_state.columns),
-            self.inspector_tabs,
-            language=self.language,
-        )
-        self.inspector_tabs.addTab(self.inspector_filter_panel, "筛选")
-        self.inspector_tabs.addTab(self.inspector_sort_panel, "排序")
-        self.inspector_tabs.addTab(self.inspector_columns_panel, "列显示")
+        self._inspector_panels: tuple[FilterPanel, SortPanel, ColumnsPanel] | None = None
         self._inspector_origin_revision = None
+
+    _INSPECTOR_TABS = ("筛选", "排序", "列显示")
+
+    def _inspector_panel(self, index: int) -> QWidget:
+        if self._inspector_panels is None:
+            self._inspector_panels = (
+                FilterPanel(self.service.profiles, self.inspector_tabs),
+                SortPanel(tuple(self.initial_state.columns.order), self.inspector_tabs),
+                ColumnsPanel(
+                    self._columns_with_current_widths(self.latest_state.columns),
+                    self.inspector_tabs,
+                    language=self.language,
+                ),
+            )
+            for panel, title in zip(self._inspector_panels, self._INSPECTOR_TABS):
+                self.inspector_tabs.addTab(panel, self._ui_text(title))
+            if self.language is not None:
+                self.language.localize_widget_tree(self.inspector_tabs)
+        return self._inspector_panels[index]
+
+    @property
+    def inspector_filter_panel(self) -> FilterPanel:
+        return self._inspector_panel(0)
+
+    @property
+    def inspector_sort_panel(self) -> SortPanel:
+        return self._inspector_panel(1)
+
+    @property
+    def inspector_columns_panel(self) -> ColumnsPanel:
+        return self._inspector_panel(2)
 
     def _load_inspector_draft(self) -> None:
         self.inspector_filter_panel.set_expression(
-            self.applied_state.effective_filter
+            self.latest_state.effective_filter
         )
-        self.inspector_sort_panel.set_rules(self.applied_state.sort_rules)
+        self.inspector_sort_panel.set_rules(self.latest_state.sort_rules)
         self.inspector_columns_panel.set_state(
-            self._columns_with_current_widths(self.applied_state.columns)
+            self._columns_with_current_widths(self.latest_state.columns)
         )
         self.inspector_columns_panel.set_hide_empty(self.hide_empty_columns)
         self.inspector_columns_panel.set_empty_columns(self.blank_filtered_columns())
+        self._inspector_widths = self.inspector_columns_panel.state().widths
         self._set_inspector_error("")
-        self._inspector_origin_revision = self.applied_state.revision
+        self._inspector_origin_revision = self.latest_state.revision
 
     def _open_view_inspector(self, index: int) -> None:
         if self.view_inspector.isHidden():
@@ -930,7 +965,7 @@ class QtTableWorkspace(QWidget):
     def apply_view_inspector(self) -> bool:
         """Commit the three typed drafts as one revision-safe view state."""
 
-        if self._inspector_origin_revision != self.applied_state.revision:
+        if self._inspector_origin_revision != self.latest_state.revision:
             self._set_inspector_error(
                 "已应用视图发生变化，请重新打开视图设置后再试。"
             )
@@ -942,6 +977,10 @@ class QtTableWorkspace(QWidget):
         except (TypeError, ValueError) as exc:
             self._set_inspector_error(str(exc))
             return False
+        if columns.widths == self._inspector_widths:
+            # Untouched here (a reset changes them): the widths dragged in the
+            # table since the panel was opened stay.
+            columns = self._columns_with_current_widths(columns)
         duplicate_columns = duplicate_sort_columns(rules)
         if duplicate_columns:
             self.inspector_tabs.setCurrentWidget(self.inspector_sort_panel)
@@ -951,7 +990,7 @@ class QtTableWorkspace(QWidget):
             )
             return False
         candidate = replace(
-            self.applied_state.with_filter(expression),
+            self.latest_state.with_filter(expression),
             sort_rules=rules,
             columns=columns,
         )
@@ -1167,6 +1206,21 @@ class QtTableWorkspace(QWidget):
     def error_text(self) -> str:
         return self.error_label.text()
 
+    def show_error(self, message: str) -> None:
+        """Show a message from outside the page in its error line ("" clears)."""
+
+        self._set_error(message)
+
+    @property
+    def latest_state(self) -> TableViewState:
+        """What the user asked for last, also while a query for it still runs.
+
+        A change starts from here: built on ``applied_state`` it would undo
+        the one that is on its way.
+        """
+
+        return self._pending_state if self._pending_state is not None else self.applied_state
+
     @property
     def filter_count(self) -> int:
         return len(self.applied_state.conditions)
@@ -1223,7 +1277,7 @@ class QtTableWorkspace(QWidget):
             return (0, 0)
         return (1, self.result.matched_total)
 
-    def _close_open_dialogs(self) -> None:
+    def _close_open_dialogs(self, *, keep: tuple[str, ...] = ()) -> None:
         for attribute in (
             "filter_dialog",
             "sort_dialog",
@@ -1233,6 +1287,8 @@ class QtTableWorkspace(QWidget):
             "delete_columns_dialog",
             "rename_column_dialog",
         ):
+            if attribute in keep:
+                continue
             dialog = getattr(self, attribute)
             if dialog is not None:
                 dialog.reject()
@@ -1269,9 +1325,9 @@ class QtTableWorkspace(QWidget):
         """Return the applied state with the table's current visual widths."""
 
         return replace(
-            self.applied_state,
+            self.latest_state,
             columns=self._columns_with_current_widths(
-                self.applied_state.columns
+                self.latest_state.columns
             ),
         )
 
@@ -1326,6 +1382,11 @@ class QtTableWorkspace(QWidget):
             column
             for column in previous.columns.hidden
             if column in available and column not in pinned
+        ) + tuple(
+            # New columns are shown or hidden as in the table's default view.
+            column
+            for column in appended
+            if column in default.columns.hidden and column not in previous.columns.order
         )
         widths = tuple(
             (column, width)
@@ -1373,7 +1434,12 @@ class QtTableWorkspace(QWidget):
         preferred_state: TableViewState | None = None,
         preserve_selection: bool = True,
     ) -> None:
-        """Atomically replace a prepared source and retain compatible view state."""
+        """Atomically replace a prepared source and retain compatible view state.
+
+        A refresh (``preserve_state``) leaves open windows, what is typed in
+        them and a running export alone where the columns they offer are still
+        there; what they do is computed on the table of that moment.
+        """
 
         if not isinstance(service, TableViewService):
             raise TypeError("replace_service requires TableViewService")
@@ -1388,15 +1454,33 @@ class QtTableWorkspace(QWidget):
         if preserve_state and self._renamed_view_state is not None:
             previous = self._renamed_view_state
         self._renamed_view_state = None
-        self._close_open_dialogs()
-        self.close_view_inspector()
+        old_columns = [profile.name for profile in self.service.profiles]
+        new_columns = [profile.name for profile in service.profiles]
+        same_columns = preserve_state and old_columns == new_columns
+        keep: tuple[str, ...] = ()
+        if preserve_state and set(old_columns) <= set(new_columns):
+            keep = (
+                "derived_column_dialog", "delete_rows_dialog",
+                "delete_columns_dialog", "rename_column_dialog",
+            )
+        if same_columns:
+            keep += ("filter_dialog", "sort_dialog", "columns_dialog")
+        self._close_open_dialogs(keep=keep)
+        keep_inspector = (
+            same_columns
+            and not self.view_inspector.isHidden()
+            and self._inspector_origin_revision == self.latest_state.revision
+        )
+        if not keep_inspector:
+            self.close_view_inspector()
         self.task_controller.cancel()
-        if self._export_cancel_event is not None:
-            self._export_cancel_event.set()
-        self.export_task_controller.cancel()
-        self._clear_export_request()
-        self.last_export_receipt = None
-        self.export_status_label.setText("")
+        if not preserve_state:
+            if self._export_cancel_event is not None:
+                self._export_cancel_event.set()
+            self.export_task_controller.cancel()
+            self._clear_export_request()
+            self.last_export_receipt = None
+            self.export_status_label.setText("")
         self._pending_state = None
         self._pending_reset_page = False
         if self.active_row_context_menu is not None:
@@ -1414,15 +1498,29 @@ class QtTableWorkspace(QWidget):
             if preserve_state or preferred_state is not None
             else self.initial_state
         )
+        kept = {condition.condition_id for condition in candidate.conditions}
+        lost = [
+            self._condition_summary(condition)
+            for condition in source_state.conditions
+            if condition.enabled and condition.condition_id not in kept
+        ] if candidate is not self.initial_state else []
+        # More rows are shown than before: never without saying why.
+        dropped = f"筛选用到的列已经不在表里，去掉了这些条件：{'、'.join(lost)}" if lost else ""
         try:
             next_result = service.apply_state(candidate)
-        except TableViewError:
-            candidate = self.initial_state
+        except TableViewError as exc:
+            # The filter or sorting does not work on this data: say so, and
+            # keep the columns as they were set.
+            dropped = f"原来的筛选和排序用不了，已经去掉：{exc}"
+            candidate = replace(candidate, conditions=(), filter=None, sort_rules=())
             next_result = service.apply_state(candidate)
         self.applied_state = candidate
         self.draft_state = None
         self.result = next_result
-        self._rebuild_inspector_panels()
+        if keep_inspector:
+            self._inspector_origin_revision = candidate.revision
+        else:
+            self._rebuild_inspector_panels()
         self.selected_source_position = None
         self.selection_outside_view = False
         self._render_result()
@@ -1439,6 +1537,8 @@ class QtTableWorkspace(QWidget):
                 self.selection_outside_view = True
                 self._update_status()
         self._sync_derive_filter_warning()
+        if dropped:
+            self._set_error(dropped)
 
     def open_filter_dialog(self) -> FilterDialog:
         """Open one non-blocking modal draft over the current applied filter."""
@@ -1449,7 +1549,7 @@ class QtTableWorkspace(QWidget):
             return self.filter_dialog
         dialog = FilterDialog(
             self.service.profiles,
-            self.applied_state.effective_filter,
+            self.latest_state.effective_filter,
             self,
         )
         dialog.applyRequested.connect(
@@ -1477,8 +1577,8 @@ class QtTableWorkspace(QWidget):
             self.sort_dialog.activateWindow()
             return self.sort_dialog
         dialog = SortDialog(
-            self.applied_state.columns.order,
-            self.applied_state.sort_rules,
+            self.latest_state.columns.order,
+            self.latest_state.sort_rules,
             self,
         )
         dialog.applyRequested.connect(
@@ -1517,7 +1617,7 @@ class QtTableWorkspace(QWidget):
             self.columns_dialog.activateWindow()
             return self.columns_dialog
         dialog = ColumnsDialog(
-            self._columns_with_current_widths(self.applied_state.columns),
+            self._columns_with_current_widths(self.latest_state.columns),
             self.initial_state.columns,
             self,
             language=self.language,
@@ -1565,8 +1665,27 @@ class QtTableWorkspace(QWidget):
         if self.derive_action is not None:
             self.derive_action.setEnabled(bool(enabled) and not self._derive_busy)
 
+    def change_result_column(
+        self, column: ResultColumn, frame: pd.DataFrame, rows: FilteredRows | None
+    ) -> DerivedColumnDialog | None:
+        """Open the window on a column of the results table, to change it.
+
+        ``frame`` has the columns it may use, ``rows`` those its filter chooses.
+        """
+
+        return self._open_derive_dialog(column, frame, rows)
+
     def open_derived_column_dialog(self) -> DerivedColumnDialog | None:
-        """Open one modal one-time calculation over a bounded source preview."""
+        """Open the window that computes a new column over this table."""
+
+        return self._open_derive_dialog(None, None, None)
+
+    def _open_derive_dialog(
+        self,
+        editing: ResultColumn | None,
+        preview_source: pd.DataFrame | None,
+        filtered_rows: FilteredRows | None,
+    ) -> DerivedColumnDialog | None:
 
         if self.derive_column_callback is None:
             self._set_error("当前表格不能写入新增列")
@@ -1579,7 +1698,9 @@ class QtTableWorkspace(QWidget):
             self.derived_column_dialog.activateWindow()
             return self.derived_column_dialog
         try:
-            if self.derive_preview_source is not None:
+            if preview_source is not None:
+                pass
+            elif self.derive_preview_source is not None:
                 preview_source = self.derive_preview_source()
                 if not isinstance(preview_source, pd.DataFrame):
                     raise TypeError("新增列预览来源必须是表格")
@@ -1591,7 +1712,11 @@ class QtTableWorkspace(QWidget):
                 if self.python_tab_factory is not None
                 else None
             )
-            filtered_rows = self.derive_filtered_rows()
+            results = self.results_target(editing) if self.results_target is not None else None
+            # The rows of a column's own filter do not follow the table's.
+            follows_table = filtered_rows is None
+            if follows_table:
+                filtered_rows = self.derive_filtered_rows()
         except Exception as exc:
             self._set_error(str(exc).strip() or type(exc).__name__)
             return None
@@ -1600,13 +1725,19 @@ class QtTableWorkspace(QWidget):
             self.derive_column_callback,
             self,
             row_count=self.service.source_total,
-            existing_columns=tuple(profile.name for profile in self.service.profiles),
+            existing_columns=self._own_columns(),
             assignment_handler=self.rater_assignment_callback,
             allow_overwrite=True,
             python=python,
             filtered_rows=filtered_rows,
+            score_options=(
+                self.score_options([str(name) for name in preview_source.columns])
+                if self.score_options is not None
+                else None
+            ),
+            results=results,
         )
-        self._derive_opened_rows = filtered_rows
+        self._derive_opened_rows = filtered_rows if follows_table else None
         dialog.busyChanged.connect(self._set_derive_busy)
         dialog.columnCommitted.connect(self._derived_column_committed)
         dialog.finished.connect(
@@ -1649,6 +1780,7 @@ class QtTableWorkspace(QWidget):
         if self.derived_column_dialog is dialog:
             self.derived_column_dialog = None
             self._derive_opened_rows = None
+        dialog.release()
 
     def derive_filtered_rows(self) -> FilteredRows | None:
         """The rows the applied filter shows, by easyqcid ("只计算筛选出的行").
@@ -1705,7 +1837,7 @@ class QtTableWorkspace(QWidget):
         if not isinstance(expression, FilterExpression):
             dialog.set_error("筛选窗口返回了无效草稿")
             return
-        candidate = self.applied_state.with_filter(expression)
+        candidate = self.latest_state.with_filter(expression)
         if not self._commit_state(candidate, reset_page=True):
             group_id, condition_id = self._locate_filter_error(
                 expression,
@@ -1737,14 +1869,14 @@ class QtTableWorkspace(QWidget):
                     (FilterGroup(group.group_id, "all", (condition,)),),
                 )
                 try:
-                    self.service.validate_state(self.applied_state.with_filter(probe))
+                    self.service.validate_state(self.latest_state.with_filter(probe))
                 except TableViewError:
                     return group.group_id, condition.condition_id
         return None, None
 
     def begin_filter_edit(self) -> None:
         if self.draft_state is None:
-            self.draft_state = replace(self.applied_state)
+            self.draft_state = replace(self.latest_state)
 
     def set_filter_draft(self, conditions: tuple[FilterCondition, ...]) -> None:
         if self.draft_state is None:
@@ -1764,7 +1896,7 @@ class QtTableWorkspace(QWidget):
         return True
 
     def remove_applied_condition(self, condition_id: str) -> bool:
-        expression = self.applied_state.effective_filter
+        expression = self.latest_state.effective_filter
         removed = False
         groups: list[FilterGroup] = []
         for group in expression.groups:
@@ -1779,7 +1911,7 @@ class QtTableWorkspace(QWidget):
         if not removed:
             return False
         return self._commit_state(
-            self.applied_state.with_filter(
+            self.latest_state.with_filter(
                 FilterExpression(expression.group_join, tuple(groups))
             ),
             reset_page=True,
@@ -1787,12 +1919,12 @@ class QtTableWorkspace(QWidget):
 
     def apply_sort_rules(self, rules: tuple[SortRule, ...]) -> bool:
         return self._commit_state(
-            replace(self.applied_state, sort_rules=tuple(rules)),
+            replace(self.latest_state, sort_rules=tuple(rules)),
             reset_page=True,
         )
 
     def cycle_header_sort(self, column: str, *, additive: bool = False) -> bool:
-        rules = list(self.applied_state.sort_rules)
+        rules = list(self.latest_state.sort_rules)
         index = next((i for i, rule in enumerate(rules) if rule.column == column), None)
         if not additive:
             if index == 0 and rules[0].ascending:
@@ -1817,9 +1949,36 @@ class QtTableWorkspace(QWidget):
             additive = bool(Qt.KeyboardModifier.ShiftModifier & QApplication.keyboardModifiers())
             self.cycle_header_sort(str(columns[section]), additive=additive)
 
+    @Slot(int, int, int)
+    def _header_moved(self, _logical: int, old: int, new: int) -> None:
+        if not self._header_restoring:
+            # Qt is still handling the release: change the table afterwards.
+            QTimer.singleShot(0, self, lambda: self._finish_header_move(old, new))
+
+    def _finish_header_move(self, old: int, new: int) -> None:
+        """Put the header back and store the order: the view keeps none itself."""
+
+        self._header_restoring = True
+        try:
+            self.table_view.horizontalHeader().moveSection(new, old)
+        finally:
+            self._header_restoring = False
+        shown = [str(column) for column in self.table_model.column_names()]
+        column = shown.pop(old)
+        shown.insert(new, column)
+        columns = self.latest_state.columns
+        order = [name for name in columns.order if name != column]
+        # Beside its new neighbour: columns that are not shown stay in place.
+        if new + 1 < len(shown):
+            place = order.index(shown[new + 1])
+        else:
+            place = order.index(shown[new - 1]) + 1
+        order.insert(max(place, len(columns.pinned)), column)
+        self.apply_column_state(replace(columns, order=tuple(order)))
+
     def apply_column_state(self, columns: ColumnViewState) -> bool:
         current_widths = dict(
-            self._columns_with_current_widths(self.applied_state.columns).widths
+            self._columns_with_current_widths(self.latest_state.columns).widths
         )
         current_widths.update(dict(columns.widths))
         columns = replace(
@@ -1831,7 +1990,7 @@ class QtTableWorkspace(QWidget):
             ),
         )
         return self._commit_state(
-            replace(self.applied_state, columns=columns),
+            replace(self.latest_state, columns=columns),
             reset_page=False,
             capture_current_widths=False,
         )
@@ -2003,6 +2162,9 @@ class QtTableWorkspace(QWidget):
         # model answers the same questions from its ranges.
         selection_model = self.table_view.selectionModel()
         if not selection_model.hasSelection():
+            if self.selected_source_position is not None and not self.selection_outside_view:
+                self.selected_source_position = None
+                self._update_status()
             return
         current = self.table_view.currentIndex()
         if selection_model.isSelected(current):
@@ -2028,12 +2190,9 @@ class QtTableWorkspace(QWidget):
             and not self.task_controller.busy
             and not self.mutation_task_controller.busy
         )
-        source_columns = tuple(
-            str(profile.name) for profile in self.service.profiles
-        )
         has_deletable_columns = any(
             column not in self.protected_delete_columns
-            for column in source_columns
+            for column in self._own_columns()
         )
         if self.delete_rows_action is not None:
             self.delete_rows_action.setEnabled(enabled and self.service.source_total > 0)
@@ -2042,12 +2201,15 @@ class QtTableWorkspace(QWidget):
         if self.rename_column_action is not None:
             self.rename_column_action.setEnabled(enabled and bool(self._renamable_columns()))
 
+    def _own_columns(self) -> tuple[str, ...]:
+        """The columns stored in the list, without the ratings shown beside them."""
+
+        if self.list_columns is not None:
+            return tuple(str(name) for name in self.list_columns())
+        return tuple(str(profile.name) for profile in self.service.profiles)
+
     def _renamable_columns(self) -> tuple[str, ...]:
-        columns = (
-            self.rename_source_columns() if self.rename_source_columns is not None
-            else tuple(profile.name for profile in self.service.profiles)
-        )
-        return tuple(name for name in columns if name != "easyqcid")
+        return tuple(name for name in self._own_columns() if name != "easyqcid")
 
     def open_rename_column_dialog(self) -> RenameColumnDialog | None:
         if self.rename_column_action is None or not self.rename_column_action.isEnabled():
@@ -2174,7 +2336,7 @@ class QtTableWorkspace(QWidget):
         if self.mutation_task_controller.busy:
             self._set_error("另一项名单删除任务仍在运行")
             return None
-        columns = tuple(str(profile.name) for profile in self.service.profiles)
+        columns = self._own_columns()
         deletable = tuple(
             column
             for column in columns
@@ -2229,7 +2391,7 @@ class QtTableWorkspace(QWidget):
         dialog: DeleteColumnsDialog,
         columns: object,
     ) -> None:
-        available = tuple(str(profile.name) for profile in self.service.profiles)
+        available = self._own_columns()
         if (
             not isinstance(columns, tuple)
             or not columns
@@ -2440,6 +2602,7 @@ class QtTableWorkspace(QWidget):
         on_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
         on_open_execute: Callable[[str, QcModuleMenuEntry], None] | None = None,
         on_debug: Callable[[str, QcModuleMenuEntry], None] | None = None,
+        on_record_history: Callable[[QcRecordMenuEntry], None] | None = None,
     ) -> None:
         """Install row facts/open callbacks and optional explicit execution modes."""
 
@@ -2448,7 +2611,7 @@ class QtTableWorkspace(QWidget):
             callable(item) for item in supplied
         ):
             raise TypeError("QC row context actions must be all callable or all None")
-        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute, on_debug)):
+        if any(callback is not None and not callable(callback) for callback in (on_execute, on_open_execute, on_debug, on_record_history)):
             raise TypeError("QC execution callbacks must be callable or None")
         self.row_context_provider = provider
         self.on_open_qc_module = on_module
@@ -2456,6 +2619,7 @@ class QtTableWorkspace(QWidget):
         self.on_execute_qc_module = on_execute
         self.on_open_execute_qc_module = on_open_execute
         self.on_debug_qc_module = on_debug
+        self.on_show_rating_history = on_record_history
         if self.active_row_context_menu is not None:
             self.active_row_context_menu.close()
             self.active_row_context_menu.deleteLater()
@@ -2518,6 +2682,7 @@ class QtTableWorkspace(QWidget):
                 if self.on_debug_qc_module is not None else None,
                 on_journal=(lambda callback=self.on_write_journal: callback(identity))
                 if self.on_write_journal is not None else None,
+                on_record_history=self.on_show_rating_history,
                 parent=view,
                 language=self.language,
             )
@@ -2546,7 +2711,7 @@ class QtTableWorkspace(QWidget):
                 candidate,
                 columns=self._columns_with_current_widths(candidate.columns),
             )
-        next_state = replace(candidate, revision=self.applied_state.revision + 1)
+        next_state = replace(candidate, revision=self.latest_state.revision + 1)
         try:
             validated_state = self.service.validate_state(next_state)
         except TableViewError as exc:
@@ -2600,6 +2765,7 @@ class QtTableWorkspace(QWidget):
             )
         self._render_result(keep_scroll=not reset_page)
         self._sync_derive_filter_warning()
+        self.viewChanged.emit()
 
     @Slot(int, object)
     def _accept_background_result(self, revision: int, result: object) -> None:

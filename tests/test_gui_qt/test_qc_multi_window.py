@@ -103,14 +103,8 @@ def test_same_module_rater_also_multi_opens(qtbot, tmp_path):
 
 
 def test_dirty_session_no_longer_blocks_other_module_launch(
-    qtbot, tmp_path, monkeypatch
+    qtbot, tmp_path
 ):
-    # teardown closes the main window while a draft is dirty -> auto-confirm
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: QMessageBox.Yes,
-    )
     window, _services = _window(qtbot, tmp_path, second_module=True)
     first = _start_module_qc(window, qtbot)
 
@@ -125,15 +119,11 @@ def test_dirty_session_no_longer_blocks_other_module_launch(
 
 
 def test_refused_close_keeps_window_registered_and_dirty_gate_alive(
-    qtbot, tmp_path, monkeypatch
+    qtbot, tmp_path, qc_draft_question
 ):
     """切换项目时拒绝关闭（脏草稿点"否"）的窗口必须留在注册表里，
     否则脏数据门再也看不到它，它的保存会静默写进旧项目目录。"""
-    # 打开窗口时项目切换弹框先出现：第一次问"是否关闭脏草稿"答 否
-    answers = iter([QMessageBox.No, QMessageBox.Yes])
-    monkeypatch.setattr(
-        QMessageBox, "question", lambda *a, **k: next(answers)
-    )
+    qc_draft_question.answer = "cancel"
     window, _services = _window(qtbot, tmp_path, second_module=True)
     controller = _start_module_qc(window, qtbot)
 
@@ -147,9 +137,7 @@ def test_refused_close_keeps_window_registered_and_dirty_gate_alive(
     assert window._any_qc_dirty()
 
     # 真正关闭后注册表清空、脏门归位
-    monkeypatch.setattr(
-        QMessageBox, "question", lambda *a, **k: QMessageBox.Yes
-    )
+    qc_draft_question.answer = "discard"
     closed = window._clear_qc_workspace()
     assert closed
     assert window.qc_controllers == []
@@ -202,7 +190,6 @@ def test_an_idle_window_shows_what_the_other_one_saved(qtbot, tmp_path):
 def test_two_different_ratings_of_one_item_ask_which_to_keep(
     qtbot, tmp_path, monkeypatch, choice, stored, left_unsaved
 ):
-    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: QMessageBox.Yes)
     window, services = _window(qtbot, tmp_path)
     first, second = _two_windows(window, qtbot)
     qtbot.mouseClick(second.score_buttons["1"]["Poor"], Qt.LeftButton)

@@ -193,7 +193,9 @@ def test_coalesce_does_not_treat_row_errors_as_blanks() -> None:
 def test_logical_input_type_errors_remain_row_aligned() -> None:
     result = FormulaEngine().evaluate(_frame(), '[raw] AND TRUE')
 
-    assert result.errors.notna().all()
+    # Text is no condition; the row whose cell is empty has none to refuse.
+    blank = _frame()["raw"].isna()
+    assert result.errors.notna().tolist() == (~blank).tolist()
     assert set(result.errors.dropna()) == {"AND 需要布尔值"}
 
 
@@ -374,15 +376,15 @@ def test_contains_reports_false_on_miss_and_keeps_blank_rows_blank() -> None:
 
 def test_splitpart_counts_from_both_ends_and_errors_out_of_range() -> None:
     frame = pd.DataFrame(
-        {"id": ["SUB0001_01_rest01", "SUB0002_02_rest02", pd.NA, "short"]}
+        {"id": ["STUDYCD0001_01_rest01", "STUDYCD0002_02_rest02", pd.NA, "short"]}
     )
 
     head = FormulaEngine().evaluate(frame, 'SPLITPART([id], "_", 1)')
     tail = FormulaEngine().evaluate(frame, 'SPLITPART([id], "_", -1)')
 
     assert head.values.tolist() == [
-        "SUB0001",
-        "SUB0002",
+        "STUDYCD0001",
+        "STUDYCD0002",
         pd.NA,
         "short",
     ]

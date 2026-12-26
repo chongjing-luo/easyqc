@@ -73,12 +73,12 @@ class ProjectTemplateService:
         snapshot = destination.snapshot()
         if snapshot.errors:
             raise TemplateServiceError(
-                "project module catalog contains errors: "
-                + "; ".join(error.message for error in snapshot.errors)
+                "模块目录有问题: "
+                + "\n".join(error.message for error in snapshot.errors)
             )
         if any(record.module.name == module.name for record in snapshot.records):
             raise TemplateServiceError(
-                f"project module already exists: {module.name}"
+                f"模块已存在: {module.name}"
             )
         next_order = (
             max(

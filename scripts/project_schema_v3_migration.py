@@ -804,6 +804,13 @@ def _load_registered_project(registry_path: Path, project_name: str) -> Path:
         raise MigrationError(
             f"registered project directory name is not easyqc_{project_name}: {project}"
         )
+    holds = sorted(project.parent.glob(f".{project.name}_pre_schema3_hold_*"))
+    if holds and not _lexists(project):
+        raise MigrationError(
+            f"registered live project does not exist: {project}\n"
+            "An earlier migration was interrupted; the complete project is in "
+            f"{holds[-1]}. Rename it back to {project.name}, then run the migration again."
+        )
     return _require_plain_directory(project, "registered live project")
 
 
@@ -889,16 +896,24 @@ def migrate_registered_project(
         raise MigrationError("backup and live project must be on the same filesystem")
 
     backup = create_verified_backup(live, registry, backup_dir)
-    conversion = convert_project_tree(live, stage, project_name)
-    staged_validation = validate_schema3_project(
-        stage,
-        project_name,
-        expected_ratings=conversion.rating_files,
-        expected_modules=conversion.module_files,
-        expected_csv_files=conversion.csv_files,
-    )
-    verify_backup(backup_dir)
-    _assert_source_matches_backup(live, registry, backup)
+    try:
+        conversion = convert_project_tree(live, stage, project_name)
+        staged_validation = validate_schema3_project(
+            stage,
+            project_name,
+            expected_ratings=conversion.rating_files,
+            expected_modules=conversion.module_files,
+            expected_csv_files=conversion.csv_files,
+        )
+        verify_backup(backup_dir)
+        _assert_source_matches_backup(live, registry, backup)
+    except Exception as exc:
+        if _lexists(stage):
+            shutil.rmtree(stage)
+        raise MigrationError(
+            f"{exc}\nThe project was not changed. The backup made before this "
+            f"check can be deleted: {backup_dir}"
+        ) from exc
 
     switched = False
     try:

@@ -130,7 +130,10 @@ def assign_rater_column(
         if strata not in df.columns:
             raise ValueError(f"分层列不存在: {strata!r}")
         values = df[strata].tolist()
-        blanks = sum(1 for value in values if value is None or pd.isna(value))
+        blanks = sum(
+            1 for value in values
+            if value is None or pd.isna(value) or (isinstance(value, str) and not value.strip())
+        )
         if blanks:
             raise ValueError(f"分层列 {strata!r} 存在 {blanks} 个空值，无法分层分配")
         by_stratum: dict[object, list[int]] = {}
@@ -140,11 +143,18 @@ def assign_rater_column(
 
     cells: list[str] = [""] * len(df)
     for group in groups:
+        here = dict.fromkeys(names, 0)
         for position in group:
-            ranked = sorted(names, key=lambda name: (counts[name], rng.random()))
+            # Among raters level overall, those with fewer rows in this stratum
+            # come first: a random pick alone lets a stratum drift apart.
+            ranked = sorted(
+                names,
+                key=lambda name: (counts[name], here[name], rng.random()),
+            )
             chosen = sorted(ranked[:per_item], key=order.__getitem__)
             for name in chosen:
                 counts[name] += 1
+                here[name] += 1
             cells[position] = ASSIGNMENT_SEPARATOR.join(chosen)
     return pd.Series(cells, index=df.index, dtype="object")
 

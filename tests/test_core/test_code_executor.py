@@ -17,6 +17,7 @@ from core.code_executor import (
     TaskkillRefusedError,
     TaskkillTreeStopper,
     TaskkillUnavailableError,
+    default_command_mode,
     split_multicmd_template,
     viewer_startup_window,
 )
@@ -120,8 +121,9 @@ def test_shell_mode_controls_raw_string_and_subprocess_flag(monkeypatch) -> None
         return __import__("subprocess").CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr("core.code_executor.subprocess.run", fake_run)
-    direct = CodeExecutor(shell_enabled=False)
-    shell = CodeExecutor(shell_enabled=True)
+    # On Windows the text goes into a batch file, see below.
+    direct = CodeExecutor(shell_enabled=False, system="Linux")
+    shell = CodeExecutor(shell_enabled=True, system="Linux")
     command = 'viewer "image one.nii.gz" | postprocess'
 
     direct.run_command(command)
@@ -332,6 +334,44 @@ def test_split_command_windows_preserves_quoted_paths_and_unicode() -> None:
         "C:\\Program Files\\MRIcroGL\\MRIcroGL.EXE",
         "D:\\研究数据\\质控记录 01.nii.gz",
     ]
+
+
+@pytest.mark.parametrize(("command", "text"), [
+    ("view a ^\n  -x\nset N=%PATH%\nview b", "view a ^\n  -x\nset N=%PATH%\nview b"),
+    ('explorer "D:\\ISYB/sub-001/anat"', 'explorer "D:\\ISYB\\sub-001\\anat"'),
+    ('explorer.exe /select,"D:/a b/c.nii"', 'explorer.exe /select,"D:\\a b\\c.nii"'),
+    ("C:/Windows/explorer D:/a\nviewer D:/a", "C:/Windows/explorer D:\\a\nviewer D:/a"),
+    ("explorer https://example.org/a/b", "explorer https://example.org/a/b"),
+])
+def test_a_shell_command_on_windows_is_a_batch_file(command, text) -> None:
+    executor = CodeExecutor(system="Windows")
+
+    assert executor.preview_command(command, shell=True).shell_text == text
+    started = executor._command_for_subprocess(command, shell_enabled=True)
+    (batch_file,) = executor._consume_pending_temp_files()
+    try:
+        assert started.endswith(f'65001 > nul & "{batch_file}"')
+        lines = batch_file.read_bytes().decode("utf-8").split("\r\n")
+        assert lines == ["@echo off", *text.split("\n"), ""]
+    finally:
+        batch_file.unlink()
+    # /bin/sh takes the text itself.
+    other = CodeExecutor(system="Linux")
+    assert other._command_for_subprocess(command, shell_enabled=True) == command
+    assert other._consume_pending_temp_files() == []
+
+
+def test_split_command_windows_gives_explorer_backslashes() -> None:
+    executor = CodeExecutor(system="Windows")
+
+    assert executor.split_command('explorer "D:\\ISYB/sub 1/anat"') == ["explorer", "D:\\ISYB\\sub 1\\anat"]
+    assert executor.split_command("viewer D:/a") == ["viewer", "D:/a"]
+    assert CodeExecutor(system="Linux").split_command("explorer /a/b") == ["explorer", "/a/b"]
+
+
+@pytest.mark.parametrize(("system", "mode"), [("Linux", "shell"), ("Darwin", "shell"), ("Windows", "direct")])
+def test_the_mode_of_a_new_command_follows_the_system(system, mode) -> None:
+    assert default_command_mode(system) == mode
 
 
 def test_split_command_windows_accepts_com_suffix() -> None:
@@ -881,7 +921,8 @@ def test_start_commands_share_one_startup_window(monkeypatch) -> None:
     """Three slow-starting viewers wait about one window, not three."""
 
     monkeypatch.setattr("core.code_executor._VIEWER_STARTUP_TIMEOUT", 0.6)
-    executor = CodeExecutor(system="Linux")
+    # The native system: the viewers are stopped the way this host stops them.
+    executor = CodeExecutor()
     sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
     try:
         started = time.monotonic()
@@ -892,6 +933,24 @@ def test_start_commands_share_one_startup_window(monkeypatch) -> None:
         assert elapsed < 1.2
     finally:
         executor.close_current_processes()
+
+
+@POSIX
+def test_commands_are_stopped_on_a_host_without_process_groups(monkeypatch) -> None:
+    """A project that says Linux, opened on Windows, has no process groups:
+    its commands are still stopped, one launcher after the other."""
+
+    monkeypatch.setattr("core.code_executor._process_groups", lambda: False)
+    executor = CodeExecutor(system="Linux")
+    try:
+        processes = executor.start_commands(
+            {index: _viewer_that_keeps_running() for index in range(3)}
+        )
+        assert all(process.poll() is None for process in processes)
+    finally:
+        executor.close_current_processes()
+    assert executor.current_processes == []
+    assert all(process.poll() is not None for process in processes)
 
 
 def test_deferred_start_returns_at_once_and_reports_failures_when_due(
@@ -1679,7 +1738,7 @@ def _stop_a_live_shell_command(
 
 
 def _tree_lines(logged_errors: list[str]) -> list[str]:
-    return [message for message in logged_errors if "无法结束进程树" in message]
+    return [message for message in logged_errors if "process tree was not stopped" in message]
 
 
 def test_windows_stop_ends_the_whole_tree_gently_then_by_force(
@@ -2084,6 +2143,9 @@ def test_process_lookup_race_finalizes_only_with_observable_returncode(
 
         def wait(self, timeout):
             raise subprocess.TimeoutExpired("viewer", timeout)
+
+        def terminate(self):
+            self.terminated = True
 
         def poll(self):
             self.poll_count += 1
@@ -2736,9 +2798,9 @@ def test_script_form_bypasses_shell_mode() -> None:
 def test_script_form_rejects_missing_viewer_or_body() -> None:
     executor = CodeExecutor()
 
-    with pytest.raises(CodeExecutorError, match="SCRIPT"):
+    with pytest.raises(CodeExecutorError, match="用来运行脚本的程序"):
         executor.run_command("SCRIPT \nprint('x')")
-    with pytest.raises(CodeExecutorError, match="SCRIPT"):
+    with pytest.raises(CodeExecutorError, match="脚本是空的"):
         executor.run_command(f"SCRIPT {sys.executable}")
-    with pytest.raises(CodeExecutorError, match="SCRIPT"):
+    with pytest.raises(CodeExecutorError, match="用来运行脚本的程序"):
         executor.run_command("SCRIPT   ")

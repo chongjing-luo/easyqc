@@ -6,7 +6,7 @@ import os
 
 import pandas as pd
 import pytest
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.configuration_service import ConfigurationService
 from core.list_generator import ListGeneratorScript
@@ -15,6 +15,8 @@ from core.table_service import TableService
 from core.template_service import TemplateService
 from gui_qt.i18n import get_or_create_language_controller
 from gui_qt.code_templates import (
+    COLUMN_CODE_KIND,
+    SCOPE_BUILTIN,
     SCOPE_INSTALLATION,
     SCOPE_PROJECT,
     CodeTemplates,
@@ -154,7 +156,9 @@ def test_insert_constant_uses_the_language_syntax(qtbot, tmp_path) -> None:
     editor = _code_mode(page)
     editor._fill_constants_menu()
     actions = [action for action in editor.constants_menu.actions() if action.isEnabled()]
-    assert [action.text() for action in actions] == ["DATA_ROOT = /data"]
+    # The folder of the project can be inserted as well, after the constants.
+    assert [action.text().split(" = ")[0] for action in actions] == ["DATA_ROOT", "project_dir"]
+    assert actions[0].text() == "DATA_ROOT = /data"
     actions[0].trigger()
     assert editor.code() == "const['DATA_ROOT']"
     editor.language_buttons["shell"].click()
@@ -210,8 +214,10 @@ def test_constants_menu_still_says_so_when_the_project_has_no_constants(
         raising=False,
     )
 
-    # 项目还没有常量：读回 {}，提示照旧，不算错误
-    assert _menu_items(editor) == [(_NO_CONSTANTS, False)]
+    # 项目还没有常量：提示照旧，不算错误；软件自带的 project_dir 仍然可以插入
+    hint, builtin = _menu_items(editor)
+    assert hint == (_NO_CONSTANTS, False)
+    assert builtin[0].startswith("project_dir = ") and builtin[1]
 
     # 读回 None 也一样
     monkeypatch.setattr(editor, "_constants", lambda: None)
@@ -260,7 +266,8 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     editor._fill_templates_menu()
     texts = [action.text() for action in editor.templates_menu.actions()]
     assert "本项目" in texts and "所有项目" in texts
-    assert "folders  ·  Shell" in texts and "one id  ·  Python" in texts
+    shell = get_or_create_language_controller(QApplication.instance()).tr("listgen.language.shell")
+    assert f"folders  ·  {shell}" in texts and "one id  ·  Python" in texts
     monkeypatch.setattr(editor, "_confirm_replace", lambda _name: False)
     folder = configuration.code_templates()[0]
     # Same code as the Shell buffer kept from before: nothing to ask.
@@ -273,7 +280,7 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     monkeypatch.setattr(editor, "_confirm_replace", lambda _name: True)
     assert editor.load_template(folder)
     assert editor.code() == "ls {ROOT}"
-    assert editor.source_description()[0] == "Shell 代码（模板「folders」）"
+    assert editor.source_description()[0] == f"{shell} 代码（模板「folders」）"
 
     manager = editor.open_templates_dialog()
     panel = manager.panel
@@ -288,6 +295,49 @@ def test_save_load_and_delete_templates_in_both_scopes(qtbot, tmp_path, monkeypa
     assert panel.load_selected()
     assert editor.code_language == "python"
     assert editor.code() == "df = 2"
+
+
+def test_built_in_templates_are_loaded_and_saved_as_a_copy(qtbot, tmp_path) -> None:
+    page, configuration, templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    editor._fill_templates_menu()
+    actions = editor.templates_menu.actions()
+    texts = [action.text() for action in actions]
+    assert texts.index("本项目") < texts.index("所有项目") < texts.index("内置")
+    assert not actions[texts.index("内置")].isEnabled()
+    actions[texts.index("ReadFromBIDS  ·  Python")].trigger()
+    built_in = editor.store.find(SCOPE_BUILTIN, "ReadFromBIDS")
+    assert editor.code() == built_in.code
+    assert editor.templates_button.text() == "模板：ReadFromBIDS"
+
+    # It can only be saved elsewhere, and is not among the templates to manage.
+    editor.set_code(built_in.code + "\n# changed")
+    dialog = editor.open_save_dialog()
+    assert SCOPE_BUILTIN not in dialog.scope_buttons
+    assert dialog.selected_scope() == SCOPE_PROJECT
+    assert dialog.name_edit.text() == "ReadFromBIDS"
+    assert dialog.save()
+    assert configuration.code_templates()[0].code.endswith("# changed")
+    assert editor.store.find(SCOPE_BUILTIN, "ReadFromBIDS") == built_in
+    assert SCOPE_BUILTIN not in editor.open_templates_dialog().panel.scope_buttons
+    editor.templates_dialog.close()
+    with pytest.raises(ValueError):
+        editor.store.save(SCOPE_BUILTIN, built_in, overwrite=True)
+    assert not editor.store.delete(SCOPE_BUILTIN, "ReadFromBIDS")
+
+    # Column code has none: no empty section in its menu.
+    columns = CodeTemplates(configuration, templates, COLUMN_CODE_KIND)
+    assert SCOPE_BUILTIN not in columns.menu_scopes()
+
+
+def test_a_built_in_template_stays_loaded_in_another_project(qtbot, tmp_path) -> None:
+    page, configuration, _templates = _page(qtbot, tmp_path)
+    editor = _code_mode(page)
+    editor.load_template(editor.store.find(SCOPE_BUILTIN, "ReadFromBIDS"), SCOPE_BUILTIN)
+    (tmp_path / "other").mkdir()
+    configuration.create_project("OTHER", tmp_path / "other")
+    page.refresh_current(pd.DataFrame({"easyqcid": ["X"]}))
+    assert editor.templates_button.text() == "模板：ReadFromBIDS"
 
 
 def test_without_installation_templates_only_the_project_scope_is_offered(qtbot, tmp_path) -> None:

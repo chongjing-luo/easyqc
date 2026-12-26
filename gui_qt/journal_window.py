@@ -73,13 +73,22 @@ from gui_qt.i18n import (
     get_or_create_language_controller,
     protect_user_text,
 )
-from gui_qt.icons import application_icon, glyph_icon
+from gui_qt.brand import application_icon
+from gui_qt.icons import glyph_icon
 from gui_qt.theme import CONTENT_MARGIN, PALETTE, set_button_role, set_label_tone
 from models.project import Project
 
 JOURNAL_AUTHOR_KEY = "journal/author"
 JOURNAL_GEOMETRY_KEY = "journal/geometry"
 JOURNAL_EXPORT_DIR_KEY = "journal/export_dir"
+
+# What a new entry of a type starts with. It becomes part of the journal, so it
+# is English in both interface languages; people write under it in any language.
+_OUTLINES: dict[str, str] = {
+    "issue": "Observation:\nScope:\nSuggested action:\nStatus:",
+    "meeting": "Attendees:\nTopics:\nDecisions:\nTo do:",
+    "change": "Change:\nReason:\nAffected modules or data:\nEffective from:",
+}
 
 # Chip colours per tag: (background, foreground). Automatic entries share one
 # calm neutral tone so the manual notes people wrote stand out in the list.
@@ -336,6 +345,8 @@ class QtJournalWindow(QMainWindow):
         self.settings = settings if settings is not None else QSettings()
         self._project: Project | None = None
         self._all_entries: tuple[JournalEntry, ...] = ()
+        self._filtering = False
+        self._shown_signature: tuple | None = None
         self._load_error = ""
         self._editing: JournalEntry | None = None
         self._edit_project: Project | None = None
@@ -538,12 +549,14 @@ class QtJournalWindow(QMainWindow):
         self.view_title_label.setObjectName("journalTitle")
         self.view_title_label.setWordWrap(True)
         self.view_title_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.view_title_label.setTextFormat(Qt.TextFormat.PlainText)
         protect_user_text(self.view_title_label, "text")
         layout.addWidget(self.view_title_label)
 
         self.view_meta_label = QLabel("", page)
         self.view_meta_label.setObjectName("journalMeta")
         self.view_meta_label.setProperty("role", "secondary")
+        self.view_meta_label.setTextFormat(Qt.TextFormat.PlainText)
         protect_user_text(self.view_meta_label, "text")
         layout.addWidget(self.view_meta_label)
 
@@ -552,6 +565,7 @@ class QtJournalWindow(QMainWindow):
         self.view_related_label.setProperty("role", "secondary")
         self.view_related_label.setWordWrap(True)
         self.view_related_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.view_related_label.setTextFormat(Qt.TextFormat.PlainText)
         protect_user_text(self.view_related_label, "text")
         layout.addWidget(self.view_related_label)
         layout.addSpacing(6)
@@ -734,10 +748,6 @@ class QtJournalWindow(QMainWindow):
         self.type_combo.setCurrentIndex(max(index, 0))
         self.type_combo.blockSignals(False)
 
-    def _template(self, tag: str) -> str:
-        key = f"journal.template.{tag}"
-        return self.language.tr(key) if key in MESSAGES else ""
-
     # --------------------------------------------------------------- loading
     @property
     def project(self) -> Project | None:
@@ -755,6 +765,28 @@ class QtJournalWindow(QMainWindow):
     def editing(self) -> bool:
         return self.detail_stack.currentIndex() == self.PAGE_EDIT
 
+    def _journal_signature(self) -> tuple:
+        """Which project's file, and which state of it, is on show."""
+
+        project = self._project_provider()
+        if project is None:
+            return (None,)
+        path = self.journal.path(project)
+        try:
+            info = path.stat()
+        except OSError:
+            return (str(path), None)
+        return (str(path), info.st_ino, info.st_mtime_ns, info.st_size)
+
+    def _reload_if_changed(self) -> None:
+        """What the window does on being activated: re-reading a long journal
+        each time would hold it up and lose the place in the list."""
+
+        if self._shown_signature != self._journal_signature():
+            self.reload()
+        else:
+            self._update_banner()
+
     def reload(self) -> None:
         """Re-read the current project's journal, keeping the selection."""
 
@@ -768,6 +800,7 @@ class QtJournalWindow(QMainWindow):
         if self._project is not previous:
             self._notice = ""
         self._load_error = ""
+        self._shown_signature = self._journal_signature()
         if self._project is None:
             self._all_entries = ()
         else:
@@ -783,6 +816,8 @@ class QtJournalWindow(QMainWindow):
     def _apply_filter(self, *, preferred_id: str | None = None) -> None:
         if preferred_id is None:
             current = self.selected_entry()
+            if current is None and self.editing:
+                current = self._editing
             preferred_id = current.id if current is not None else None
         query = self.search_edit.text()
         kind = self.type_filter.currentData() or self.FILTER_ALL
@@ -797,11 +832,16 @@ class QtJournalWindow(QMainWindow):
                 or entry.tag == kind
             )
         ]
-        self.list_model.set_entries(visible)
-        self._sync_empty_state()
-        row = self.list_model.row_for_id(preferred_id) if preferred_id else None
-        if row is not None:
-            self.list_view.setCurrentIndex(self.list_model.index(row, 0))
+        # The list moving under an entry that is being edited is not leaving it.
+        self._filtering = True
+        try:
+            self.list_model.set_entries(visible)
+            self._sync_empty_state()
+            row = self.list_model.row_for_id(preferred_id) if preferred_id else None
+            if row is not None:
+                self.list_view.setCurrentIndex(self.list_model.index(row, 0))
+        finally:
+            self._filtering = False
         self._update_count()
         self._show_selected()
 
@@ -928,6 +968,8 @@ class QtJournalWindow(QMainWindow):
 
     @Slot(QModelIndex, QModelIndex)
     def _current_changed(self, current: QModelIndex, previous: QModelIndex) -> None:
+        if self._filtering:
+            return
         if self.editing and current.isValid() and current != previous:
             if not self._confirm_discard():
                 self.list_view.selectionModel().blockSignals(True)
@@ -1070,6 +1112,19 @@ class QtJournalWindow(QMainWindow):
                 return False
             try:
                 save(entry, text)
+            except JournalConflictError as exc:
+                # The same save would fail for ever. What was typed goes on as
+                # a new comment, if the entry is still there.
+                QMessageBox.warning(self, title, self.language.translate_source(str(exc)))
+                self.reload()
+                entry = next((item for item in self._all_entries if item.id == entry.id), None)
+                if entry is None:
+                    return False
+                title = self.language.tr("journal.comment.add")
+                save = lambda target, typed: self.journal.add_comment(  # noqa: E731
+                    self._project, target, typed
+                )
+                continue
             except JournalError as exc:
                 # Ask again with what was typed, so that nothing is lost.
                 QMessageBox.warning(self, title, self.language.translate_source(str(exc)))
@@ -1129,7 +1184,7 @@ class QtJournalWindow(QMainWindow):
         self.title_edit.setText(title)
         self.ids_edit.setText(", ".join(str(item) for item in ids))
         self.module_edit.setText(module)
-        self._last_template = self._template(selected_tag)
+        self._last_template = _OUTLINES.get(selected_tag, "")
         self.text_edit.setPlainText(self._last_template)
         selection = self.list_view.selectionModel()
         selection.blockSignals(True)
@@ -1188,7 +1243,7 @@ class QtJournalWindow(QMainWindow):
     def _edit_type_changed(self, _index: int) -> None:
         if not self.editing:
             return
-        template = self._template(str(self.type_combo.currentData()))
+        template = _OUTLINES.get(str(self.type_combo.currentData()), "")
         current = self.text_edit.toPlainText()
         if not current.strip() or current == self._last_template:
             self.text_edit.setPlainText(template)
@@ -1204,7 +1259,7 @@ class QtJournalWindow(QMainWindow):
             return False
         tag = str(self.type_combo.currentData())
         text = self.text_edit.toPlainText()
-        if text.strip() == self._template(tag).strip():
+        if text.strip() == _OUTLINES.get(tag, "").strip():
             text = ""
         values = dict(
             tag=tag,
@@ -1255,7 +1310,10 @@ class QtJournalWindow(QMainWindow):
         self.detail_stack.setCurrentIndex(self.PAGE_PLACEHOLDER)
         if reload or self._reload_deferred:
             self.reload()
-        if select_id is not None:
+        if select_id is not None and not self.select_entry(select_id):
+            # The filter hides what was just saved: show it, or it looks lost.
+            self.search_edit.clear()
+            self.type_filter.setCurrentIndex(self.type_filter.findData(self.FILTER_ALL))
             self.select_entry(select_id)
         self._update_title_and_header()
         self._show_selected()
@@ -1363,7 +1421,7 @@ class QtJournalWindow(QMainWindow):
 
     def event(self, event: QEvent) -> bool:  # noqa: D401 - Qt override
         if event.type() == QEvent.Type.WindowActivate and not self.editing:
-            self.reload()
+            self._reload_if_changed()
         return super().event(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802

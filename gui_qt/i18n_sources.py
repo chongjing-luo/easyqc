@@ -27,6 +27,34 @@ build each text.
 from __future__ import annotations
 
 EXACT: dict[str, str] = {
+    # found by the audit of 2026-12-26
+    '这一条还没有评分，没有保存。要跳过这一条，请点“下一个”': 'This item is not rated yet, so it was not saved. To skip it, click “Next”.',
+    '不能覆盖项目自己的表格文件，请换一个文件名或文件夹': 'This is a table file of the project itself and cannot be replaced; choose another name or folder',
+    '文件里有空字节，像是没有编码标记的 UTF-16；请另存为 UTF-8 编码': 'The file contains null bytes, so it looks like UTF-16 without a byte order mark; save it as UTF-8',
+    '项目或模块文件正在读写，请稍候': 'Project or module files are being read or written. Please wait.',
+    '新增列正在保存，请稍候': 'The new column is being saved. Please wait.',
+    '表格正在导出，请稍候，或先取消导出': 'The table is being exported. Please wait, or cancel the export first.',
+    # core/result_column_service.py, core/configuration_service.py,
+    # core/project_context_service.py: columns added to the results table
+    '新增的列已经变了，请重新打开窗口': 'The added columns have changed; open the window again',
+    '未打开项目': 'No project is open',
+    '没有可以保存的列': 'There is no column to keep',
+    '筛选出的行已经变了，请重新打开窗口': 'The filtered rows have changed; open the window again',
+    '不知道这些行是按什么条件筛选的，请重新筛选后再试': 'It is not known which filter chose these rows; filter again and retry',
+    '这一列还是以前的值，请先重新运行': 'This column still has earlier values; run it again first',
+    '别人刚刚改过结果表里的列，请再试一次': 'Somebody has just changed the columns of the results table; try again',
+    # gui_qt/derived_column_dialog.py, gui_qt/qc_results_page.py
+    '只在结果表': 'Results table only',
+    '写进总名单': 'Write to master list',
+    '存到': 'Keep in',
+    '存现在的值，以后评分改了也不变': 'Keeps the present values; later ratings do not change them',
+    '评分改了以后，点一下重新运行': 'After ratings change, run it again with one click',
+    '评分改了会自动重算': 'Follows the ratings by itself',
+    '修改列': 'Change column',
+    '保存修改': 'Save changes',
+    '管理新增列…': 'Manage added columns…',
+    # core/project_context_service.py: shown after the result links left out
+    '可以在质控总名单或质控结果的“结果关联”里修改这些关联，或取消勾选': 'You can change these links, or untick them, under “Result associations” in the Master QC list or QC results',
     # core/configuration_service.py, gui_qt/derived_column_dialog.py
     '不能把评分者分配写进 easyqcid': 'The rater assignment cannot be written into easyqcid',
     # core/python_table_session.py
@@ -56,9 +84,9 @@ EXACT: dict[str, str] = {
     # core/code_executor.py
     '命令不能为空': 'The command cannot be empty',
     # core/code_executor.py
-    'SCRIPT 模板首行缺少查看器命令': 'The first line of a SCRIPT template must be the viewer command',
+    '没有填写用来运行脚本的程序': 'The program that runs the script is not filled in',
     # core/code_executor.py
-    'SCRIPT 模板缺少脚本文本': 'The SCRIPT template has no script text',
+    '脚本是空的': 'The script is empty',
     # core/code_executor.py
     '命令包含未闭合的双引号': 'The command has an unclosed double quote',
     # core/configuration_service.py
@@ -454,9 +482,6 @@ EXACT: dict[str, str] = {
     '代码模板列表必须是数组': 'The code template list must be an array',
     '命令没有输出任何内容': 'The command printed nothing',
     '命令只输出了字段名，没有任何值': 'The command printed only the column name and no values',
-    'Windows 的 cmd.exe 只执行多行代码的第一行，后面的行被忽略；请把代码写成一行（用 & 连接命令），或改用 Python':
-        'On Windows, cmd.exe runs only the first line of multi-line code and drops the rest; '
-        'write the code on one line (join commands with &) or use Python',
     '代码必须是文本': 'The code must be text',
     '模板名称和说明必须是文本': 'The template name and description must be text',
     '代码为空，不能存为模板': 'The code is empty and cannot be saved as a template',
@@ -496,10 +521,6 @@ EXACT: dict[str, str] = {
     # gui_qt/result_association_dialog.py
     '新列名后缀': 'Output name suffix',
     # gui_qt/result_association_dialog.py
-    '_{值}': '_{value}',
-    # gui_qt/result_association_dialog.py
-    '{值} 写区分列的值，{序号} 写排序后的第几个（从 1 起）；后缀留空时用 _{值}': '{value} writes the value of the discriminator column, {index} its position in sorted order (from 1); a blank suffix means _{value}',
-    # gui_qt/result_association_dialog.py
     '；共对上 {sources} 个来源行，新列名将生成 {columns} 列': '; {sources} source rows matched in all, giving {columns} new columns',
     # gui_qt/result_association_dialog.py
     '；{count} 行对上的来源行在区分列上重复，不能应用：同一个目标行对上的来源行，区分列的值要互不相同': '; the source rows of {count} target rows repeat a discriminator value, so it cannot be applied: source rows matched to one target row must differ in the discriminator column',
@@ -511,7 +532,7 @@ EXACT: dict[str, str] = {
     '；一对多：{sources} 个来源各对上多个目标行（最多 {most} 个），不需要区分列': '; one-to-many (source rows feeding several target rows: {sources}, up to {most} each), no discriminator column needed',
     '；{count} 个来源行的区分列为空，没有带过去': '; {count} source rows have a blank discriminator column and were left out',
     '；{count} 行对上多个来源（最多 {most} 个），这样不能应用：选一个区分列把它们分开，或用来源筛选只留一个': '; {count} rows match several sources (up to {most}), so it cannot be applied like this: pick a discriminator column to tell them apart, or keep only one with the source filter',
-    '。注意：{序号} 按现在的数据排序，以后来源里多出新的区分值时，同一列可能换成别的来源；用 {值} 更稳妥': '. Note: {index} follows the values there are now; when a new discriminator value appears among the sources later, a column may move to another source; {value} is steadier',
+    '。注意：{index} 按现在的数据排序，以后来源里多出新的区分值时，同一列可能换成别的来源；用 {value} 更稳妥': '. Note: {index} follows the values there are now; when a new discriminator value appears among the sources later, a column may move to another source; {value} is steadier',
     '没有哪一列能单独把这些来源分开：可以勾选两列，或收紧来源筛选': 'No single column tells these sources apart: tick two columns, or narrow the source filter',
     '点一列用来区分：': 'Click a column to tell them apart: ',
     '（{count} 组新列）': ' ({count} column groups)',
@@ -520,21 +541,60 @@ EXACT: dict[str, str] = {
     '（新列名就不带后缀）': ' (new column names then have no suffix)',
     '将生成：': 'Will make: ',
     ' 等 {count} 列': ', {count} columns in all',
-    # models/result_association.py (the placeholders a suffix may hold)
-    '{值}': '{value}',
-    # models/result_association.py (the placeholders a suffix may hold)
-    '{序号}': '{index}',
-    # models/result_association.py (the start of {值:列名})
-    '{值:': '{value:',
     # gui_qt/result_association_dialog.py
-    '{值} 写所有区分列的值（按顺序用 _ 连接），{值:列名} 写其中一列的值，{序号} 写排序后的第几个（从 1 起）；后缀留空时用 _{值}': '{value} writes the values of all the discriminator columns (joined by _ in their order), {value:column} the value of one of them, {index} the position in sorted order (from 1); a blank suffix means _{value}',
+    '{value} 写所有区分列的值（按顺序用 _ 连接），{value:column} 写其中一列的值，{index} 写排序后的第几个（从 1 起）；后缀留空时用 _{value}': '{value} writes the values of all the discriminator columns (joined by _ in their order), {value:column} the value of one of them, {index} the position in sorted order (from 1); a blank suffix means _{value}',
+    # errors of core/, models/ and gui_qt/ (2026-12-23: both languages)
+    '项目内容在保存关联之前变了，请刷新后再保存': 'The project changed before the links were saved; refresh and save again',
+    '模块名重复': 'Module name already exists',
+    '模块名不能为空': 'Module name cannot be empty',
+    '名单在保存模块筛选之前变了，请重新筛选': 'The list changed before the module filter was saved; filter again',
+    '这个文件不是模块文件': 'This is not a module file',
+    '质控总名单有重复的列': 'The Master QC list has duplicate columns',
+    '项目内容已经更新，请刷新项目后再试': 'The project has been updated; refresh it and try again',
+    '请先点“刷新项目”，再保存。': 'Choose “Refresh project” first, then save again.',
+    '模块文件不见了': 'Module files are missing',
+    '设置里还留着一份，要恢复吗？选“否”就从项目里去掉它们。两种选择都不动评分。': 'The settings still have a copy. Restore them? “No” takes them off the project. Ratings are not touched either way.',
+    '找不到这条质控记录，请刷新结果后再试': 'This QC record was not found; refresh the results and try again',
+    '质控模块没有查看器命令': 'The QC module has no viewer command',
+    '查看器命令是空的': 'The viewer command is empty',
+    '质控名单里没有条目': 'The QC list has no entries',
+    '质控名单没有 easyqcid 列': 'The QC list has no easyqcid column',
+    '质控窗口已关闭': 'The QC window is closed',
+    '没有填写质控员，质控窗口是只读的': 'No rater is entered; the QC window is read-only',
+    '评分还没有保存，不能切换条目': 'The rating is not saved; the entry cannot be changed',
+    '评分文件的 scores 格式不对': 'scores in the rating file is not in the right format',
+    '评分文件的格式不对': 'The rating file is not in the right format',
+    '评分文件的 schema_version 不是 3': 'schema_version in the rating file is not 3',
+    '评分文件没有 easyqcid': 'The rating file has no easyqcid',
+    '另一个 EasyQC 正在写这个项目的评分，请稍后再试': 'Another EasyQC is writing ratings of this project; try again in a moment',
+    '保存位置的文件夹不存在': 'The folder to save in does not exist',
+    '保存位置是一个文件夹，请填文件名': 'The place to save is a folder; enter a file name',
+    '新列名后缀里有不认识的占位符，只能用 {value}、{value:column} 和 {index}': 'The output name suffix has an unknown placeholder; only {value}, {value:column} and {index} can be used',
+    '新列名后缀的 {value:…} 里没有写列名': '{value:…} in the output name suffix names no column',
+    '新列名后缀不能同时写 {value} 和 {index}': 'The output name suffix cannot hold both {value} and {index}',
+    '新列名后缀里不能有空格或点': 'The output name suffix cannot contain a space or a dot',
+    '新列名后缀里要有 {value} 或 {index}，否则几个来源会得到同一个列名': 'The output name suffix must hold {value} or {index}; without them several sources would get the same column name',
+    '选了区分列才能写新列名后缀': 'The output name suffix needs a discriminator column',
+    'easyqcid 不能作区分列': 'easyqcid cannot be the discriminator column',
+    'EasyQC 可以照常使用，但日志文件写不了，出错时没有记录可查。': 'EasyQC works as usual, but the log file cannot be written, so errors leave no record.',
 }
 
 PATTERNS: tuple[tuple[str, str], ...] = (
+    ('正则表达式“{pattern}”可能让程序长时间卡住，已拒绝执行：{msg_detail}', 'The regular expression “{pattern}” could make the program freeze, so it was not run: {msg_detail}'),
+    ('函数 ROUND 的参数 digits 必须在 -{limit} 到 {limit2} 之间', 'The digits of ROUND must be between -{limit} and {limit2}'),
+    ('关联“{name}”：区分列有 {values} 种取值，会生成 {count} 列，超过上限 {limit} 列。请换一列取值较少的列来区分', 'Association “{name}”: the column that tells rows apart has {values} different values and would make {count} columns, more than the limit of {limit}. Choose a column with fewer values'),
+    ('表头有 {names} 列，数据却有 {cells} 列；请补全表头或删去多余的分隔符', 'The header has {names} columns but the rows have {cells}; complete the header or remove the extra separators'),
+    ('评分文件缺少 {key}', 'The rating file has no {key}'),
+    ('评分文件的 {key} 必须是对象', '{key} in the rating file must be an object'),
+    ('评分文件的 {key} 必须是文本', '{key} in the rating file must be text'),
     # core/code_executor.py
     ('无法拆分参数：{detail}', 'The arguments cannot be split: {detail}'),
     # core/code_executor.py
     ('EasyQC 警告：直接执行按字面参数传递 Shell 分隔符 {shown_seps}；该命令不会被拆分成多条执行（保存时的警告已确认过此写法）', 'EasyQC warning: direct execution passes the Shell separators {shown_seps} as literal arguments; the command is not split into several commands (this was confirmed when the warning was shown on saving)'),
+    # core/command_values.py
+    ('值 {value} 里有换行，不能放进 MATLAB 的字符串', 'The value {value} contains a line break and cannot be put into a MATLAB string'),
+    ('值 {value} 里有 {mark}，不能放进 r"(…)" 字符串；请用普通的引号', 'The value {value} contains {mark} and cannot be put into an r"(…)" string; use ordinary quotation marks'),
+    ('值 {value} 里有引号或换行，不能放进 r"…" 字符串；请去掉引号前的 r', 'The value {value} contains a quotation mark or a line break and cannot be put into an r"…" string; remove the r before the quotation mark'),
     # core/configuration_service.py
     ('质控名单普通列名不能包含点号「.」：评分结果列使用 模块.评分者.字段 命名，同名列会在结果合并时冲突: {dotted}', 'QC list column names cannot contain a dot ".": rating result columns are named module.rater.field, and a column with such a name would clash when results are merged: {dotted}'),
     # core/rating_service.py
@@ -915,6 +975,7 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # core/journal_service.py
     ('工作日志{msg_label}缺少文本字段 {key}', 'Journal {msg_label} is missing the text field {key}'),
     # core/journal_service.py
+    ('无法写入工作日志 {path}: {msg_exc}', 'Cannot write the journal {path}: {msg_exc}'),
     ('无法读取工作日志 {path}: {msg_exc}', 'Cannot read the journal {path}: {msg_exc}'),
     # core/project_context_service.py
     ('关联列与现有列重名: {column}', 'Association column clashes with an existing column: {column}'),
@@ -997,6 +1058,10 @@ PATTERNS: tuple[tuple[str, str], ...] = (
         '关联“{name}”：{count} 个目标行对上了多个来源（{examples}）。不设区分列时，一个目标行只能对上一个来源；选一个区分列把这些来源分开（每个来源一组新列），或用来源筛选只留一个',
         'Link “{name}”: {count} target rows match more than one source ({examples}). Without a discriminator column a target row takes one source only: pick a discriminator column to tell these sources apart (each source gets its own new columns), or keep only one with the source filter',
     ),
+    # gui_qt/table_workspace.py: conditions on columns that are gone
+    ('筛选用到的列已经不在表里，去掉了这些条件：{items_list}', 'Columns used by the filter are no longer in the table; these conditions were removed: {items_list}'),
+    # gui_qt/table_workspace.py: a kept filter or sorting that fails on the present data
+    ('原来的筛选和排序用不了，已经去掉：{msg_reason}', 'The earlier filter and sorting cannot be used any more and were removed: {msg_reason}'),
     # core/result_association.py: a refresh leaves out a rule whose names clash
     ('关联“{name}”这次没有生成新列：{msg_reason}', 'Link “{name}” made no new columns this time: {msg_reason}'),
     # core/project_context_service.py: a rule's conflict found while reading the project
@@ -1145,7 +1210,7 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # core/list_generator.py, core/configuration_service.py (QC list code)
     ('项目代码模板无效: {msg_error}', 'Invalid project code templates: {msg_error}'),
     ('不支持的代码语言: {value}', 'Unsupported code language: {value}'),
-    ('软件名和版本各不能超过 {count} 个字符', 'The program and the version can have at most {count} characters each'),
+    ('软件名、版本和操作系统各不能超过 {count} 个字符', 'The program, the version and the operating system can have at most {count} characters each'),
     ('模板名称不能超过 {count} 个字符', 'The template name cannot be longer than {count} characters'),
     ('代码模板含有未知字段: {fields}', 'The code template has unknown fields: {fields}'),
     ('代码模板重名: {name}', 'Two code templates have the same name: {name}'),
@@ -1158,8 +1223,13 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('命令以错误退出 (exit={returncode}): {detail}', 'The command exited with an error (exit={returncode}): {detail}'),
     ('以下常量没有作为环境变量传入（与系统变量同名或不是英文名）：{names_list}；请用 {{名字}} 引用', 'These constants were not passed as environment variables (a system variable has the same name, or the name is not plain English): {names_list}; refer to them as {{NAME}}'),
     # core/project_context_service.py
-    ('模块文件不见了：设置里记录着 {n} 个模块，modules 目录里一个都没有（{path}）。',
-     'Module files are missing: the settings record {n} modules, but the modules directory has none ({path}).'),
+    ('模块文件不见了：{names_list}（{path}）。', 'Module files are missing: {names_list} ({path}).'),
+    ('设置文件不见了：{path}。名单、模块和评分都还在；常量、结果关联和本项目的代码模板请检查一遍。有备份就放回去，再点“刷新项目”；没有的话，下次保存设置时会重新写出这个文件。',
+     'The settings file is missing: {path}. The list, the modules and the ratings are still there; please check the constants, the result associations and the code templates of this project. If you have a backup, put it back and choose “Refresh project”; otherwise the file is written again the next time you save a setting.'),
+    ('质控总名单的文件不见了：{path}。请把备份放回去再点“刷新项目”，或重新导入名单。评分没有动，easyqcid 相同的会自动对上。',
+     'The file of the Master QC list is missing: {path}. Put a backup back and choose “Refresh project”, or import the list again. The ratings are untouched; those with the same easyqcid match again.'),
+    # gui_qt/main_window.py
+    ('这些模块的文件不见了：{names_list}。', 'The files of these modules are missing: {names_list}.'),
     # core/module_repository.py
     ('模块目录里有不认识的文件：{name}。EasyQC 只认文件名是模块编号的小写 .json 文件；备份或副本请移出这个目录，改过名的模块文件请改回原名', "The modules folder has a file EasyQC does not recognize: {name}. EasyQC reads only lowercase .json files named after a module's own ID; move backups and copies out of this folder, and give a renamed module file its original name back"),
     # core/project_service.py, core/module_repository.py
@@ -1171,6 +1241,7 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # utils/file_utils.py
     ('无法解析 {path}：{msg_reason}', 'Cannot parse {path}: {msg_reason}'),
     # core/rating_service.py
+    ('评分文件的内容和文件名对不上：{path}', 'The content of the rating file does not match its name: {path}'),
     ('评分目录里有不认识的文件：{path}。请把它移出 RatingFiles（备份请放到别处）', 'The rating folder has a file EasyQC does not recognize: {path}. Move it out of RatingFiles (keep backups somewhere else)'),
     # core/rating_service.py
     ('评分目录里有不认识的文件：{path}。请把它移出 RatingFiles（备份请放到别处）。原因：{msg_reason}', 'The rating folder has a file EasyQC does not recognize: {path}. Move it out of RatingFiles (keep backups somewhere else). Reason: {msg_reason}'),
@@ -1187,7 +1258,8 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # gui_qt/main_window.py
     ('工作日志文件无法写入，本次运行不会自动记录（{msg_reason}）。打开“工作日志”窗口可查看详情。', 'The journal file cannot be written, so nothing is recorded automatically in this session ({msg_reason}). Open the "Work journal" window for details.'),
     # core/project_service.py
-    ('找不到项目的设置文件：{path}。请到“项目管理”里重新导入这个项目。', 'Cannot find the project settings file: {path}. Import this project again in "Project management".'),
+    ('找不到项目的设置文件：{path}。文件可能被移走了，或磁盘没有挂上。放回去以后再打开项目。', 'Cannot find the settings file of the project: {path}. It may have been moved, or the disk is not connected. Put it back, then open the project again.'),
+
     # core/rating_service.py
     ('没有覆盖评分文件 {path}：{msg_reason}', 'Rating file {path} was not overwritten: {msg_reason}'),
     # core/rating_service.py
@@ -1212,9 +1284,79 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # core/result_association.py
     ('关联“{name}”：新列名重复：{names}', 'Link “{name}”: new column names repeat: {names}'),
     # core/result_association.py
-    ('关联“{name}”：几个不同的区分列组合展开成了同一个后缀（{examples}）。区分列的值里含有下划线时，用值写的后缀会把它们连混：后缀改用 {{序号}}，或者把各列的值分开写', 'Link “{name}”: different combinations of discriminator values expand to the same suffix ({examples}). When a discriminator value holds an underscore, a suffix written with the values joins them into one: write the suffix with {{index}} instead, or write the values of the columns apart'),
+    ('关联“{name}”：几个不同的区分列组合展开成了同一个后缀（{examples}）。区分列的值里含有下划线时，用值写的后缀会把它们连混：后缀改用 {{index}}，或者把各列的值分开写', 'Link “{name}”: different combinations of discriminator values expand to the same suffix ({examples}). When a discriminator value holds an underscore, a suffix written with the values joins them into one: write the suffix with {{index}} instead, or write the values of the columns apart'),
     # core/result_association.py
-    ('关联“{name}”：新列名里不能有点：{names}。区分列的值带小数点时，后缀改用 {{序号}}', 'Link “{name}”: a new column name cannot contain a dot: {names}. When values of the discriminator column contain a decimal point, use the {{index}} placeholder in the suffix'),
+    ('关联“{name}”：新列名里不能有点：{names}。区分列的值带小数点时，后缀改用 {{index}}', 'Link “{name}”: a new column name cannot contain a dot: {names}. When values of the discriminator column contain a decimal point, use the {{index}} placeholder in the suffix'),
     # core/result_association.py
     ('关联“{name}”：新列名是保留名字：{names}', 'Link “{name}”: a new column name is a reserved name: {names}'),
+    # errors of core/, models/ and gui_qt/ (2026-12-23: both languages)
+    ('合并的列与名单中的列重名: {items_list}', 'Merged columns are already in the list: {items_list}'),
+    ('常量名不合法: {name}', 'Invalid constant name: {name}'),
+    ('常量已存在: {name}', 'Constant already exists: {name}'),
+    # core/configuration_service.py
+    ('{name} 是软件自带的名字，代表项目所在的文件夹，不能再添加', '{name} is a built-in name for the folder of the project; it cannot be added'),
+    # core/configuration_service.py
+    ('常量互相引用成了一圈，算不出值：{circle}', 'These constants use each other in a circle, so they have no value: {circle}'),
+    # core/project_context_service.py
+    ('常量互相引用成了一圈，算不出值：{circle}。用到它们的命令会出错，请在“常量设置”里改正', 'These constants use each other in a circle, so they have no value: {circle}. Commands that use them will fail; correct them under Constants'),
+    ('常量与名单中的列重名: {name}', 'Constant has the name of a list column: {name}'),
+    ('常量不存在: {name}', 'Constant does not exist: {name}'),
+    ('常量模板不存在: {name}', 'Constant template does not exist: {name}'),
+    ('常量模板已存在: {name}', 'Constant template already exists: {name}'),
+    ('模块模板已存在: {name}', 'Module template already exists: {name}'),
+    ('这个文件不是模块文件: {path}', 'This is not a module file: {path}'),
+    ('模块模板目录有问题: {msg_errors}', 'Problems in the folder of module templates: {msg_errors}'),
+    ('模块目录有问题: {msg_errors}', 'Problems in the modules folder: {msg_errors}'),
+    ('模块名已被已有的评分文件占用: {name} ({path})', 'Existing rating files already use this module name: {name} ({path})'),
+    ('不能写入模块目录: {exc}', 'Cannot write to the modules folder: {exc}'),
+    ('模块目录不见了: {path}', 'The modules folder is missing: {path}'),
+    ('模块已有评分，不能改名: {name}', 'The module has ratings and cannot be renamed: {name}'),
+    ('质控总名单有重复的 easyqcid: {items}', 'The Master QC list has duplicate easyqcid values: {items}'),
+    ('质控总名单有只差大小写的 easyqcid: {items}', 'The Master QC list has easyqcid values that differ only in letter case: {items}'),
+    ('质控总名单的列与常量重名: {items}', 'List columns have the names of constants: {items}'),
+    ('当前项目里没有这一条: {identity}', 'This entry is not in the current project: {identity}'),
+    ('当前项目里有几条同名的: {identity}', 'Several entries of the current project have this name: {identity}'),
+    ('模块筛选没有匹配的条目: {name}', 'The module filter matches no entries: {name}'),
+    ('这一条不在模块的质控名单里: {identity}', 'This entry is not in the QC list of the module: {identity}'),
+    ("质控模块 '{name}' 的筛选无效: {msg_exc}", "The filter of QC module '{name}' is not valid: {msg_exc}"),
+    ("质控模块 '{name}' 的筛选或排序无效: {msg_exc}", "The filter or order of QC module '{name}' is not valid: {msg_exc}"),
+    ('不支持的质控顺序: {name}', 'Unsupported QC order: {name}'),
+    ('常量与名单中的列重名，命令不知道用哪一个: {items}', 'Constants have the names of list columns, so the command cannot tell which to use: {items}'),
+    ('质控名单有重复的 easyqcid: {items}', 'The QC list has duplicate easyqcid values: {items}'),
+    ('质控名单有只差大小写的 easyqcid: {items}', 'The QC list has easyqcid values that differ only in letter case: {items}'),
+    ('质控窗口是只读的: {msg_reason}', 'The QC window is read-only: {msg_reason}'),
+    ('{label} 不能取 {value}，可以取: {allowed}', '{label} cannot be {value}; allowed: {allowed}'),
+    ('这一条不在质控队列里: {identity}', 'This entry is not in the QC queue: {identity}'),
+    ('评分项 {key} 没有保存选项', 'Score {key} has no saved options'),
+    ('评分项 {key} 的值 {value} 不在保存的选项里: {allowed}', 'The value {value} of score {key} is not among its saved options: {allowed}'),
+    ('不能读取评分文件夹 {path}: {exc}', 'Cannot read the rating folder {path}: {exc}'),
+    ('不能写入评分文件夹: {exc}', 'Cannot write to the rating folder: {exc}'),
+    ('不能写入评分文件夹 {path}: {exc}', 'Cannot write to the rating folder {path}: {exc}'),
+    ('不能写入名单文件: {exc}', 'Cannot write the list file: {exc}'),
+    ('表格没有导出: {msg_exc}', 'The table was not exported: {msg_exc}'),
+    ('没有导出完的临时文件删不掉: {exc}', 'The temporary file of the unfinished export could not be removed: {exc}'),
+    ('新列名后缀里写的列不是这条规则的区分列: {column}', 'The output name suffix names a column that is not a discriminator column of the rule: {column}'),
+    ('新列名是保留的名字: {name}', 'Reserved column name: {name}'),
+    ('新列名重复: {name}', 'Repeated new column name: {name}'),
+    ('对接变量重复: {name}', 'Repeated matching column: {name}'),
+    ('还有查看器进程没有结束，PID: {ids}', 'Viewer processes are still running, PID: {ids}'),
+    ('关闭命令输出的日志文件时出错（{error}）', 'Closing the command output log failed ({error})'),
+    ('命令输出的日志文件写不进去（{error}），这次运行的输出只留在内存里', 'The command output log cannot be written ({error}); the output of this run stays in memory only'),
+    ('命令输出没有日志文件，这次运行的输出放在临时位置: {problem}', 'There is no command output log; the output of this run is kept in a temporary place: {problem}'),
+    ('没有清理过期的命令输出（{error}）', 'Expired command output was not cleaned up ({error})'),
+    ('有过期的命令输出文件删不掉（{error}）', 'An expired command output file could not be removed ({error})'),
+    # columns added to the results table
+    ('结果表里已有同名的列: {name}', 'The results table already has a column of this name: {name}'),
+    ('{names}：没有符合筛选条件的行', '{names}: no row meets the filter'),
+    ('{names} 重新运行出错：{msg_reason}', '{names}: running it again failed: {msg_reason}'),
+    ('代码没有生成这些列：{names}', 'The code did not make these columns: {names}'),
+    ('结果表里已经有新增的列 {name}；要改它，请到“管理新增列”', 'The results table already has an added column {name}; to change it, use “Manage added columns”'),
+    ('{name} 是结果长表自带的列名，请换一个', '{name} is a column name of the long results table; choose another'),
+    ('{names} 用到了 {used}，请先改掉或删除它', '{names} uses {used}; change or delete it first'),
+    ('现在的筛选不能用在结果宽表上：{msg_exc}。请切换为宽表再筛选，或取消“只计算筛选出的行”', 'The present filter cannot be used on the wide results table: {msg_exc}. Switch to the wide table and filter there, or untick “Compute only the filtered rows”'),
+    ('有 {count} 行算不出来，暂时留空：{msg_reason}', '{count} rows cannot be worked out and are blank for now: {msg_reason}'),
+    ('与表里已有的列重名，没有显示：{names}', 'Not shown, because the table has columns of the same name: {names}'),
+    ('只算符合这个筛选条件的行（现在 {n} 行），其余 {m} 行留空；以后按同样的条件重新判断。', 'Computes only the rows that meet this filter ({n} now); the other {m} stay blank. The same condition is applied again later.'),
+    ('df 只含符合这个筛选条件的行（现在 {n} 行），其余 {m} 行留空；重新运行时按同样的条件再选一次。', 'df holds only the rows that meet this filter ({n} now); the other {m} stay blank. Running it again applies the same condition again.'),
+    ('列已存在: {name}。要改结果表里新增的列，请到“管理新增列”', 'The column exists: {name}. To change a column added to the results table, use “Manage added columns”'),
 )

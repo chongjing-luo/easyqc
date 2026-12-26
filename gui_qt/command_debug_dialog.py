@@ -28,14 +28,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
-from PySide6.QtCore import Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QFontDatabase
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -45,7 +46,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QRadioButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QTabBar,
@@ -59,11 +60,22 @@ from PySide6.QtWidgets import (
 from core.code_executor import (
     CodeExecutor,
     CodeExecutorError,
+    default_command_mode,
     direct_mode_shell_syntax_warning,
     template_variable_names,
     viewer_startup_window,
 )
 from core.command_output import ViewerExecutionContext
+from core.constant_values import PROJECT_DIR
+from core.script_command import (
+    DEFAULT_PROGRAMS,
+    LANGUAGES,
+    NAMES as LANGUAGE_NAMES,
+    PYTHON,
+    SCRIPT_FILE,
+    ScriptCommand,
+    parse_script,
+)
 from core.qc_workflow_service import is_empty_cell, render_viewer_commands
 from gui_qt.independent_windows import make_independent, show_window
 from gui_qt.command_output_panel import QtCommandOutputPanel
@@ -77,9 +89,17 @@ from gui_qt.software_versions import (
     SoftwareVersionSelector,
     software_text,
 )
-from gui_qt.theme import PALETTE, CONTROL_SPACING, set_button_role, set_label_tone
+from gui_qt.theme import (
+    CONTROL_SPACING,
+    PALETTE,
+    code_font,
+    configure_data_grid,
+    set_button_role,
+    set_label_tone,
+)
 from models.qcmodule import CommandGroup, QCModule, SoftwareVersion, unique_software
 from utils.logger import log_error
+from utils.record_text import english_text
 
 # Searching shows at most this many entries; typing narrows the list.
 MAX_LISTED_ENTRIES = 500
@@ -90,6 +110,9 @@ _RENDER_DELAY_MS = 150
 _SOURCE_MASTER = "master"
 _SOURCE_MODULE = "module"
 _SOURCE_QUEUE = "queue"
+# The third way to run a group. It is stored as "direct" (core.script_command).
+_SCRIPT = "script"
+_MODES = ("shell", "direct", _SCRIPT)
 _SHELL_ASSIGNMENT = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=")
 
 
@@ -173,6 +196,9 @@ class DraftRunner:
     def running(self) -> tuple:
         return tuple(self.executor.running_commands()) if self.executor is not None else ()
 
+    def has_running(self) -> bool:
+        return self.executor is not None and self.executor.has_running_commands()
+
     def stop(self) -> None:
         if self.executor is not None:
             self.executor.close_current_processes()
@@ -204,6 +230,9 @@ class SessionRunner:
 
     def running(self) -> tuple:
         return tuple(self.workflow.running_commands())
+
+    def has_running(self) -> bool:
+        return self.workflow.has_running_commands()
 
     def stop(self) -> None:
         self.workflow.close_viewers()
@@ -261,11 +290,94 @@ class SharedRunner:
     def running(self) -> tuple:
         return tuple(self.executor.running_commands())
 
+    def has_running(self) -> bool:
+        return self.executor.has_running_commands()
+
     def stop(self) -> None:
         self.executor.close_current_processes()
 
     def close(self) -> None:
         """Programs started here belong to the shared executor and stay."""
+
+
+class _WrappingFrame(QFrame):
+    """A pane of the splitter with texts that wrap.
+
+    The splitter keeps a pane's least height but does not ask how much its
+    wrapped texts need at this width; without that the widgets would overlap.
+    """
+
+    def event(self, event: QEvent) -> bool:
+        handled = super().event(event)
+        if event.type() in {QEvent.Type.Resize, QEvent.Type.LayoutRequest}:
+            self.setMinimumHeight(self.layout().minimumHeightForWidth(self.width()))
+        return handled
+
+
+class _VariablesTable(QTableWidget):
+    """Name, value and origin. Every column can be dragged; together they fill the table."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(0, 3, parent)
+        self._fitting = False
+        self._dragged = False
+        header = self.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setMinimumSectionSize(48)
+        header.sectionResized.connect(self._section_resized)
+
+    def fit_columns(self) -> None:
+        """Name and origin as wide as their contents, until someone drags a column."""
+
+        name, origin = self.columnWidth(0), self.columnWidth(2)
+        if not self._dragged:
+            self._fitting = True
+            try:
+                self.resizeColumnToContents(0)
+                self.resizeColumnToContents(2)
+            finally:
+                self._fitting = False
+            name = min(self.columnWidth(0), int(self.viewport().width() * 0.45))
+            origin = self.columnWidth(2)
+        self._set_widths(name, origin)
+
+    def _set_widths(self, name: int, origin: int) -> None:
+        """The value gets the width that name and origin leave, and at least a little."""
+
+        least = self.horizontalHeader().minimumSectionSize()
+        width = max(self.viewport().width(), 3 * least)
+        origin = max(least, min(origin, width - 2 * least))
+        name = max(least, min(name, width - origin - least))
+        self._fitting = True
+        try:
+            for column, size in enumerate((name, width - name - origin, origin)):
+                self.setColumnWidth(column, size)
+        finally:
+            self._fitting = False
+
+    @Slot(int, int, int)
+    def _section_resized(self, column: int, _old: int, new: int) -> None:
+        if self._fitting:
+            return
+        self._dragged = True
+        name, origin = self.columnWidth(0), self.columnWidth(2)
+        if column == 1:  # its right edge is the left one of the origin
+            origin = self.viewport().width() - name - new
+        self._set_widths(name, origin)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self.fit_columns()
+
+
+class _CommandEditor(QPlainTextEdit):
+    """Tells when text was pasted: it may be a whole stored script."""
+
+    pasted = Signal()
+
+    def insertFromMimeData(self, source) -> None:  # noqa: N802 - Qt virtual API
+        super().insertFromMimeData(source)
+        self.pasted.emit()
 
 
 class QtCommandDebugDialog(QDialog):
@@ -318,7 +430,12 @@ class QtCommandDebugDialog(QDialog):
         self._apply_save = apply_save
         self._preview_executor = CodeExecutor()
         self._keys: list[Any] = []
+        # A command and a script are kept apart: a script left in the box when
+        # the mode changes would be run by the Shell line by line.
         self._editors: dict[Any, QPlainTextEdit] = {}
+        self._script_editors: dict[Any, QPlainTextEdit] = {}
+        self._languages: dict[Any, str] = {}
+        self._programs: dict[Any, str] = {}
         self._modes: dict[Any, str] = {}
         self._software: dict[Any, tuple[SoftwareVersion, ...]] = {}
         self._software_library = software_library
@@ -355,7 +472,9 @@ class QtCommandDebugDialog(QDialog):
         self.retranslate_ui()
         self.language.languageChanged.connect(self.retranslate_ui)
 
-        self.direct_radio.toggled.connect(self._mode_toggled)
+        self.mode_combo.currentIndexChanged.connect(self._mode_changed)
+        self.language_combo.currentIndexChanged.connect(self._script_language_changed)
+        self.program_edit.textChanged.connect(self._script_program_changed)
         self.group_tabs.currentChanged.connect(self._tab_changed)
         self.search_edit.textChanged.connect(self._refill_entries)
         self.source_combo.currentIndexChanged.connect(self._refill_entries)
@@ -370,7 +489,7 @@ class QtCommandDebugDialog(QDialog):
         if focus is None:
             focus = ALL_GROUPS if self.runner.kind != "draft" else (self._keys[0] if self._keys else ALL_GROUPS)
         self.focus_group(focus)
-        self.resize(1040, 780)
+        self.resize(1040, 820)
 
     # ---- layout -----------------------------------------------------
 
@@ -390,36 +509,41 @@ class QtCommandDebugDialog(QDialog):
         splitter.setChildrenCollapsible(False)
         layout.addWidget(splitter, 1)
 
-        # Entry: source + search + list on the left, its variables on the right.
+        # Entry: where it comes from in one line, then the list and the variables of
+        # the entry side by side. One grid row, so that both are equally high.
         self.entry_frame = QFrame(splitter)
-        entry_layout = QHBoxLayout(self.entry_frame)
+        entry_layout = QGridLayout(self.entry_frame)
         entry_layout.setContentsMargins(0, 0, 0, 0)
-        entry_layout.setSpacing(12)
-        pick = QVBoxLayout()
-        pick.setSpacing(6)
-        title_row = QHBoxLayout()
-        self.entry_title = QLabel("", self.entry_frame)
-        self.entry_title.setProperty("role", "sectionTitle")
-        self.follow_check = QCheckBox(self.entry_frame)
-        self.follow_check.setObjectName("commandDebugFollow")
-        self.follow_check.setChecked(True)
-        self.follow_check.setVisible(self.runner.kind == "session")
-        title_row.addWidget(self.entry_title)
-        title_row.addStretch(1)
-        title_row.addWidget(self.follow_check)
-        pick.addLayout(title_row)
+        entry_layout.setHorizontalSpacing(12)
+        entry_layout.setVerticalSpacing(6)
         source_row = QHBoxLayout()
         source_row.setSpacing(CONTROL_SPACING)
         self.source_label = QLabel("", self.entry_frame)
         self.source_combo = QComboBox(self.entry_frame)
         self.source_combo.setObjectName("commandDebugSource")
-        source_row.addWidget(self.source_label)
-        source_row.addWidget(self.source_combo, 1)
-        pick.addLayout(source_row)
+        self.source_combo.setMinimumWidth(240)
         self.search_edit = QLineEdit(self.entry_frame)
         self.search_edit.setObjectName("commandDebugSearch")
         self.search_edit.setClearButtonEnabled(True)
-        pick.addWidget(self.search_edit)
+        self.follow_check = QCheckBox(self.entry_frame)
+        self.follow_check.setObjectName("commandDebugFollow")
+        self.follow_check.setChecked(True)
+        self.follow_check.setVisible(self.runner.kind == "session")
+        source_row.addWidget(self.source_label)
+        source_row.addWidget(self.source_combo)
+        source_row.addWidget(self.search_edit, 1)
+        source_row.addWidget(self.follow_check)
+        entry_layout.addLayout(source_row, 0, 0, 1, 2)
+        title_row = QHBoxLayout()
+        self.entry_title = QLabel("", self.entry_frame)
+        self.entry_title.setProperty("role", "sectionTitle")
+        self.match_label = QLabel("", self.entry_frame)
+        self.match_label.setObjectName("commandDebugMatches")
+        self.match_label.setProperty("role", "meta")
+        title_row.addWidget(self.entry_title)
+        title_row.addStretch(1)
+        title_row.addWidget(self.match_label)
+        entry_layout.addLayout(title_row, 1, 0)
         self.entry_stack = QStackedWidget(self.entry_frame)
         self.entry_list = QListWidget(self.entry_stack)
         self.entry_list.setObjectName("commandDebugEntries")
@@ -432,53 +556,82 @@ class QtCommandDebugDialog(QDialog):
         self.no_entry_label.setProperty("state", "empty")
         self.entry_stack.addWidget(self.entry_list)
         self.entry_stack.addWidget(self.no_entry_label)
-        pick.addWidget(self.entry_stack, 1)
-        self.match_label = QLabel("", self.entry_frame)
-        self.match_label.setObjectName("commandDebugMatches")
-        self.match_label.setProperty("role", "meta")
-        pick.addWidget(self.match_label)
-        entry_layout.addLayout(pick, 2)
+        entry_layout.addWidget(self.entry_stack, 2, 0)
 
-        variables = QVBoxLayout()
-        variables.setSpacing(6)
         self.variables_title = QLabel("", self.entry_frame)
         self.variables_title.setProperty("role", "sectionTitle")
-        variables.addWidget(self.variables_title)
-        self.variables_table = QTableWidget(0, 3, self.entry_frame)
+        entry_layout.addWidget(self.variables_title, 1, 1)
+        self.variables_table = _VariablesTable(self.entry_frame)
+        configure_data_grid(self.variables_table, row_height=30)
         self.variables_table.setObjectName("commandDebugVariables")
         self.variables_table.verticalHeader().hide()
         self.variables_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.variables_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.variables_table.setWordWrap(False)
         self.variables_table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        header = self.variables_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        variables.addWidget(self.variables_table, 1)
-        entry_layout.addLayout(variables, 3)
+        entry_layout.addWidget(self.variables_table, 2, 1)
+        for box in (self.entry_stack, self.variables_table):
+            box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+            box.setMinimumHeight(66)  # the header and one variable
+        entry_layout.setColumnStretch(0, 2)
+        entry_layout.setColumnStretch(1, 3)
+        entry_layout.setRowStretch(2, 1)
 
         # Command: group tabs, execution mode, one editor per group.
-        self.command_frame = QFrame(splitter)
+        self.command_frame = _WrappingFrame(splitter)
         command_layout = QVBoxLayout(self.command_frame)
         command_layout.setContentsMargins(0, 0, 0, 0)
         command_layout.setSpacing(6)
-        command_header = QHBoxLayout()
-        command_header.setSpacing(CONTROL_SPACING)
+        # The tabs have a line of their own: a module can have many groups.
         self.group_tabs = QTabBar(self.command_frame)
         self.group_tabs.setObjectName("commandDebugGroups")
         self.group_tabs.setExpanding(False)
         self.group_tabs.setDocumentMode(True)
-        self.direct_radio = QRadioButton(self.command_frame)
-        self.shell_radio = QRadioButton(self.command_frame)
-        command_header.addWidget(self.group_tabs, 1)
-        command_header.addWidget(self.direct_radio)
-        command_header.addWidget(self.shell_radio)
-        command_layout.addLayout(command_header)
+        command_layout.addWidget(self.group_tabs)
+        self.mode_row = QWidget(self.command_frame)
+        mode_layout = QHBoxLayout(self.mode_row)
+        mode_layout.setContentsMargins(0, 0, 0, 0)
+        mode_layout.setSpacing(CONTROL_SPACING)
+        self.mode_label = QLabel("", self.mode_row)
+        self.mode_combo = QComboBox(self.mode_row)
+        self.mode_combo.setObjectName("commandDebugMode")
+        for mode in _MODES:
+            self.mode_combo.addItem("", mode)
+        # Temporary script: its language and the program that runs it.
+        self.script_row = QWidget(self.mode_row)
+        script_layout = QHBoxLayout(self.script_row)
+        script_layout.setContentsMargins(0, 0, 0, 0)
+        script_layout.setSpacing(CONTROL_SPACING)
+        self.language_label = QLabel("", self.script_row)
+        self.language_combo = QComboBox(self.script_row)
+        self.language_combo.setObjectName("commandDebugLanguage")
+        for name in LANGUAGES:
+            self.language_combo.addItem(LANGUAGE_NAMES[name], name)
+        protect_user_text(self.language_combo, "items")
+        self.program_label = QLabel("", self.script_row)
+        self.program_edit = QLineEdit(self.script_row)
+        self.program_edit.setObjectName("commandDebugProgram")
+        self.program_edit.setFont(code_font())
+        for widget in (self.language_label, self.language_combo, self.program_label):
+            script_layout.addWidget(widget)
+        script_layout.addWidget(self.program_edit, 1)
+        mode_layout.addWidget(self.mode_label)
+        mode_layout.addWidget(self.mode_combo)
+        mode_layout.addWidget(self.script_row, 1)
+        mode_layout.addStretch()
+        command_layout.addWidget(self.mode_row)
+        self.mode_hint = QLabel("", self.command_frame)
+        self.mode_hint.setObjectName("commandDebugModeHint")
+        self.mode_hint.setProperty("role", "meta")
+        self.mode_hint.setWordWrap(True)
+        command_layout.addWidget(self.mode_hint)
         self.code_stack = QStackedWidget(self.command_frame)
         self.all_view = self._new_editor(read_only=True)
         self.all_view.setObjectName("commandDebugAllGroups")
         self.code_stack.addWidget(self.all_view)
+        # Small enough for a small window (a screenshot, a laptop); the stretch
+        # below gives it the room there is.
+        self.code_stack.setMinimumHeight(44)
         command_layout.addWidget(self.code_stack, 1)
         self.software_selector = SoftwareVersionSelector(
             self.language, self._software_library, self.command_frame
@@ -487,7 +640,7 @@ class QtCommandDebugDialog(QDialog):
         command_layout.addWidget(self.software_selector)
 
         # Result: status line, then the expanded command and the run output.
-        self.result_frame = QFrame(splitter)
+        self.result_frame = _WrappingFrame(splitter)
         result_layout = QVBoxLayout(self.result_frame)
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_layout.setSpacing(6)
@@ -503,7 +656,7 @@ class QtCommandDebugDialog(QDialog):
         self.result_edit.setObjectName("commandDebugResult")
         self.result_edit.setReadOnly(True)
         self.result_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.result_edit.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.result_edit.setFont(code_font())
         self.output_stack = QStackedWidget(self.result_tabs)
         self.output_stack.setObjectName("commandDebugOutput")
         self.output_placeholder = QLabel("", self.output_stack)
@@ -513,14 +666,17 @@ class QtCommandDebugDialog(QDialog):
         self.output_stack.addWidget(self.output_placeholder)
         self.result_tabs.addTab(self.result_edit, "")
         self.result_tabs.addTab(self.output_stack, "")
+        self.result_tabs.setMinimumHeight(70)
         result_layout.addWidget(self.result_tabs, 1)
 
         splitter.addWidget(self.entry_frame)
         splitter.addWidget(self.command_frame)
         splitter.addWidget(self.result_frame)
-        splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 2)
-        splitter.setStretchFactor(2, 3)
+        # The command is what is worked on: it gets most of the height.
+        splitter.setSizes([180, 400, 160])
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 3)
+        splitter.setStretchFactor(2, 1)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(CONTROL_SPACING)
@@ -555,8 +711,8 @@ class QtCommandDebugDialog(QDialog):
         layout.addLayout(buttons)
 
     def _new_editor(self, *, read_only: bool = False) -> QPlainTextEdit:
-        editor = QPlainTextEdit(self.code_stack)
-        editor.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        editor = _CommandEditor(self.code_stack)
+        editor.setFont(code_font())
         editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         editor.setReadOnly(read_only)
         return editor
@@ -570,14 +726,19 @@ class QtCommandDebugDialog(QDialog):
             raise ValueError(f"invalid command group interper: {mode!r}")
         if key in self._editors:
             raise ValueError(f"duplicate command group key: {key!r}")
-        editor = self._new_editor()
-        editor.setObjectName("commandDebugCode")
-        editor.setPlainText(code)
-        editor.textChanged.connect(self._schedule_render)
-        editor.textChanged.connect(self._update_tab_titles)
-        self.code_stack.addWidget(editor)
-        self._editors[key] = editor
-        self._modes[key] = mode
+        for editors, name in (
+            (self._editors, "commandDebugCode"), (self._script_editors, "commandDebugScript"),
+        ):
+            editor = self._new_editor()
+            editor.setObjectName(name)
+            self.code_stack.addWidget(editor)
+            editors[key] = editor
+        self._languages[key], self._programs[key] = PYTHON, ""
+        self._load_group(key, code, mode)
+        for editor in (self._editors[key], self._script_editors[key]):
+            editor.textChanged.connect(self._schedule_render)
+            editor.textChanged.connect(self._update_tab_titles)
+            editor.pasted.connect(self._adopt_pasted_script)
         self._software[key] = unique_software(software)
         self._initial[key] = self._group_state(key)
         if key == NEW_GROUP:
@@ -587,13 +748,28 @@ class QtCommandDebugDialog(QDialog):
             self._keys.insert(position, key)
 
     def _remove_group(self, key: Any) -> None:
-        editor = self._editors.pop(key)
+        editors = self._editors.pop(key), self._script_editors.pop(key)
+        self._languages.pop(key, None)
+        self._programs.pop(key, None)
         self._modes.pop(key, None)
         self._software.pop(key, None)
         self._initial.pop(key, None)
         self._keys.remove(key)
-        self.code_stack.removeWidget(editor)
-        editor.deleteLater()
+        for editor in editors:
+            self.code_stack.removeWidget(editor)
+            editor.deleteLater()
+
+    def _load_group(self, key: Any, code: str, mode: str) -> None:
+        """Show one stored command: as a script when it is one."""
+
+        script = parse_script(code)
+        self._modes[key] = mode if script is None else _SCRIPT
+        if script is None:
+            self._editors[key].setPlainText(code)
+            return
+        self._languages[key] = script.language
+        self._programs[key] = script.program
+        self._script_editors[key].setPlainText(script.body)
 
     def _rebuild_tabs(self) -> None:
         current = self.current_key() if self.group_tabs.count() else None
@@ -621,7 +797,7 @@ class QtCommandDebugDialog(QDialog):
             elif key == NEW_GROUP:
                 text = tr("debug.group.new")
             else:
-                text = tr("cross.command_group", index=self._group_number(key))
+                text = tr("debug.group.numbered", index=self._group_number(key))
             if key in self._editors and self._group_dirty(key):
                 text += " *"
             self.group_tabs.setTabText(index, text)
@@ -643,10 +819,10 @@ class QtCommandDebugDialog(QDialog):
         raise KeyError(key)
 
     def ensure_new_group(self) -> None:
-        """Add the "New command group" tab (module page) and show it."""
+        """Add the "New group" tab (module page) and show it."""
 
         if NEW_GROUP not in self._editors:
-            self._add_group(NEW_GROUP, "", "direct")
+            self._add_group(NEW_GROUP, "", default_command_mode())
             self._rebuild_tabs()
         self.focus_group(NEW_GROUP)
 
@@ -682,8 +858,7 @@ class QtCommandDebugDialog(QDialog):
         keys = [key for key in self._keys if key != NEW_GROUP]
         for index, (key, (code, mode)) in enumerate(zip(keys, groups)):
             if not self._group_dirty(key):
-                self._editors[key].setPlainText(code)
-                self._modes[key] = mode
+                self._load_group(key, code, mode)
                 self._software[key] = unique_software(
                     software[index] if index < len(software) else ()
                 )
@@ -694,13 +869,24 @@ class QtCommandDebugDialog(QDialog):
     def code_edit(self) -> QPlainTextEdit:
         """The editor of the shown group (the read-only overview for All)."""
 
-        return self._editors.get(self.current_key(), self.all_view)
+        key = self.current_key()
+        editors = self._script_editors if self._modes.get(key) == _SCRIPT else self._editors
+        return editors.get(key, self.all_view)
+
+    def _stored(self, key: Any) -> tuple[str, str]:
+        """One group's command and mode as a module stores them."""
+
+        if self._modes[key] == _SCRIPT:
+            return self._script(key).text.strip(), "direct"
+        return self._editors[key].toPlainText().strip(), self._modes[key]
+
+    def _script(self, key: Any) -> ScriptCommand:
+        return ScriptCommand(
+            self._programs[key], self._script_editors[key].toPlainText(), self._languages[key]
+        )
 
     def group_values(self) -> tuple[tuple[Any, str, str], ...]:
-        return tuple(
-            (key, self._editors[key].toPlainText().strip(), self._modes[key])
-            for key in self._keys
-        )
+        return tuple((key, *self._stored(key)) for key in self._keys)
 
     def group_software(self) -> dict[Any, tuple[SoftwareVersion, ...]]:
         """The software versions chosen for each group, by key."""
@@ -713,17 +899,15 @@ class QtCommandDebugDialog(QDialog):
         key = self.current_key()
         if key not in self._editors:
             raise ValueError("the overview of all groups has no single value")
-        return self._editors[key].toPlainText().strip(), self._modes[key]
+        return self._stored(key)
 
     def mode(self) -> str:
+        """How the shown group runs: "direct", "shell" or "script"."""
+
         return self._modes.get(self.current_key(), "direct")
 
     def _group_state(self, key: Any) -> tuple[str, str, tuple[SoftwareVersion, ...]]:
-        return (
-            self._editors[key].toPlainText().strip(),
-            self._modes[key],
-            self._software[key],
-        )
+        return (*self._stored(key), self._software[key])
 
     def _group_dirty(self, key: Any) -> bool:
         return self._group_state(key) != self._initial.get(key)
@@ -740,30 +924,90 @@ class QtCommandDebugDialog(QDialog):
     def _tab_changed(self, index: int) -> None:
         key = self.current_key()
         editable = key in self._editors
-        self.code_stack.setCurrentWidget(self._editors[key] if editable else self.all_view)
-        for radio in (self.direct_radio, self.shell_radio):
-            radio.setVisible(editable)
+        self.mode_row.setVisible(editable)
+        self.mode_hint.setVisible(editable)
         self.software_selector.close_dialog()
         self.software_selector.setVisible(editable)
         if editable:
             self.software_selector.set_selected(self._software[key])
-            self.direct_radio.blockSignals(True)
-            self.shell_radio.blockSignals(True)
-            self.direct_radio.setChecked(self._modes[key] == "direct")
-            self.shell_radio.setChecked(self._modes[key] == "shell")
-            self.direct_radio.blockSignals(False)
-            self.shell_radio.blockSignals(False)
         else:
             self._fill_overview()
+        self._show_mode()
         self.refresh_result()
 
-    @Slot(bool)
-    def _mode_toggled(self, _checked: bool) -> None:
+    def _show_mode(self) -> None:
+        """Show the shown group's mode, its box and what belongs to a script."""
+
         key = self.current_key()
-        if key in self._editors:
-            self._modes[key] = "direct" if self.direct_radio.isChecked() else "shell"
-            self._update_tab_titles()
-            self._schedule_render()
+        self.code_stack.setCurrentWidget(self.code_edit)
+        scripted = self._modes.get(key) == _SCRIPT
+        self.script_row.setVisible(scripted)
+        if key not in self._modes:
+            return
+        controls = (self.mode_combo, self.language_combo, self.program_edit)
+        for control in controls:
+            control.blockSignals(True)
+        self.mode_combo.setCurrentIndex(self.mode_combo.findData(self._modes[key]))
+        language = self._languages[key]
+        self.language_combo.setCurrentIndex(self.language_combo.findData(language))
+        if self.program_edit.text() != self._programs[key]:
+            self.program_edit.setText(self._programs[key])
+        for control in controls:
+            control.blockSignals(False)
+        tr = self.language.tr
+        self.program_edit.setPlaceholderText(tr(f"debug.script.program.{language}"))
+        # On Windows also how a path is written: the rules are the language's.
+        windows = self._preview_executor.system == "Windows"
+        name = language if scripted else self._modes[key]
+        hint = tr(f"debug.script.hint.{name}" if scripted else f"cross.command_{name}_hint")
+        self.mode_hint.setText(f"{hint}\n{tr(f'debug.windows_paths.{name}')}" if windows else hint)
+        self._script_editors[key].setPlaceholderText(tr(f"debug.script.example.{language}"))
+
+    def _group_edited(self) -> None:
+        self._update_tab_titles()
+        self._schedule_render()
+
+    @Slot(int)
+    def _mode_changed(self, _index: int) -> None:
+        key = self.current_key()
+        if key not in self._editors:
+            return
+        self._modes[key] = self.mode_combo.currentData()
+        self._show_mode()
+        self._group_edited()
+
+    @Slot(int)
+    def _script_language_changed(self, _index: int) -> None:
+        key = self.current_key()
+        if key not in self._languages:
+            return
+        before, language = self._languages[key], self.language_combo.currentData()
+        self._languages[key] = language
+        if self._programs[key].strip() in ("", DEFAULT_PROGRAMS[before]):
+            self._programs[key] = DEFAULT_PROGRAMS[language]
+        self._show_mode()
+        self._group_edited()
+
+    @Slot(str)
+    def _script_program_changed(self, text: str) -> None:
+        key = self.current_key()
+        if key in self._programs:
+            self._programs[key] = text
+            self._group_edited()
+
+    @Slot()
+    def _adopt_pasted_script(self) -> None:
+        """A pasted ``SCRIPT program`` text goes where its parts belong."""
+
+        key = self.current_key()
+        code = self.code_edit.toPlainText()
+        if key not in self._editors or parse_script(code) is None:
+            return
+        if self._modes[key] != _SCRIPT:
+            self._editors[key].clear()
+        self._load_group(key, code, "direct")
+        self._show_mode()
+        self._group_edited()
 
     @Slot()
     def _software_changed(self) -> None:
@@ -777,13 +1021,20 @@ class QtCommandDebugDialog(QDialog):
         tr = self.language.tr
         lines: list[str] = []
         for key in self._keys:
-            code = self._editors[key].toPlainText().strip()
+            code, _mode = self._stored(key)
             if not code:
                 continue
             title = tr("debug.group.new") if key == NEW_GROUP else tr(
                 "cross.command_group", index=self._group_number(key)
             )
             mode = tr(f"debug.result.mode.{self._modes[key]}")
+            if self._modes[key] == _SCRIPT:
+                script = self._script(key)
+                mode = tr(
+                    "debug.script.run_with",
+                    language=LANGUAGE_NAMES[script.language], program=script.program or "?",
+                )
+                code = script.body.strip("\n")
             lines.append("# " + tr("debug.overview_heading", title=title, mode=mode))
             if self._software[key]:
                 lines.append("# " + tr(
@@ -835,13 +1086,17 @@ class QtCommandDebugDialog(QDialog):
                 else:
                     self.source_combo.setCurrentIndex(1)
         self.source_combo.blockSignals(False)
-        for key, frame in self._frames.items():
-            if frame.empty:
-                self._haystacks[key] = pd.Series([], dtype=str)
-            else:
-                self._haystacks[key] = (
-                    frame.astype(str).agg(" ".join, axis=1).str.lower().reset_index(drop=True)
-                )
+
+    def _haystack(self, key: str) -> pd.Series:
+        """One text per row to search in, made when something is searched."""
+
+        if key not in self._haystacks:
+            frame = self._frames[key]
+            text = pd.Series([""] * len(frame), dtype=object)
+            for column in range(frame.shape[1]):
+                text = text + frame.iloc[:, column].astype(str).reset_index(drop=True) + " "
+            self._haystacks[key] = text.str.lower()
+        return self._haystacks[key]
 
     def _source_key(self) -> str | None:
         if self.source is None:
@@ -859,12 +1114,11 @@ class QtCommandDebugDialog(QDialog):
         shown = 0
         if frame is not None and total:
             query = self.search_edit.text().strip().lower()
-            haystack = self._haystacks[key]
-            positions = (
-                haystack.index[haystack.str.contains(query, regex=False)]
-                if query
-                else haystack.index
-            )
+            if query:
+                haystack = self._haystack(key)
+                positions = haystack.index[haystack.str.contains(query, regex=False)]
+            else:
+                positions = pd.RangeIndex(total)
             matched = len(positions)
             identities = frame["easyqcid"].astype(str).tolist() if "easyqcid" in frame.columns else []
             for position in positions[:MAX_LISTED_ENTRIES]:
@@ -969,7 +1223,7 @@ class QtCommandDebugDialog(QDialog):
 
     def _codes_shown(self, key: Any) -> list[tuple[str, str]]:
         keys = [item for item in self._keys if item != NEW_GROUP] if key == ALL_GROUPS else [key]
-        return [(self._editors[item].toPlainText().strip(), self._modes[item]) for item in keys]
+        return [self._stored(item) for item in keys]
 
     @Slot()
     def refresh_result(self) -> None:
@@ -1075,9 +1329,8 @@ class QtCommandDebugDialog(QDialog):
             lines += [f"  {line}" for line in preview.shell_text.splitlines() or [""]]
             lines.append("  " + tr("debug.result.shell_note"))
             return lines + self._describe_terminal_programs(preview.shell_text, shell=True)
-        arguments = list(preview.arguments)
-        if preview.mode == "script":
-            arguments.append(tr("debug.result.script_file"))
+        script_file = tr("debug.result.script_file")
+        arguments = [part.replace(SCRIPT_FILE, script_file) for part in preview.arguments]
         lines.append("  " + " ".join(_quote_for_display(part) for part in arguments))
         lines.append("  " + tr("debug.result.arguments"))
         lines += [f"    [{position}] {part}" for position, part in enumerate(arguments)]
@@ -1109,7 +1362,14 @@ class QtCommandDebugDialog(QDialog):
         entries: list[tuple[str, Any, str]] = []
         if row_values is not None:
             entries += [(str(name), value, tr("debug.origin.column")) for name, value in row_values.items()]
-        entries += [(str(name), value, tr("debug.origin.constant")) for name, value in constants.items()]
+        entries += [
+            (
+                str(name),
+                value,
+                tr("debug.origin.builtin" if name == PROJECT_DIR else "debug.origin.constant"),
+            )
+            for name, value in constants.items()
+        ]
         entries.sort(key=lambda entry: (entry[0] not in used,))
         self.variables_table.setRowCount(len(entries))
         bold = QFont(self.variables_table.font())
@@ -1125,6 +1385,7 @@ class QtCommandDebugDialog(QDialog):
                 if name in used:
                     cell.setFont(bold)
                 self.variables_table.setItem(row, column, cell)
+        self.variables_table.fit_columns()
 
     def _show_status(self, kind: str, text: str) -> None:
         if kind == "error":
@@ -1142,7 +1403,7 @@ class QtCommandDebugDialog(QDialog):
     @Slot()
     def _sync_stop_button(self) -> None:
         try:
-            running = bool(self.runner.running())
+            running = bool(self.runner.has_running())
         except Exception:
             running = False
         self.stop_button.setEnabled(running)
@@ -1368,7 +1629,7 @@ class QtCommandDebugDialog(QDialog):
             # error log (the message names the viewer's PID). Any other error
             # is a fault and goes up as it is.
             log_error(
-                f"命令调试窗口已关闭，但查看器进程没有清理干净: {exc}",
+                f"Debug window closed, but a viewer process was not cleaned up: {english_text(exc)}",
                 "CommandDebugDialog",
                 show_popup=False,
             )
@@ -1383,8 +1644,11 @@ class QtCommandDebugDialog(QDialog):
         if self.source is not None:
             module = self.source.module_label or self.source.module_name
         self.setWindowTitle(tr("debug.title_module", module=module) if module else tr("debug.title_plain"))
+        binding = self.runner.kind
+        if binding == "draft" and self._apply_save is not None:
+            binding = "draft_save"
         self.module_label.setText(
-            tr(f"debug.binding.{self.runner.kind}", module=module) if module else ""
+            tr(f"debug.binding.{binding}", module=module) if module else ""
         )
         self.module_label.setVisible(bool(module))
         self.entry_title.setText(tr("debug.entry"))
@@ -1416,13 +1680,24 @@ class QtCommandDebugDialog(QDialog):
         self.variables_table.setHorizontalHeaderLabels(
             [tr("debug.column.name"), tr("debug.column.value"), tr("debug.column.origin")]
         )
-        self.direct_radio.setText(tr("settings.direct_title"))
-        self.shell_radio.setText(tr("settings.shell_title"))
-        self.direct_radio.setToolTip(tr("cross.command_direct_hint"))
-        self.shell_radio.setToolTip(tr("cross.command_shell_hint"))
+        self.variables_table.fit_columns()
+        self.mode_label.setText(tr("debug.mode"))
+        self.mode_combo.setAccessibleName(tr("debug.mode"))
+        for index, mode in enumerate(_MODES):
+            self.mode_combo.setItemText(index, tr(f"debug.mode.{mode}"))
+            self.mode_combo.setItemData(
+                index, tr(f"cross.command_{mode}_hint"), Qt.ItemDataRole.ToolTipRole
+            )
+        self.language_label.setText(tr("debug.script.language"))
+        self.program_label.setText(tr("debug.script.program"))
+        self.language_combo.setAccessibleName(tr("debug.script.language"))
+        self.program_edit.setAccessibleName(tr("debug.script.program"))
         for editor in self._editors.values():
             editor.setPlaceholderText(tr("cross.viewer_placeholder"))
             editor.setAccessibleName(tr("debug.command"))
+        for editor in self._script_editors.values():
+            editor.setAccessibleName(tr("debug.mode.script"))
+        self._show_mode()
         self.all_view.setPlaceholderText(tr("debug.group.all_empty"))
         self.software_selector.retranslate_ui()
         self._update_tab_titles()

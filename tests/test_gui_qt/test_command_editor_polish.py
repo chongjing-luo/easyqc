@@ -5,6 +5,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication
 
+from core.code_executor import default_command_mode
 from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import ModuleCommandGroupsEditor
 from gui_qt.theme import apply_easyqc_theme
@@ -100,7 +101,7 @@ def test_delete_last_group_focuses_add_and_retranslation_preserves_input(qtbot, 
     values = card.values()
     editor.language.set_language("en")
     assert card.values() == values
-    assert card.mode_label.text() == "Shell"
+    assert card.mode_label.text() == editor.language.tr("cross.command_mode_shell")
     assert editor.cards[0].mode_label.text() == "Direct"
     while editor.cards:
         editor._confirm_remove = lambda _card, _number: True  # answered: remove
@@ -111,11 +112,11 @@ def test_delete_last_group_focuses_add_and_retranslation_preserves_input(qtbot, 
     qtbot.keyClick(editor.add_button, Qt.Key_Space)
     dialog = editor.debug_window()
     assert dialog is not None and dialog.windowTitle() == "Debug commands"
-    assert dialog.group_tabs.tabText(dialog.group_tabs.currentIndex()) == "New command group"
+    assert dialog.group_tabs.tabText(dialog.group_tabs.currentIndex()) == "New group"
     assert editor.cards == []
     dialog.code_edit.setPlainText("viewer {image}")
     dialog.apply()
-    assert editor.groups() == (("viewer {image}", "direct"),)
+    assert editor.groups() == (("viewer {image}", default_command_mode()),)
     assert editor.cards[0].debug_button.hasFocus()
     qtbot.mouseClick(editor.add_button, Qt.LeftButton)
     editor.debug_window().apply()

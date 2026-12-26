@@ -141,7 +141,7 @@ def test_rule_rejects_invalid_contract(changes):
     "FutureQC.future_rater.time",
 ])
 def test_rule_reserves_natural_result_namespace_for_future_modules_and_raters(output):
-    with pytest.raises(ValueError, match="reserved"):
+    with pytest.raises(ValueError, match="保留的名字"):
         _rule(fields=(("anat.r1.score1", output),))
 
 
@@ -525,7 +525,7 @@ def _shown(result):
     return result.columns.astype(object).where(result.columns.notna(), None).set_index("easyqcid")
 
 
-@pytest.mark.parametrize("suffix", [None, "_{值}", "_{序号}"])
+@pytest.mark.parametrize("suffix", [None, "_{value}", "_{index}"])
 def test_a_discriminator_gives_one_column_per_matched_source_row(suffix):
     rule = _runs_rule(output_suffix=suffix)
     for strict in (False, True):
@@ -544,7 +544,7 @@ def test_a_discriminator_gives_one_column_per_matched_source_row(suffix):
 def test_the_rank_suffix_gives_a_value_one_rank_on_every_target_row():
     table = _runs_table()
     table.loc[9] = ["S23", "02", "func", 3, "d"]
-    result = project_associations(table, [], (_runs_rule(output_suffix="_{序号}"),))
+    result = project_associations(table, [], (_runs_rule(output_suffix="_{index}"),))
     assert list(result.columns.columns) == ["easyqcid", "x_1", "x_2", "x_3"]
     shown = _shown(result)
     assert shown.loc["T1", ["x_1", "x_2", "x_3"]].tolist() == ["a", "b", None]
@@ -644,7 +644,7 @@ def test_generated_names_must_be_distinct_dot_free_and_not_reserved():
     assert "x_1_5" in made.columns.columns
     with pytest.raises(ValueError, match="Runs.*保留名字.*score1"):
         project_associations(
-            _runs_table(), [], (_runs_rule(fields=(("val", "score"),), output_suffix="{序号}"),),
+            _runs_table(), [], (_runs_rule(fields=(("val", "score"),), output_suffix="{index}"),),
             strict=True,
         )
 
@@ -701,7 +701,7 @@ def _append_rows(table, rows):
 
 
 def test_the_rank_orders_numbers_by_value_not_as_text():
-    """`{序号}` 是按（对接列、区分列）排序后的位次。区分列是 1、10、2 时，10 要排在 2
+    """`{index}` 是按（对接列、区分列）排序后的位次。区分列是 1、10、2 时，10 要排在 2
     之后：run 的编号到两位数很常见，按文本排会把它排到 2 的前面。"""
     table = _append_rows(_runs_table(), [
         ["S23", "02", "func", 10, "d"],     # session 02: runs 2 (c) and 10 (d)
@@ -709,7 +709,7 @@ def test_the_rank_orders_numbers_by_value_not_as_text():
         ["S31", "03", "func", 1, "p"],
         ["S32", "03", "func", 2, "q"],
     ])
-    result = project_associations(table, [], (_runs_rule(output_suffix="_{序号}"),))
+    result = project_associations(table, [], (_runs_rule(output_suffix="_{index}"),))
     assert list(result.columns.columns) == ["easyqcid", "x_1", "x_2", "x_3"]
     shown = _shown(result)
     assert shown.loc["T1", ["x_1", "x_2", "x_3"]].tolist() == ["a", "b", None]
@@ -724,7 +724,7 @@ def test_the_rank_puts_numbers_before_other_text_and_keeps_text_order():
         ["S21", "02", "func", 10, "e"],     # session 02: runs 2 (c), 10 (e) and acq (f)
         ["S24", "02", "func", "acq", "f"],
     ])
-    result = project_associations(table, [], (_runs_rule(output_suffix="_{序号}"),))
+    result = project_associations(table, [], (_runs_rule(output_suffix="_{index}"),))
     assert list(result.columns.columns) == ["easyqcid", "x_1", "x_2", "x_3", "x_4"]
     shown = _shown(result)
     assert shown.loc["T1", ["x_1", "x_2", "x_3", "x_4"]].tolist() == ["a", "b", None, None]
@@ -771,7 +771,7 @@ def test_two_discriminator_columns_write_their_values_joined():
 
 def test_the_rank_orders_combinations_by_the_first_column_then_the_next():
     table = _session_run_table()
-    rule = _runs_rule(discriminator=("session", "run"), output_suffix="_{序号}")
+    rule = _runs_rule(discriminator=("session", "run"), output_suffix="_{index}")
     result = project_associations(table, [], (rule,), strict=True)
     assert list(result.columns.columns) == ["easyqcid", "x_1", "x_2", "x_3"]
     shown = _shown(result)
@@ -782,7 +782,7 @@ def test_the_rank_orders_combinations_by_the_first_column_then_the_next():
     assert match.output_columns == ("x_1", "x_2", "x_3")
     # The other order ranks by run first: (1, 02), (1, 03), (2, 02).
     result = project_associations(
-        table, [], (_runs_rule(discriminator=("run", "session"), output_suffix="_{序号}"),),
+        table, [], (_runs_rule(discriminator=("run", "session"), output_suffix="_{index}"),),
     )
     shown = _shown(result)
     assert shown.loc["TA", ["x_1", "x_2", "x_3"]].tolist() == ["a", None, "b"]
@@ -790,20 +790,20 @@ def test_the_rank_orders_combinations_by_the_first_column_then_the_next():
 
 
 def test_a_suffix_may_write_one_discriminator_column():
-    rule = _runs_rule(discriminator=("session", "run"), output_suffix="_s{值:session}_r{值:run}")
+    rule = _runs_rule(discriminator=("session", "run"), output_suffix="_s{value:session}_r{value:run}")
     result = project_associations(_session_run_table(), [], (rule,), strict=True)
     assert list(result.columns.columns) == ["easyqcid", "x_s02_r1", "x_s02_r2", "x_s03_r1"]
     shown = _shown(result)
     assert shown.loc["TA", ["x_s02_r1", "x_s02_r2", "x_s03_r1"]].tolist() == ["a", "b", None]
     assert shown.loc["TB", ["x_s02_r1", "x_s02_r2", "x_s03_r1"]].tolist() == [None, "c", "d"]
-    with pytest.raises(ValueError, match="not a discriminator"):
-        _runs_rule(discriminator=("session", "run"), output_suffix="_{值:val}")
+    with pytest.raises(ValueError, match="不是这条规则的区分列"):
+        _runs_rule(discriminator=("session", "run"), output_suffix="_{value:val}")
     # A column the suffix leaves out still tells the rows apart: two of them
     # then write the same name, which is refused like any repeated name.
     with pytest.raises(ValueError, match="Runs.*新列名重复.*x_02"):
         project_associations(
             _session_run_table(), [],
-            (_runs_rule(discriminator=("session", "run"), output_suffix="_{值:session}"),),
+            (_runs_rule(discriminator=("session", "run"), output_suffix="_{value:session}"),),
             strict=True,
         )
 
@@ -874,7 +874,7 @@ def test_one_discriminator_column_written_as_text_or_as_a_list_projects_the_same
 def test_values_with_underscores_that_join_alike_are_told_apart_in_the_message():
     """多列的值用 `_` 连接时，`("a_b", "c")` 和 `("a", "b_c")` 连起来都是 `a_b_c`。
     这不是“新列名重复”那种错法：消息要说清是哪几列的值连到了一起，并指出改用
-    `{序号}` 或 `{值:列名}`。"""
+    `{index}` 或 `{value:column}`。"""
     table = pd.DataFrame({
         "easyqcid": ["T1", "S1", "S2"],
         "subses": ["01", "01", "01"],
@@ -892,12 +892,12 @@ def test_values_with_underscores_that_join_alike_are_told_apart_in_the_message()
     assert "a_b_c" in message
     assert "a_b + c" in message and "a + b_c" in message
     # The engine writes the spelled suffix with single braces (it is no template).
-    assert "{序号}" in message and "连混" in message
+    assert "{index}" in message and "连混" in message
     assert "新列名重复" not in message
 
 
 def test_values_with_underscores_do_not_clash_with_the_rank_or_one_column():
-    """同一个数据用 `{序号}` 或 `{值:列名}` 写就没有这个问题。"""
+    """同一个数据用 `{index}` 或 `{value:column}` 写就没有这个问题。"""
     table = pd.DataFrame({
         "easyqcid": ["T1", "S1", "S2"],
         "subses": ["01", "01", "01"],
@@ -907,11 +907,11 @@ def test_values_with_underscores_do_not_clash_with_the_rank_or_one_column():
         "val": [None, "x", "y"],
     })
     keys = (("subses", "subses"),)
-    by_rank = project_associations(table, [], (_runs_rule(discriminator=("sess", "run"), keys=keys, output_suffix="_{序号}"),))
+    by_rank = project_associations(table, [], (_runs_rule(discriminator=("sess", "run"), keys=keys, output_suffix="_{index}"),))
     # "a" sorts before "a_b": S2 (y) is rank 1 and S1 (x) rank 2.
     assert _shown(by_rank).loc["T1", ["x_1", "x_2"]].tolist() == ["y", "x"]
     by_column = project_associations(
-        table, [], (_runs_rule(discriminator=("sess", "run"), keys=keys, output_suffix="_s{值:sess}_r{值:run}"),),
+        table, [], (_runs_rule(discriminator=("sess", "run"), keys=keys, output_suffix="_s{value:sess}_r{value:run}"),),
     )
     assert _shown(by_column).loc["T1", ["x_sa_b_rc", "x_sa_rb_c"]].tolist() == ["x", "y"]
 

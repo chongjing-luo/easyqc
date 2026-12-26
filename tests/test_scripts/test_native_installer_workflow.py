@@ -2,8 +2,8 @@
 
 It is the only way the program reaches people who cannot build it, and it can
 only be tried on GitHub.  These tests are the contract between the workflow
-and the scripts it runs — scripts/build_native_installer.py,
-scripts/build_portable_archive.py and scripts/publish_release_assets.py —
+and the scripts it runs — packaging/build_native_installer.py,
+packaging/build_portable_archive.py and packaging/publish_release_assets.py —
 and the same tests run first in every build job.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-from scripts import publish_release_assets as publisher
+import publish_release_assets as publisher
 
 
 def _workflow_text() -> str:
@@ -57,9 +57,9 @@ def test_the_build_matrix_has_one_row_per_product_with_its_runner_and_lock() -> 
         "runner: macos-15-intel",
         "lock: packaging/locks/python-3.10.17/macos-x86_64/build.txt",
         "uv pip sync --require-hashes",
-        "scripts/build_native_installer.py",
-        "scripts/build_portable_archive.py",
-        "scripts/publish_release_assets.py",
+        "packaging/build_native_installer.py",
+        "packaging/build_portable_archive.py",
+        "packaging/publish_release_assets.py",
         "read_product_version",
         "artifact-manifest.json",
         "SHA256SUMS",
@@ -227,7 +227,7 @@ def test_every_row_builds_an_archive_and_starts_a_copy_of_it() -> None:
 
     assert _condition(text, "Build portable archive") == ""
     build = _step(text, "Build portable archive")
-    assert "scripts/build_portable_archive.py" in build
+    assert "packaging/build_portable_archive.py" in build
     assert '--output-dir "dist/native/${{ matrix.key }}/portable"' in build
     assert '--source-revision "$GITHUB_SHA"' in build
 
@@ -295,7 +295,7 @@ def test_every_run_publishes_what_the_rows_built_to_a_release() -> None:
     assert "contents: write" in publish
     assert "contents: write" not in build
     assert "GH_TOKEN: ${{ github.token }}" in publish
-    assert "scripts/publish_release_assets.py" in publish
+    assert "packaging/publish_release_assets.py" in publish
     assert "github.ref_type == 'tag' && github.ref_name || 'latest-build'" in publish
     assert '--tag "$RELEASE_TAG" --commit "$GITHUB_SHA" --directory release' in publish
     downloaded = re.findall(r"pattern: EasyQC-\*-(\S+)-\$\{\{ github\.run_id \}\}", publish)

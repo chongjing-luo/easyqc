@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHeaderView,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -40,7 +39,7 @@ class _FakeExecutor:
         self.started = []
         self.close_calls = 0
 
-    def render_command_plan(self, template, variables):
+    def render_command_plan(self, template, variables, **options):
         return template.format(**variables), {0: template.format(**variables)}
 
     def start_commands(
@@ -169,7 +168,6 @@ def test_compact_qc_controller_is_top_level_with_exact_table_and_action_order(
     assert workspace.queue_table.verticalScrollBarPolicy() == Qt.ScrollBarAlwaysOn
     assert [control.text() for control in workspace.action_controls] == [
         "只读",
-        "工作日志",
         "上一个",
         "下一个",
         "保存",
@@ -277,7 +275,6 @@ def test_qc_controller_switches_language_without_losing_unsaved_rating(
         ] == ["No.", "easyqcid", "Rating", "Tags"]
         assert [control.text() for control in workspace.action_controls] == [
             "Read only",
-            "Journal",
             "Previous",
             "Next",
             "Save",
@@ -486,7 +483,7 @@ def test_prepared_queue_save_next_stays_inside_workflow_identities(
     monkeypatch.setattr(
         workspace.workflow,
         "save",
-        lambda: (_ for _ in ()).throw(OSError("disk unavailable")),
+        lambda **_options: (_ for _ in ()).throw(OSError("disk unavailable")),
     )
     qtbot.mouseClick(workspace.save_button, Qt.LeftButton)
     assert workspace.workflow.current_easyqcid == "B-002"
@@ -573,7 +570,7 @@ def test_initial_history_read_only_can_be_cleared_then_edited_and_saved(
 def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
     qtbot,
     tmp_path,
-    monkeypatch,
+    qc_draft_question,
 ) -> None:
     executor = _FakeExecutor()
     controller = _controller_class()(_workflow(tmp_path, executor=executor))
@@ -585,11 +582,7 @@ def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
         controller.workspace.score_buttons["1"]["Good"],
         Qt.LeftButton,
     )
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: QMessageBox.No,
-    )
+    qc_draft_question.answer = "cancel"
 
     assert not controller.close()
     assert controller.isVisible()
@@ -597,11 +590,7 @@ def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
     assert executor.close_calls == 0
     assert panel_timer.isActive()
 
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: QMessageBox.Yes,
-    )
+    qc_draft_question.answer = "discard"
     assert controller.close()
     assert not panel_timer.isActive()
     assert not isValid(controller) or not controller.isVisible()
@@ -734,7 +723,7 @@ def test_qt_failed_save_stays_on_current_subject_and_shows_error(qtbot, tmp_path
     qtbot.addWidget(workspace)
     qtbot.mouseClick(workspace.score_buttons["1"]["Good"], Qt.LeftButton)
 
-    def fail():
+    def fail(**_options):
         raise OSError("disk unavailable")
 
     monkeypatch.setattr(workflow, "save", fail)
@@ -762,7 +751,7 @@ def test_qt_watch_mode_disables_edits_and_save_but_keeps_viewer(qtbot, tmp_path)
     assert not workspace.save_button.isEnabled()
     assert workspace.read_only_box.isChecked()
     assert not workspace.read_only_box.isEnabled()
-    assert "rater" in workspace.read_only_box.toolTip().lower()
+    assert "未填写质控员" in workspace.read_only_box.toolTip()
 
     workspace.queue_table.doubleClicked.emit(workspace.queue_model.index(0, 1))
     assert executor.started
@@ -1022,7 +1011,7 @@ def test_qt_module_watch_survives_schema_case_navigation(qtbot, tmp_path) -> Non
 
     legacy_button = workspace._legacy_score_buttons["1"]
     assert legacy_button.isVisible()
-    assert "watch mode" in workspace.read_only_box.toolTip().lower()
+    assert "仅查看" in workspace.read_only_box.toolTip()
     assert "schema" in workspace.read_only_box.toolTip().lower()
 
     qtbot.mouseClick(workspace.next_button, Qt.LeftButton)
@@ -1030,7 +1019,7 @@ def test_qt_module_watch_survives_schema_case_navigation(qtbot, tmp_path) -> Non
     assert workspace._legacy_score_buttons["1"] is legacy_button
     assert legacy_button.isHidden()
     assert workspace.score_buttons["1"][None].isChecked()
-    assert "watch mode" in workspace.read_only_box.toolTip().lower()
+    assert "仅查看" in workspace.read_only_box.toolTip()
     assert "schema" not in workspace.read_only_box.toolTip().lower()
     assert not workspace.score_buttons["1"]["Good"].isEnabled()
     assert not workspace.tag_boxes["1"].isEnabled()
@@ -1087,9 +1076,9 @@ def test_journal_button_shortcut_and_row_menu_request_an_entry(qtbot, tmp_path) 
 
     # macOS shows the shortcut the native way (⌘J); elsewhere the compact portable form.
     shortcut = "⌘J" if sys.platform == "darwin" else "Ctrl+J"
-    assert workspace.journal_button.toolTip() == f"为当前条目写工作日志 · {shortcut}"
-    qtbot.mouseClick(workspace.journal_button, Qt.LeftButton)
-    workspace.journal_action.trigger()
+    assert controller.journal_button.toolTip() == f"为当前条目写工作日志 · {shortcut}"
+    qtbot.mouseClick(controller.journal_button, Qt.LeftButton)
+    controller.journal_action.trigger()
     module_name = workspace.workflow.current_module.name
     assert requests == [("SUB001", module_name), ("SUB001", module_name)]
 
@@ -1116,7 +1105,7 @@ def _english(tmp_path: Path) -> LanguageController:
 
 
 def test_double_clicking_the_current_item_reopens_its_viewer(qtbot, tmp_path) -> None:
-    """Patterns R2-10(a): no separate button; double-click reopens the viewer.
+    """No separate button; double-click reopens the viewer.
 
     Like moving to another item, the module's close-before-launch switch
     decides whether the earlier windows are closed first.
@@ -1176,7 +1165,7 @@ def test_module_without_viewer_command_opens_no_viewer_and_no_error(
 
 
 def test_read_only_banner_explains_missing_rater(qtbot, tmp_path) -> None:
-    """Patterns R2-10(b): read-only is explained, not just greyed out."""
+    """Read-only is explained, not just greyed out."""
 
     workspace = QtQcWorkspace(_workflow(tmp_path, module=_module(rater=None)))
     qtbot.addWidget(workspace)
@@ -1483,3 +1472,20 @@ def test_current_queue_row_is_shown_with_the_rows_around_it(qtbot, tmp_path) -> 
         workspace.next_button.click()
         current = workspace.queue_model.current_visible_row()
         assert fully_visible(current) and fully_visible(current + 1)
+
+
+def test_ctrl_enter_marks_only_the_item_it_moved_to(qtbot, tmp_path) -> None:
+    """Ctrl is still down when the queue marks the next item."""
+
+    window = QtQcWorkspace(_workflow(tmp_path))
+    qtbot.addWidget(window)
+    window.show()
+    window._choose_score_from_key("1", "Good")
+
+    qtbot.keyPress(window, Qt.Key.Key_Control, Qt.KeyboardModifier.ControlModifier)
+    window.save_next_action.trigger()
+    qtbot.keyRelease(window, Qt.Key.Key_Control)
+
+    assert window.workflow.current_easyqcid == "SUB002"
+    selected = {index.row() for index in window.queue_table.selectedIndexes()}
+    assert selected == {1}

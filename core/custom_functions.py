@@ -338,7 +338,11 @@ def typed_result_series(values: np.ndarray, index: pd.Index) -> pd.Series:
         return pd.Series(pd.array([None] * len(values), dtype="string"), index=index)
     if all(isinstance(value, bool) for value in present):
         return pd.Series(pd.array(values, dtype="boolean"), index=index)
-    if all(isinstance(value, int) and not isinstance(value, bool) for value in present):
+    if all(
+        isinstance(value, int) and not isinstance(value, bool)
+        and -(2**63) <= value < 2**63
+        for value in present
+    ):
         return pd.Series(pd.array(values, dtype="Int64"), index=index)
     if all(
         isinstance(value, (int, float)) and not isinstance(value, bool)

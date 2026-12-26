@@ -20,25 +20,23 @@ _RESERVED_OUTPUTS = frozenset({"easyqcid", "module_name", "rater", "notes", "tim
 
 # Placeholders a discriminated rule's output suffix may hold: the values of
 # the discriminator columns, the value of one of them, or the rank of that
-# combination among those the rule matches. The English spellings are
-# accepted and stored as the canonical ones.
-VALUE_PLACEHOLDER = "{值}"
-VALUE_PLACEHOLDER_EN = "{value}"
-VALUE_COLUMN_PREFIX = "{值:"
-VALUE_COLUMN_PREFIX_EN = "{value:"
-RANK_PLACEHOLDER = "{序号}"
-RANK_PLACEHOLDER_EN = "{index}"
+# combination among those the rule matches.
+VALUE_PLACEHOLDER = "{value}"
+VALUE_COLUMN_PREFIX = "{value:"
+RANK_PLACEHOLDER = "{index}"
+# EasyQC 1.4.0 stored these in Chinese; such a rule reads as the same rule.
+OLDER_SPELLINGS: tuple[tuple[str, str], ...] = (
+    ("{值}", VALUE_PLACEHOLDER),
+    ("{值:", VALUE_COLUMN_PREFIX),
+    ("{序号}", RANK_PLACEHOLDER),
+)
 # Every placeholder of a stored suffix; its first group holds the column a
 # value placeholder names, None for the plain value and for the rank.
 SUFFIX_PLACEHOLDER = re.compile(
     re.escape(VALUE_PLACEHOLDER[:-1]) + r"(?::([^{}]*))?\}"
     "|" + re.escape(RANK_PLACEHOLDER)
 )
-PLACEHOLDER_SPELLINGS: tuple[tuple[str, str], ...] = (
-    (VALUE_PLACEHOLDER, VALUE_PLACEHOLDER_EN),
-    (RANK_PLACEHOLDER, RANK_PLACEHOLDER_EN),
-)
-DEFAULT_OUTPUT_SUFFIX = "_{值}"
+DEFAULT_OUTPUT_SUFFIX = "_{value}"
 
 
 def _text(value: object, label: str) -> str:
@@ -70,7 +68,7 @@ def _discriminators(value: object) -> tuple[str, ...]:
     columns: list[str] = []
     for column in value:
         if column == "easyqcid":
-            raise ValueError("discriminator cannot be easyqcid")
+            raise ValueError("easyqcid 不能作区分列")
         column = _text(column, "discriminator")
         if column in columns:
             raise ValueError(f"duplicate discriminator column: {column!r}")
@@ -81,15 +79,13 @@ def _discriminators(value: object) -> tuple[str, ...]:
 def _output_suffix(suffix: str, discriminators: tuple[str, ...]) -> str:
     """The suffix in canonical spelling; anything else about it raises ValueError."""
 
-    for canonical, english in PLACEHOLDER_SPELLINGS:
-        suffix = suffix.replace(english, canonical)
-    suffix = suffix.replace(VALUE_COLUMN_PREFIX_EN, VALUE_COLUMN_PREFIX)
+    for older, canonical_spelling in OLDER_SPELLINGS:
+        suffix = suffix.replace(older, canonical_spelling)
     # What is left once every placeholder is taken out.
     literal = SUFFIX_PLACEHOLDER.sub("", suffix)
     if "{" in literal or "}" in literal:
         raise ValueError(
-            "output_suffix has an unknown placeholder; "
-            "only the value and the rank placeholders are allowed"
+            "新列名后缀里有不认识的占位符，只能用 {value}、{value:column} 和 {index}"
         )
     holds_value = holds_rank = False
     for match in SUFFIX_PLACEHOLDER.finditer(suffix):
@@ -101,20 +97,19 @@ def _output_suffix(suffix: str, discriminators: tuple[str, ...]) -> str:
         if column is not None:
             column = column.strip()
             if not column:
-                raise ValueError("output_suffix value placeholder names no column")
+                raise ValueError("新列名后缀的 {value:…} 里没有写列名")
             if column not in discriminators:
                 raise ValueError(
-                    "output_suffix value placeholder names a column that is not a discriminator "
-                    f"of the rule: {column!r}"
+                    f"新列名后缀里写的列不是这条规则的区分列: {column!r}"
                 )
     if holds_value and holds_rank:
-        raise ValueError("output_suffix cannot hold both the value and the rank placeholders")
+        raise ValueError("新列名后缀不能同时写 {value} 和 {index}")
     if any(character.isspace() for character in literal) or "." in literal:
-        raise ValueError("output_suffix cannot contain whitespace or a dot")
+        raise ValueError("新列名后缀里不能有空格或点")
     if not (holds_value or holds_rank):
         # Without a placeholder two sources of one target row would get the
         # same name; refuse it when the rule is written, not once data collide.
-        raise ValueError("output_suffix must hold the value or the rank placeholder")
+        raise ValueError("新列名后缀里要有 {value} 或 {index}，否则几个来源会得到同一个列名")
 
     def canonical(match: "re.Match[str]") -> str:
         # Stored without the spaces around a column name.
@@ -139,11 +134,13 @@ class ResultAssociationRule:
     (one or more columns of the source rows, in the order given) the source
     rows matched to one target row are told apart by those columns, and each
     gets its own output columns, named output name + ``output_suffix`` (blank:
-    ``_{值}``). The suffix holds ``{值}`` (the values of every discriminator
-    column, joined by ``_``), ``{值:列名}`` (the value of one of them) or
-    ``{序号}`` (the rank of that combination among those the rule matches),
-    spelled ``{value}``/``{value:column}``/``{index}`` in English. Which rows
-    match is checked against the table by Core.
+    ``_{value}``). The suffix holds ``{value}`` (the values of every
+    discriminator column, joined by ``_``), ``{value:column}`` (the value of
+    one of them) or ``{index}`` (the rank of that combination among those the
+    rule matches). Which rows match is checked against the table by Core.
+
+    A rule with ``enabled`` false is kept with all its settings but makes no
+    columns, and what it reads need not exist.
 
     ``discriminator`` is kept as a tuple, ``()`` for none. A text (a rule
     saved with one column) is that one column; :meth:`to_dict` writes a list,
@@ -165,6 +162,7 @@ class ResultAssociationRule:
     ignore_case: bool = True
     discriminator: str | list[str] | tuple[str, ...] | None = None
     output_suffix: str | None = None
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         for label in ("rule_id", "name"):
@@ -174,17 +172,17 @@ class ResultAssociationRule:
             names = [pair[side] for pair in self.keys]
             repeated = sorted({name for name in names if names.count(name) > 1})
             if repeated:
-                raise ValueError(f"duplicate key column: {repeated[0]!r}")
+                raise ValueError(f"对接变量重复: {repeated[0]!r}")
         fields = _pairs(self.fields, "fields", "field")
         outputs: set[str] = set()
         for _source, output in fields:
             if is_reserved_output(output):
-                raise ValueError(f"reserved output name: {output!r}")
+                raise ValueError(f"新列名是保留的名字: {output!r}")
             if output in outputs:
-                raise ValueError(f"duplicate output name: {output!r}")
+                raise ValueError(f"新列名重复: {output!r}")
             outputs.add(output)
         object.__setattr__(self, "fields", fields)
-        for label in ("trim", "ignore_case"):
+        for label in ("trim", "ignore_case", "enabled"):
             if not isinstance(getattr(self, label), bool):
                 raise ValueError(f"{label} must be true or false")
         for label in ("source_filter", "target_filter"):
@@ -204,13 +202,13 @@ class ResultAssociationRule:
             object.__setattr__(self, "output_suffix", None)
         else:
             if not discriminator:
-                raise ValueError("output_suffix needs a discriminator column")
+                raise ValueError("选了区分列才能写新列名后缀")
             object.__setattr__(self, "output_suffix", _output_suffix(suffix, discriminator))
 
     def to_dict(self) -> dict[str, Any]:
         """Return a detached settings JSON object without changing this rule."""
 
-        return {
+        payload = {
             "rule_id": self.rule_id,
             "name": self.name,
             "keys": [list(pair) for pair in self.keys],
@@ -222,6 +220,11 @@ class ResultAssociationRule:
             "discriminator": list(self.discriminator) or None,
             "output_suffix": self.output_suffix,
         }
+        if not self.enabled:
+            # Written only when off: EasyQC 1.4.0 refuses a field it does not
+            # know, and still opens every project whose rules are all on.
+            payload["enabled"] = False
+        return payload
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> ResultAssociationRule:
@@ -240,7 +243,7 @@ class ResultAssociationRule:
         required = {"rule_id", "name", "keys", "fields"}
         allowed = required | {
             "source_filter", "target_filter", "trim", "ignore_case",
-            "discriminator", "output_suffix",
+            "discriminator", "output_suffix", "enabled",
         }
         if required - payload.keys():
             raise ValueError(f"association rule missing fields: {sorted(required - payload.keys())}")
@@ -305,14 +308,11 @@ class AssociationSource:
 __all__ = [
     "AssociationSource",
     "DEFAULT_OUTPUT_SUFFIX",
-    "PLACEHOLDER_SPELLINGS",
+    "OLDER_SPELLINGS",
     "RANK_PLACEHOLDER",
-    "RANK_PLACEHOLDER_EN",
     "ResultAssociationRule",
     "SUFFIX_PLACEHOLDER",
     "VALUE_COLUMN_PREFIX",
-    "VALUE_COLUMN_PREFIX_EN",
     "VALUE_PLACEHOLDER",
-    "VALUE_PLACEHOLDER_EN",
     "is_reserved_output",
 ]

@@ -29,8 +29,8 @@ class RecordingExecutor:
         self.started = []
         self.closed = False
 
-    def render_command_plan(self, template, variables):
-        return self.planner.render_command_plan(template, variables)
+    def render_command_plan(self, template, variables, **options):
+        return self.planner.render_command_plan(template, variables, **options)
 
     def start_commands(self, commands, **kwargs):
         self.started.append((commands, kwargs))
@@ -174,7 +174,7 @@ def test_failed_group_launch_restores_snapshot_and_cleans_up(tmp_path):
 
 
 def test_zero_groups_keep_no_viewer_error(tmp_path):
-    with pytest.raises(QcSessionError, match="no viewer"):
+    with pytest.raises(QcSessionError, match="没有查看器命令"):
         _workflow(tmp_path, {}).viewer_plan()
 
 

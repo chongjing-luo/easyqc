@@ -289,7 +289,7 @@ _ALLOWED_MODAL = {
     # Short questions answered at once (kept modal on purpose).
     ("missing_rater_dialog.py", "self.setModal(True)"),
     ("main_window.py", "dialog.exec()"),  # the "no rater yet" question at QC start
-    ("custom_function_panel.py", "answer = box.exec()"),  # QMessageBox
+    ("unsaved_changes.py", "answer = box.exec()"),  # save, do not save, keep editing
     ("application.py", "return int(app.exec())"),
 }
 

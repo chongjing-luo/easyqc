@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 import shiboken6
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
+from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QWidget
 
 from core.code_executor import CodeExecutor, CodeExecutorError
 from core.command_output import CommandOutputBatch, CommandOutputStatus
@@ -60,6 +60,14 @@ SUBJECTS = pd.DataFrame(
         "site": ["A", "B", "A"],
     }
 )
+
+
+def choose_mode(dialog, mode: str) -> None:
+    """Choose how the shown group runs, as with the drop-down."""
+
+    index = dialog.mode_combo.findData(mode)
+    assert index >= 0 and dialog.mode_combo.isVisibleTo(dialog)
+    dialog.mode_combo.setCurrentIndex(index)
 
 
 def _language(tmp_path, language="zh_CN") -> LanguageController:
@@ -165,11 +173,11 @@ def test_expanded_command_is_what_qc_would_run(qtbot, tmp_path):
 def test_shell_mode_notes_and_errors(qtbot, tmp_path):
     dialog = _dialog(
         qtbot, tmp_path,
-        code='TMP="{path}.scene"\nviewer "$TMP" {unknown_name}',
+        code='TMP="{path}.scene"; viewer "$TMP" {unknown_name}',
         interper="shell",
     )
     text = dialog.result_edit.toPlainText()
-    assert "整段交给系统 Shell 执行。" in text
+    assert dialog.language.tr("debug.result.shell_note") in text
     # A name the script assigns itself is not reported; a real unknown one is.
     assert "变量 unknown_name 既不是名单列也不是常量" in text
     assert "变量 TMP" not in text
@@ -183,7 +191,7 @@ def test_shell_mode_notes_and_errors(qtbot, tmp_path):
     # Direct execution with an unclosed quote cannot be split.
     dialog.select_entry("SUB0002_01")
     dialog.code_edit.setPlainText('viewer "{path}')
-    dialog.direct_radio.click()
+    choose_mode(dialog, "direct")
     dialog.refresh_result()
     assert dialog.status_label.text().startswith("无法运行：无法拆分参数：")
     assert not dialog.run_button.isEnabled()
@@ -724,7 +732,7 @@ def test_apply_returns_values_and_cancel_asks_before_dropping_edits(qtbot, tmp_p
     applied = []
     dialog.applied.connect(applied.append)
     dialog.code_edit.setPlainText("  viewer2 {path}\n")
-    dialog.shell_radio.click()
+    choose_mode(dialog, "shell")
     answers = []
     monkeypatch.setattr(
         QMessageBox, "question",
@@ -781,13 +789,17 @@ def test_module_page_offers_the_module_list_and_constants(qtbot, tmp_path):
     workspace._refresh_modules("Filtered")
     source = workspace._command_debug_source()
     assert source.module_identities == ("SUB0001_01", "SUB0003_01")
-    assert source.constants == {"viewer_dir": "/opt"}
+    # What commands get: the values, and the folder of the project.
+    assert source.constants == {
+        "viewer_dir": "/opt",
+        "project_dir": str(tmp_path / "easyqc_SAMPLE"),
+    }
     assert (source.module_name, source.module_label) == ("Filtered", "Filtered")
 
     dialog = workspace.command_editor.open_debug(workspace.command_editor.cards[0])
     assert dialog.source_combo.currentText() == "本模块质控名单（2 条）"
     assert dialog.windowTitle() == "调试命令 · Filtered"
-    assert dialog.module_label.text().startswith("模块：Filtered · 在模块页编辑")
+    assert dialog.module_label.text().startswith("模块：Filtered · 「应用并保存模块」")
     assert "viewer /data/a b/T1.nii.gz" in dialog.result_edit.toPlainText().replace('"', "")
 
     # Reloading the same module (after saving) keeps the window; another closes it.
@@ -895,8 +907,9 @@ def test_all_tab_expands_and_runs_every_group_one_tab_only_its_own(
         "命令组 1", "命令组 2", "全部"
     ]
     assert dialog.code_edit is dialog.all_view and dialog.all_view.isReadOnly()
-    assert "# 命令组 2（Shell 执行）" in dialog.all_view.toPlainText()
-    assert not dialog.direct_radio.isVisible()
+    shell = dialog.language.tr("debug.result.mode.shell")
+    assert f"# 命令组 2（{shell}）" in dialog.all_view.toPlainText()
+    assert not dialog.mode_combo.isVisible()
     text = dialog.result_edit.toPlainText()
     assert "## 命令组 1" in text and "## 命令组 2" in text
     dialog.run()
@@ -1162,3 +1175,273 @@ def test_associated_column_is_listed_as_a_variable_and_stops_an_empty_entry(
     dialog.select_entry("SUB0003_01")
     assert dialog._rendered is None
     assert "restscore" in dialog.status_label.text()
+
+
+SCRIPT_TEXT = 'SCRIPT "{viewer_dir}/gl" -s\nimport gl\ngl.loadimage("{path}")'
+
+
+def test_a_script_shows_only_its_own_code(qtbot, tmp_path):
+    dialog = _dialog(qtbot, tmp_path, code=SCRIPT_TEXT)
+    dialog.show()
+    assert dialog.mode() == "script"
+    assert dialog.code_edit.toPlainText() == 'import gl\ngl.loadimage("{path}")'
+    assert dialog.program_edit.text() == '"{viewer_dir}/gl" -s'
+    assert dialog.language_combo.currentText() == "Python"
+    assert dialog.script_row.isVisible()
+    # Showing it changes nothing: it is stored as before.
+    assert not dialog.is_dirty()
+    assert dialog.values() == (SCRIPT_TEXT, "direct")
+
+    result = dialog.result_edit.toPlainText()
+    assert "/opt/gl -s <临时脚本文件>" in result
+    assert 'gl.loadimage("/data/b/T1.nii.gz")' in result
+    dialog.focus_group(ALL_GROUPS)
+    assert not dialog.script_row.isVisible()
+    overview = dialog.all_view.toPlainText()
+    assert "Python 脚本，用 \"{viewer_dir}/gl\" -s 运行" in overview
+    assert "SCRIPT" not in overview + result
+
+
+def test_switching_how_a_group_runs_never_mixes_command_and_script(qtbot, tmp_path):
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}")
+    dialog.show()
+    assert not dialog.script_row.isVisible()
+    choose_mode(dialog, "script")
+    # The command is not taken for a script ...
+    assert dialog.code_edit.toPlainText() == ""
+    assert dialog.values() == ("", "direct")
+    dialog.language_combo.setCurrentIndex(dialog.language_combo.findData("r"))
+    assert dialog.program_edit.text() == "Rscript"
+    dialog.code_edit.setPlainText("plot(1:3)")
+    assert dialog.values() == ("SCRIPT:r Rscript\nplot(1:3)", "direct")
+    # ... and the script is not run by the Shell.
+    choose_mode(dialog, "shell")
+    assert dialog.values() == ("viewer {path}", "shell")
+    assert not dialog.script_row.isVisible()
+    choose_mode(dialog, "script")
+    assert dialog.values() == ("SCRIPT:r Rscript\nplot(1:3)", "direct")
+
+    # The usual program follows the language, one's own does not.
+    dialog.language_combo.setCurrentIndex(dialog.language_combo.findData("matlab"))
+    assert dialog.program_edit.text() == "matlab"
+    dialog.program_edit.setText("/opt/matlab")
+    dialog.language_combo.setCurrentIndex(dialog.language_combo.findData("python"))
+    assert dialog.values() == ("SCRIPT /opt/matlab\nplot(1:3)", "direct")
+    # Without a program it cannot run, and the window says so.
+    dialog.program_edit.clear()
+    dialog.refresh_result()
+    assert "没有填写用来运行脚本的程序" in dialog.status_label.text()
+    assert not dialog.run_button.isEnabled()
+
+
+@pytest.mark.parametrize("start", ("direct", "script"))
+def test_a_pasted_script_text_is_taken_apart(qtbot, tmp_path, start):
+    """The form of older manuals and of module files."""
+
+    dialog = _dialog(qtbot, tmp_path, code="" if start == "direct" else "SCRIPT old\nx")
+    dialog.show()
+    clipboard = QApplication.clipboard()
+    clipboard.setText(SCRIPT_TEXT)
+    dialog.code_edit.selectAll()
+    dialog.code_edit.paste()
+    assert dialog.mode() == "script"
+    assert dialog.program_edit.text() == '"{viewer_dir}/gl" -s'
+    assert dialog.code_edit.toPlainText() == 'import gl\ngl.loadimage("{path}")'
+    # Ordinary text stays where it is pasted.
+    clipboard.setText("# more")
+    dialog.code_edit.selectAll()
+    dialog.code_edit.paste()
+    assert dialog.code_edit.toPlainText() == "# more"
+    assert dialog.mode() == "script"
+
+
+def test_script_groups_are_applied_and_named_on_the_module_page(qtbot, tmp_path):
+    editor = ModuleCommandGroupsEditor(_language(tmp_path))
+    qtbot.addWidget(editor)
+    editor.resize(700, 300)
+    editor.show()
+    editor.set_groups([("viewer a", "shell"), (SCRIPT_TEXT, "direct")])
+    card = editor.cards[1]
+    assert card.mode_label.text() == "Python 脚本"
+    assert card._summary_text() == '"{viewer_dir}/gl" -s  （共 2 行）'
+    assert card.summary_label.toolTip().startswith('"{viewer_dir}/gl" -s\n\nimport gl')
+
+    dialog = editor.open_debug(card)
+    dialog.language_combo.setCurrentIndex(dialog.language_combo.findData("matlab"))
+    dialog.program_edit.setText("matlab")
+    dialog.apply_button.click()
+    assert editor.groups() == (
+        ("viewer a", "shell"),
+        ('SCRIPT:matlab matlab\nimport gl\ngl.loadimage("{path}")', "direct"),
+    )
+    assert card.mode_label.text() == "MATLAB 脚本"
+
+
+def test_entries_and_variables_line_up_and_the_command_gets_the_most_room(qtbot, tmp_path):
+    dialog = _dialog(qtbot, tmp_path, code=SCRIPT_TEXT)
+    dialog.show()
+    for size in ((1040, 820), (900, 700), (1500, 1100)):
+        dialog.resize(*size)
+        QApplication.processEvents()
+        entries, variables = dialog.entry_stack.geometry(), dialog.variables_table.geometry()
+        assert (entries.top(), entries.height()) == (variables.top(), variables.height())
+        assert dialog.code_stack.height() > dialog.result_tabs.height()
+        assert dialog.command_frame.height() > dialog.entry_frame.height()
+    choose_mode(dialog, "direct")
+    QApplication.processEvents()
+    assert entries.height() == dialog.variables_table.height()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en"])
+@pytest.mark.parametrize("mode", ["shell", "script"])
+def test_the_window_shrinks_with_all_its_boxes_and_nothing_overlaps(qtbot, tmp_path, language, mode):
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}\n" * 20, interper="shell")
+    dialog.language.set_language(language)
+    choose_mode(dialog, mode)
+    dialog.show()
+    boxes = (dialog.entry_stack, dialog.code_stack, dialog.result_tabs)
+    dialog.resize(1040, 820)
+    QApplication.processEvents()
+    before = [box.height() for box in boxes]
+    dialog.resize(1040, 560)
+    QApplication.processEvents()
+    assert dialog.height() == 560
+    assert all(box.height() < height for box, height in zip(boxes, before))
+
+    dialog.resize(1, 1)  # as small as it gets
+    for _ in range(3):
+        QApplication.processEvents()
+    for frame in (dialog.command_frame, dialog.result_frame):
+        shown = sorted(
+            (
+                child.geometry() for child in frame.children()
+                if isinstance(child, QWidget) and child.isVisible()
+            ),
+            key=lambda area: area.top(),
+        )
+        assert all(upper.bottom() < lower.top() for upper, lower in zip(shown, shown[1:]))
+
+
+def test_the_columns_of_the_variables_can_be_dragged_and_stay_so(qtbot, tmp_path):
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}")
+    dialog.show()
+    QApplication.processEvents()
+    table, header = dialog.variables_table, dialog.variables_table.horizontalHeader()
+
+    def widths():
+        QApplication.processEvents()
+        return [table.columnWidth(column) for column in range(3)]
+
+    def drag(column, by):
+        """Take the edge right of ``column`` with the mouse."""
+
+        x = header.sectionViewportPosition(column) + header.sectionSize(column) - 1
+        start, end = QPoint(x, header.height() // 2), QPoint(x + by, header.height() // 2)
+        qtbot.mousePress(header.viewport(), Qt.LeftButton, pos=start)
+        for step in range(1, 5):
+            qtbot.mouseMove(header.viewport(), start + (end - start) * step / 4)
+        qtbot.mouseRelease(header.viewport(), Qt.LeftButton, pos=end)
+
+    name, value, origin = widths()
+    assert name + value + origin == table.viewport().width()
+    drag(0, 60)
+    assert widths() == [name + 60, value - 60, origin]
+    drag(1, -40)
+    assert widths() == [name + 60, value - 100, origin + 40]
+    drag(1, 2000)  # never out of sight
+    assert sum(widths()) == table.viewport().width() and min(widths()) == header.minimumSectionSize()
+
+    drag(1, -80)
+    chosen = widths()
+    dialog.entry_list.setCurrentRow(1)
+    assert widths() == chosen
+    dialog.resize(dialog.width() + 300, dialog.height())
+    after = widths()
+    assert (after[0], after[2]) == (chosen[0], chosen[2]) and sum(after) == table.viewport().width()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en"])
+def test_the_tabs_have_a_line_of_their_own_and_the_mode_is_a_drop_down(qtbot, tmp_path, language):
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}")
+    dialog.language.set_language(language)
+    dialog.show()
+    QApplication.processEvents()
+    combo = dialog.mode_combo
+    assert [combo.itemData(index) for index in range(combo.count())] == ["shell", "direct", "script"]
+    assert not [index for index in range(combo.count()) if "shell=" in combo.itemText(index)]
+    assert dialog.group_tabs.width() == dialog.command_frame.width()
+    assert dialog.mode_row.y() >= dialog.group_tabs.geometry().bottom()
+    # What the chosen mode does is written below it.
+    hints = set()
+    for mode in ("shell", "direct", "script"):
+        choose_mode(dialog, mode)
+        assert dialog.mode_hint.isVisible()
+        hints.add(dialog.mode_hint.text())
+    assert len(hints) == 3
+    dialog.focus_group(ALL_GROUPS)
+    assert not dialog.mode_row.isVisible() and not dialog.mode_hint.isVisible()
+
+
+@pytest.mark.parametrize(("system", "mode"), [("Linux", "shell"), ("Darwin", "shell"), ("Windows", "direct")])
+def test_a_new_group_gets_the_mode_of_the_system_and_stored_groups_keep_theirs(
+    qtbot, tmp_path, monkeypatch, system, mode,
+):
+    editor_language = _language(tmp_path)
+    monkeypatch.setattr("core.code_executor.platform.system", lambda: system)
+    editor = ModuleCommandGroupsEditor(editor_language)
+    qtbot.addWidget(editor)
+    assert editor.groups() == (("", mode),)
+    other = "direct" if mode == "shell" else "shell"
+    editor.set_groups([("viewer {path}", other)])
+    dialog = editor.open_new_group_debug()
+    assert dialog.mode_combo.currentData() == mode
+    dialog.focus_group(id(editor.cards[0]))
+    assert dialog.mode_combo.currentData() == other
+    assert not dialog.is_dirty()
+    dialog.discard()
+    assert editor.groups() == (("viewer {path}", other),)
+
+
+def test_the_window_says_how_a_path_is_written_on_windows(qtbot, tmp_path, monkeypatch):
+    body = 'import gl\ngl.loadimage("{viewer_dir}\\anat\\T1.nii")'
+    for system in ("Linux", "Windows"):
+        monkeypatch.setattr("core.code_executor.platform.system", lambda system=system: system)
+        dialog = _dialog(qtbot, tmp_path, code=f"SCRIPT python3\n{body}")
+        dialog.show()
+        for language, path in (
+            ("python", 'r"D:\\data\\T1.nii.gz"'), ("r", '"D:/data/T1.nii.gz"'), ("matlab", "'D:\\data\\T1.nii.gz'"),
+        ):
+            dialog.language_combo.setCurrentIndex(dialog.language_combo.findData(language))
+            assert (path in dialog.mode_hint.text()) == (system == "Windows")
+        assert ("\\" in dialog.code_edit.placeholderText()) == (system == "Windows")
+        # What is written stays as it is.
+        assert dialog.code_edit.toPlainText() == body
+        choose_mode(dialog, "shell")
+        assert (".bat" in dialog.mode_hint.text()) == (system == "Windows")
+        dialog.discard()
+
+
+@pytest.mark.parametrize(("system", "chinese", "english"), [
+    ("Linux", "Shell 执行", "Shell"),
+    ("Darwin", "Shell 执行", "Shell"),
+    ("Windows", "批处理（cmd）", "Batch (cmd)"),
+])
+def test_the_shell_mode_is_called_a_batch_file_on_windows(
+    qtbot, tmp_path, monkeypatch, system, chinese, english,
+):
+    """What runs it there is cmd.exe; "Shell" would make one think of bash."""
+
+    monkeypatch.setattr("core.code_executor.platform.system", lambda: system)
+    dialog = _dialog(qtbot, tmp_path, code="viewer {path}", interper="shell")
+    assert dialog.mode_combo.currentText() == chinese
+    assert f"命令 1（{chinese.removesuffix('（cmd）')}）" in dialog.result_edit.toPlainText()
+    dialog.language.set_language("en")
+    assert dialog.mode_combo.currentText() == english
+
+    editor = ModuleCommandGroupsEditor(dialog.language)
+    qtbot.addWidget(editor)
+    editor.set_groups([("viewer {path}", "shell")])
+    assert editor.cards[0].mode_label.text() == english
+    if system == "Windows":
+        shown = (dialog.mode_hint.text(), dialog.result_edit.toPlainText(), editor.cards[0].mode_label.toolTip())
+        assert not [text for text in shown if "Shell" in text]

@@ -1,4 +1,4 @@
-"""Viewer commands on the operating system the tests run on (Patterns R2-2).
+"""Viewer commands on the operating system the tests run on.
 
 Each case starts real processes through ``CodeExecutor`` in both execution
 modes, the way a module's command is started during QC: the command text is
@@ -7,7 +7,7 @@ through the system Shell (``/bin/sh`` on Linux and macOS, ``cmd.exe`` on
 Windows). The "viewer" is a small Python script, so the same cases run
 unchanged on every row of the CI matrix (Ubuntu, Windows, macOS); together
 they are the automated part of the compatibility matrix in
-``docs/guide/09-reliability-performance-and-platforms.md``.
+``scripts/check_viewer_command.py``.
 """
 
 from __future__ import annotations
@@ -129,6 +129,82 @@ def test_paths_with_spaces_reach_the_viewer_unchanged(viewer, mode) -> None:
             mode,
         )
         assert _received(viewer) == [viewer["image"], "--view", "axial"]
+    finally:
+        executor.close_current_processes()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_command_over_several_lines_runs_whole(viewer, mode) -> None:
+    # In a batch file a line that goes on ends with ^.
+    goes_on = "^" if mode == "shell" and os.name == "nt" else "\\"
+    executor = CodeExecutor()
+    try:
+        _start(
+            executor,
+            f'"{{python}}" "{{script}}" "{{out}}" ok {goes_on}\n  "{{image}}" {goes_on}\n  --view axial',
+            viewer,
+            mode,
+        )
+        assert _received(viewer) == [viewer["image"], "--view", "axial"]
+    finally:
+        executor.close_current_processes()
+
+
+def test_every_line_of_a_shell_command_runs(viewer) -> None:
+    executor = CodeExecutor()
+    try:
+        _start(
+            executor,
+            'cd "{folder}"\n"{python}" -c "print(1)"\n"{python}" "{script}" "{out}" ok "{image}"',
+            {**viewer, "folder": str(Path(viewer["image"]).parent)},
+            "shell",
+        )
+        assert _received(viewer) == [viewer["image"]]
+    finally:
+        executor.close_current_processes()
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("value", ["100%", "头动 大", "it's (1) & more", "folder" + os.sep])
+def test_a_list_value_reaches_the_viewer_unchanged(viewer, mode, value) -> None:
+    executor = CodeExecutor()
+    template = '"{python}" "{script}" "{out}" ok "{value}" --view axial'
+    try:
+        # Expanded for the mode it is started in, as a module's command is.
+        _text, commands = executor.render_command_plan(
+            template, {**viewer, "value": value}, data={"value"}, shell=mode == "shell"
+        )
+        executor.start_commands(commands, shell=mode == "shell")
+        assert _received(viewer) == [value, "--view", "axial"]
+    finally:
+        executor.close_current_processes()
+
+
+# The ways a path is written in Python; with backslashes only on Windows.
+WINDOWS_PATH = pytest.mark.skipif(os.name != "nt", reason="a path with backslashes")
+
+
+@pytest.mark.parametrize("path", [
+    '"{folder}/{name}"',
+    'r"{folder}/{name}"',
+    pytest.param('r"{folder}\\{name}"', marks=WINDOWS_PATH),
+    pytest.param('"{folder}\\\\{name}"', marks=WINDOWS_PATH),
+])
+def test_a_script_opens_the_file_its_path_names(viewer, path) -> None:
+    image = Path(viewer["image"]).with_name("001.nii")
+    image.write_bytes(b"image")
+    values = {**viewer, "folder": str(image.parent), "name": image.name}
+    template = (
+        'SCRIPT "{python}"\n'
+        "import json, os\n"
+        f"image = {path}\n"
+        'with open("{out}", "w", encoding="utf-8") as handle:\n'
+        "    json.dump([os.path.isfile(image)], handle)\n"
+    )
+    executor = CodeExecutor()
+    try:
+        _start(executor, template, values, "direct")
+        assert _received(values) == [True]
     finally:
         executor.close_current_processes()
 

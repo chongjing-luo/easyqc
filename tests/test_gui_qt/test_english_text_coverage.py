@@ -1,4 +1,4 @@
-"""English mode must not show Chinese (Patterns R2-8, improvement item 13).
+"""English mode must not show Chinese.
 
 EasyQC's interface and error messages are written in Chinese and translated
 for display. This test reads the source of every package that can put text on
@@ -15,8 +15,8 @@ shown unchanged.
 Not checked, each for a stated reason:
 
 * docstrings;
-* arguments of logging calls: since v6 the logger writes to the log file only
-  and never opens a window (``utils/logger.py``);
+* arguments of logging calls and ``utils/logger.py``: logs are records, which
+  are English in both interface languages (checked at the end of this file);
 * the Chinese half of a bilingual catalogue (a dict value under ``"zh_CN"``);
 * ``EXEMPT`` below: input vocabulary that is parsed, not shown, and similar.
 """
@@ -32,7 +32,14 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QSettings
 
+from gui_qt.custom_function_panel import _STARTERS
 from gui_qt.i18n import LanguageController
+from gui_qt.journal_window import _OUTLINES
+from gui_qt.module_score_table import DEFAULT_SCORE_ROW
+from gui_qt.project_config_workspace import DEFAULT_MODULE_TAG
+from gui_qt.result_association_dialog import _NEW_RULE_NAME
+from models.result_association import DEFAULT_OUTPUT_SUFFIX
+from utils.record_text import english_text
 
 EASYQC_ROOT = Path(__file__).resolve().parents[2]
 SCANNED = ("core", "models", "utils", "gui_qt", "easyqc.py")
@@ -40,8 +47,7 @@ SKIPPED_FILES = {
     # The translation catalogues: Chinese keys are the point.
     "gui_qt/i18n.py",
     "gui_qt/i18n_sources.py",
-    # Writes the log file only; its popup helpers are no-ops kept for old
-    # callers (see the docstring of ``show_error_popup``).
+    # Writes logs only: English, see test_logs_are_written_in_english.
     "utils/logger.py",
 }
 LOGGING_CALLS = frozenset(
@@ -71,6 +77,18 @@ EXEMPT: dict[tuple[str, str], str] = {
     ('core/code_executor.py', '、'): (
         'Joins the quoted separators of the Shell-separator messages; checked with real examples in STRUCTURED.'
     ),
+    ('core/configuration_service.py', '、'): (
+        'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
+    ),
+    ('models/result_association.py', '{值}'): (
+        'Input: a placeholder as EasyQC 1.4.0 stored it, read as {value}.'
+    ),
+    ('models/result_association.py', '{值:'): (
+        'Input: a placeholder as EasyQC 1.4.0 stored it, read as {value:.'
+    ),
+    ('models/result_association.py', '{序号}'): (
+        'Input: a placeholder as EasyQC 1.4.0 stored it, read as {index}.'
+    ),
     ('core/custom_functions.py', '、'): (
         'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
     ),
@@ -84,6 +102,9 @@ EXEMPT: dict[tuple[str, str], str] = {
         'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
     ),
     ('core/project_service.py', '、'): (
+        'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
+    ),
+    ('gui_qt/main_window.py', '、'): (
         'Joins names into a message whose translation turns "、" into ", " (an *_list group in gui_qt/i18n_sources.py).'
     ),
     ('gui_qt/project_config_workspace.py', '、'): (
@@ -134,26 +155,14 @@ EXEMPT: dict[tuple[str, str], str] = {
     ('gui_qt/filter_condition_row.py', '或'): (
         'Default for Chinese; the only caller passes the translated journal.filter.or.'
     ),
-    ('gui_qt/custom_function_panel.py', '把带单位的文本转成数字，例如 TONUMBER("0.35mm") → 0.35'): (
-        'Chinese half of a zh/en pair in _STARTERS; the English text is the next element.'
-    ),
-    ('gui_qt/custom_function_panel.py', 'def TONUMBER(text):\n    m = re.search(r"-?\\d+(\\.\\d+)?", text)\n    if m is None:\n        raise ValueError("没有数字")\n    return float(m.group())\n'): (
-        'Chinese half of a zh/en pair in _STARTERS; the English text is the next element.'
-    ),
-    ('gui_qt/custom_function_panel.py', '是否包含任意一个词，词之间用 | 分隔，例如 CONTAINS_ANY([notes], "运动|伪影")'): (
-        'Chinese half of a zh/en pair in _STARTERS; the English text is the next element.'
-    ),
-    ('gui_qt/custom_function_panel.py', '组内 z 分数（整列计算），例如 ZSCORE_BY([fd_mean], [site])'): (
-        'Chinese half of a zh/en pair in _STARTERS; the English text is the next element.'
-    ),
 }
 
 # (file, text) -> a real message built from it. These texts are translated as
 # a whole by structured rules in gui_qt/i18n.py (row-error lists, separator
 # lists), which a placeholder sample cannot exercise, so a real one is checked.
 STRUCTURED: dict[tuple[str, str], str] = {
-    ('core/code_executor.py', '直接执行不支持 Shell 分隔符 Value1：多命令请改用 MULTICMD 与 Value1 分隔，或切换为 Shell 解释器（该字符放入引号内可作普通字符）'): (
-        '直接执行不支持 Shell 分隔符 「&」、「换行」：多命令请改用 MULTICMD 与 ;| 分隔，或切换为 Shell 解释器（该字符放入引号内可作普通字符）'
+    ('core/code_executor.py', '直接执行不支持 Shell 分隔符 Value1：多命令请改用 MULTICMD 与 Value1 分隔，或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）'): (
+        '直接执行不支持 Shell 分隔符 「&」、「换行」：多命令请改用 MULTICMD 与 ;| 分隔，或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）'
     ),
     ('core/formula_engine.py', '公式有 Value1 行无法处理（Value1）'): (
         '公式有 2 行无法处理（索引 3: REGEXEXTRACT 未匹配; 索引 7: TEXTBEFORE 未找到分隔符）'
@@ -256,11 +265,20 @@ def _is_logging_call(node: ast.Call) -> bool:
     return False
 
 
-def _inside_excluded(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
-    child, current = node, parents.get(node)
+def _inside_logging_call(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    current = parents.get(node)
     while current is not None:
         if isinstance(current, ast.Call) and _is_logging_call(current):
             return True
+        current = parents.get(current)
+    return False
+
+
+def _inside_excluded(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    if _inside_logging_call(node, parents):
+        return True
+    child, current = node, parents.get(node)
+    while current is not None:
         if isinstance(current, ast.Dict):
             for key, value in zip(current.keys, current.values):
                 if (
@@ -541,14 +559,14 @@ def f(name, exc):
             "not changed: /data/demo/journal.json (line 2: Expecting value)). "
             'Open the "Work journal" window for details.',
         ),
-        # The project folder is still there but its settings file is gone
+        # The project folder has neither its settings file nor its modules
         # (ProjectService._prepare_project).
         (
             "找不到项目的设置文件：/p/easyqc_demo/settings_easyqc_demo.json。"
-            "请到“项目管理”里重新导入这个项目。",
-            "Cannot find the project settings file: "
-            "/p/easyqc_demo/settings_easyqc_demo.json. Import this project "
-            'again in "Project management".',
+            "文件可能被移走了，或磁盘没有挂上。放回去以后再打开项目。",
+            "Cannot find the settings file of the project: "
+            "/p/easyqc_demo/settings_easyqc_demo.json. It may have been moved, or the "
+            "disk is not connected. Put it back, then open the project again.",
         ),
         # A save that finds the settings, or the modules folder, changed on
         # disk before it began.
@@ -695,3 +713,51 @@ def test_project_catalog_error_is_english_on_every_line(english):
         "Cannot parse /p/modules/a.json: " + reason + "\n"
         "Cannot parse /p/modules/b.json: " + reason
     )
+
+
+# --- records: English whatever the interface language is --------------------
+
+
+def test_logs_are_written_in_english():
+    """The interface has two languages, a log file one."""
+
+    chinese = []
+    for path in _scanned_files():
+        relative = path.relative_to(EASYQC_ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+        parents = _parents(tree)
+        docstrings = _docstrings(tree)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and CHINESE.search(node.value)
+                and node not in docstrings
+                and (relative == "utils/logger.py" or _inside_logging_call(node, parents))
+            ):
+                chinese.append(f"{relative}:{node.lineno}: {node.value!r}")
+    assert not chinese, chinese
+
+
+def test_an_error_raised_in_chinese_is_logged_in_english(qapp):
+    """Importing the interface hands its English over to the records."""
+
+    error = ValueError("列 'age' 需要数值，收到: '数据'")
+    assert english_text(error) == "Column 'age' needs a number, got: '数据'"
+    assert english_text("[Errno 13] Permission denied: '/data/图像'") == (
+        "[Errno 13] Permission denied: '/data/图像'"
+    )
+
+
+def test_what_easyqc_fills_into_saved_fields_is_english():
+    filled = [*_OUTLINES.values(), _NEW_RULE_NAME, DEFAULT_OUTPUT_SUFFIX, DEFAULT_MODULE_TAG]
+    filled += DEFAULT_SCORE_ROW
+    filled += [text for starter in _STARTERS.values() for text in starter]
+    assert not [text for text in filled if CHINESE.search(text)]
+
+
+def test_options_and_tags_people_wrote_in_chinese_stay_as_written(english):
+    """They are rating data: the English interface shows what was stored."""
+
+    for text in ("质量", "差,一般,好", "需要复核"):
+        assert english.translate_source(text) == text

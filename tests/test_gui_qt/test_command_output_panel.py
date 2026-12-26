@@ -615,7 +615,7 @@ def test_easyqc_warnings_follow_english_but_program_output_does_not(
     qtbot,
     tmp_path,
 ) -> None:
-    """Patterns R2-8: EasyQC's own notes in the output read as English."""
+    """EasyQC's own notes in the output read as English."""
 
     provider = _FakeOutputProvider(_status(tmp_path / "viewer.log"))
     provider.add(

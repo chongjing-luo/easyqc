@@ -145,11 +145,11 @@ def test_quick_template_items_and_fields_explain_themselves(qtbot) -> None:
         )
     extract = panel.template_combo.findData("extract")
     assert "得 sub-01（TEXTBEFORE）" in item_help_text(panel.template_combo, extract)
-    # The conditional template compares text; the help says so and points on.
+    # Numbers, scores included, are compared by size; unrated rows are "no".
     conditional = item_help_text(
         panel.template_combo, panel.template_combo.findData("conditional")
     )
-    assert "只适合文字列" in conditional and "高级公式" in conditional
+    assert "数值列按大小比较" in conditional and "还没评的条目" in conditional
     for combo in (
         panel.condition_operator_combo,
         panel.cleanup_operation_combo,

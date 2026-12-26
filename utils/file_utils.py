@@ -11,6 +11,8 @@ import os
 import shutil
 import stat
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -86,6 +88,24 @@ def _fsync_directory(path: Path) -> None:
         raise
 
 
+# Windows refuses to replace a file while any program has it open (another
+# EasyQC reading it, a virus scanner, a sync client); they do for milliseconds.
+_REPLACES_WAIT_FOR_READERS = os.name == "nt"
+_REPLACE_WAIT_SECONDS = 1.0
+
+
+def _replace_file(source: Path, target: Path) -> None:
+    deadline = time.monotonic() + _REPLACE_WAIT_SECONDS
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if not _REPLACES_WAIT_FOR_READERS or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.02)
+
+
 class UnparsableFileError(ValueError):
     """A file that could not be read as data; its path and the reason are apart.
 
@@ -134,10 +154,10 @@ class FileUtils:
             with open(file_path, 'r', encoding='utf-8') as f:
                 return f.read()
         except FileNotFoundError:
-            log_error(f"文件未找到: {file_path}", "FileUtils", show_popup=False)
+            log_error(f"File not found: {file_path}", "FileUtils", show_popup=False)
             return None
         except Exception as e:
-            log_error(f"读取文件时出错: {e}", "FileUtils", show_popup=False)
+            log_error(f"File not read: {e}", "FileUtils", show_popup=False)
             return None
 
 
@@ -157,16 +177,27 @@ class FileUtils:
                 source_file = source_dir / filename
                 target_file = target_dir / filename
                 if not source_file.exists():
-                    log_error(f"源文件不存在: {source_file}", "FileUtils", show_popup=False)
+                    log_error(f"Source file not found: {source_file}", "FileUtils", show_popup=False)
                     continue
                 shutil.copy2(source_file, target_file)
                 copied_files.append(str(target_file))
-                log_info(f"复制文件: {source_file} -> {target_file}", "FileUtils")
+                log_info(f"File copied: {source_file} -> {target_file}", "FileUtils")
 
         return copied_files
 
     @staticmethod
-    def atomic_write(file_path: str | os.PathLike[str], content: str, encoding: str = 'utf-8') -> None:
+    def atomic_write(
+        file_path: str | os.PathLike[str],
+        content: str,
+        encoding: str = 'utf-8',
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
+        """Write a whole file or nothing.
+
+        ``before_replace`` is called when the new content is complete on disk;
+        if it raises, the file stays as it was.
+        """
         path = Path(file_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temp_name = tempfile.mkstemp(
@@ -183,7 +214,9 @@ class FileUtils:
                 f.flush()
                 os.fsync(f.fileno())
             match_replacement_mode(temp_path, path)
-            os.replace(temp_path, path)
+            if before_replace is not None:
+                before_replace()
+            _replace_file(temp_path, path)
             _fsync_directory(path.parent)
         finally:
             try:
@@ -199,7 +232,8 @@ class FileUtils:
         # does not say which settings, rating, module or project list is
         # broken. Both stay ``ValueError``, which the callers catch.
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
+            # Some editors on Windows put a byte order mark first.
+            with open(file_path, 'r', encoding='utf-8-sig') as f:
                 return json.load(f)
         except json.JSONDecodeError as exc:
             raise UnparsableJsonFileError(file_path, exc) from exc
@@ -207,6 +241,12 @@ class FileUtils:
             raise UnparsableFileError(file_path, str(exc)) from exc
 
     @staticmethod
-    def safe_json_save(file_path: str | os.PathLike[str], data: Any, indent: int = 4) -> None:
+    def safe_json_save(
+        file_path: str | os.PathLike[str],
+        data: Any,
+        indent: int = 4,
+        *,
+        before_replace: Callable[[], None] | None = None,
+    ) -> None:
         content = json.dumps(data, indent=indent, ensure_ascii=False)
-        FileUtils.atomic_write(file_path, content)
+        FileUtils.atomic_write(file_path, content, before_replace=before_replace)

@@ -18,8 +18,8 @@ import zipfile
 
 import pytest
 
-from scripts import build_portable_archive as portable
-from scripts.build_native_installer import NativeInstallerError
+import build_portable_archive as portable
+from build_native_installer import NativeInstallerError
 
 VERSION = portable.read_product_version(portable.PROJECT_ROOT)
 REVISION = "a" * 40

@@ -18,7 +18,7 @@ from core.configuration_service import (
 from core.event_bus import EventType
 from core.list_generator import ListGeneratorScript
 from core.module_filter import resolve_module_filter_identities
-from core.project_service import ProjectService
+from core.project_service import ProjectDiskStateConflictError, ProjectService
 from core.table_service import TableService, TableStateConflictError
 from core.table_type_metadata import leading_zero_text_columns
 from core.table_view_service import TableViewService
@@ -236,12 +236,12 @@ def test_subject_merge_and_constant_column_collisions_fail_loud(tmp_path) -> Non
     service.replace_subjects(_subjects())
     service.set_constant("DATA_ROOT", "/data")
 
-    with pytest.raises(ConfigurationError, match="overlap"):
+    with pytest.raises(ConfigurationError, match="列重名: site"):
         service.merge_subjects(
             pd.DataFrame({"easyqcid": ["SUB001"], "site": ["changed"]}),
             mode="columns",
         )
-    with pytest.raises(ConfigurationError, match="column"):
+    with pytest.raises(ConfigurationError, match="列重名"):
         service.set_constant("site", "bad")
     with pytest.raises(ConfigurationError, match="常量"):
         service.replace_subjects(
@@ -319,7 +319,7 @@ def test_module_add_move_import_collision_and_atomic_export(tmp_path) -> None:
     assert module.scores["1"].value is None
     assert module.tags["1"].value is False
 
-    with pytest.raises(ConfigurationError, match="already exists"):
+    with pytest.raises(ConfigurationError, match="模块已存在: "):
         service.import_module_payload(imported)
 
     output = tmp_path / "exports" / "module.json"
@@ -333,7 +333,7 @@ def test_create_module_rejects_duplicate_name_case_insensitively(tmp_path) -> No
     service, _ = _service(tmp_path)
     service.add_module("AnatQC", "Anatomical QC")
 
-    with pytest.raises(ConfigurationError, match="Module already exists: anatqc"):
+    with pytest.raises(ConfigurationError, match="模块已存在: anatqc"):
         service.create_module(QCModule(name="anatqc", label="Same module"))
     assert [module.name for module in service.modules()].count("AnatQC") == 1
 
@@ -387,9 +387,43 @@ def test_additive_write_after_heal_still_rejects_external_duplicate(
     service, _ = _service(tmp_path)
     _external_service(tmp_path).add_module("Dup", "Duplicated")
 
-    with pytest.raises(ConfigurationError, match="Module already exists: Dup"):
+    with pytest.raises(ConfigurationError, match="模块已存在: Dup"):
         service.add_module("Dup", "Duplicated")
     assert [m.name for m in service.modules()].count("Dup") == 1
+
+
+def test_moving_a_constant_changes_only_the_order(tmp_path) -> None:
+    service, _ = _service(tmp_path)
+    for name in ("a", "b", "c", "d"):
+        service.add_constant(name, f"/{name}")
+    service.update_constant("b", "b", "{d}/b")
+    values = service.constant_values()
+
+    assert service.move_constant("d", 0)
+    assert list(service.constants()) == ["d", "a", "b", "c"]
+    assert service.move_constant("d", 2)
+    assert service.move_constant("a", 99)
+    assert list(service.constants()) == ["b", "d", "c", "a"]
+    assert not service.move_constant("b", 0)
+    assert service.constant_values() == values
+
+    # Another start of EasyQC reads the same order; renaming keeps it.
+    assert list(_external_service(tmp_path).constants()) == ["b", "d", "c", "a"]
+    service.update_constant("d", "z", "/d")
+    assert list(service.constants()) == ["b", "z", "c", "a"]
+    with pytest.raises(ConfigurationError, match="gone"):
+        service.move_constant("gone", 0)
+
+
+def test_moving_a_constant_never_overwrites_a_change_made_elsewhere(tmp_path) -> None:
+    service, _ = _service(tmp_path)
+    service.add_constant("a", "/a")
+    service.add_constant("b", "/b")
+    _external_service(tmp_path).update_constant("a", "a", "/changed")
+
+    with pytest.raises(ProjectDiskStateConflictError):
+        service.move_constant("b", 0)
+    assert _external_service(tmp_path).constants() == {"a": "/changed", "b": "/b"}
 
 
 def test_add_constant_after_heal_still_rejects_external_duplicate(
@@ -398,7 +432,7 @@ def test_add_constant_after_heal_still_rejects_external_duplicate(
     service, _ = _service(tmp_path)
     _external_service(tmp_path).add_constant("TAKEN", "1")
 
-    with pytest.raises(ConfigurationError, match="Constant already exists"):
+    with pytest.raises(ConfigurationError, match="常量已存在"):
         service.add_constant("TAKEN", "2")
     assert service.constants() == {"TAKEN": "1"}
 
@@ -733,8 +767,12 @@ def test_file_import_draft_without_leading_zero_tokens_reads_as_before(
 
     draft = service.draft_from_file(source)
 
-    # Column by column the same types and values as plain pandas inference.
-    pd.testing.assert_frame_equal(draft, _plain_read(source))
+    # Column by column the same types and values as plain pandas inference,
+    # except that integers with a blank among them stay integers.
+    expected = _plain_read(source)
+    assert expected["blank_age"].dtype == "float64"
+    expected["blank_age"] = expected["blank_age"].astype("Int64")
+    pd.testing.assert_frame_equal(draft, expected)
     assert draft["age"].dtype == "int64"
     # pandas keeps a column it cannot convert whole as text, zeros included.
     assert draft["mixed"].tolist() == ["1", "007", "x"]
@@ -1176,7 +1214,7 @@ def test_list_import_merge_columns_and_append_rows_use_exact_validated_easyqcid(
             "columns",
             "重复",
         ),
-        (pd.DataFrame({"easyqcid": ["SUB001"], "site": ["changed"]}), "columns", "overlap"),
+        (pd.DataFrame({"easyqcid": ["SUB001"], "site": ["changed"]}), "columns", "列重名: site"),
         (pd.DataFrame({"easyqcid": ["SUB001"], "other": ["X"]}), "rows", "重复"),
     ],
 )
@@ -2214,7 +2252,7 @@ def test_module_save_allows_shell_separators_after_acknowledgement(tmp_path) -> 
 
 _DIRECT_SHELL_WARNING = (
     "直接执行不支持 Shell 分隔符 「;」：多命令请改用 MULTICMD 与 ;| 分隔，"
-    "或切换为 Shell 解释器（该字符放入引号内可作普通字符）"
+    "或改用 Shell 或批处理执行（该字符放入引号内可作普通字符）"
 )
 
 
@@ -2363,6 +2401,8 @@ def test_read_module_file_reads_without_importing(tmp_path) -> None:
         "[]",
         '"text"',
         "not json; at all",
+        '{"constants": {}}',
+        '{"module": {"label": "no name"}}',
     ],
 )
 def test_read_module_file_reports_malformed_files_as_import_does(
@@ -2382,8 +2422,21 @@ def test_read_module_file_reports_malformed_files_as_import_does(
     assert type(import_info.value) is type(read_info.value)
     assert str(import_info.value) == str(read_info.value)
     assert [item.to_legacy_dict() for item in service.modules()] == before
-    if content.startswith("["):
-        assert str(read_info.value) == "Module file must contain one object"
+    if content.startswith(("[", "{")):
+        assert str(read_info.value) == "这个文件不是模块文件"
+
+
+def test_a_file_from_the_modules_folder_of_a_project_can_be_imported(tmp_path) -> None:
+    service, _ = _service(tmp_path)
+    stored = next((tmp_path / "easyqc_SAMPLE" / "modules").glob("*.json"))
+    record = json.loads(stored.read_text(encoding="utf-8"))
+    record["module"]["name"] = "FromFolder"
+    source = tmp_path / "FromFolder.json"
+    source.write_text(json.dumps(record), encoding="utf-8")
+
+    service.import_module_file(source)
+
+    assert [item.name for item in service.modules()] == ["example", "FromFolder"]
 
 
 def test_subjects_reject_dotted_column_names(tmp_path) -> None:
@@ -2582,7 +2635,7 @@ def _t29_expected(suffix: str) -> pd.DataFrame:
             # M-15: a number column holding a zero-padded integer is text, whole.
             "代码": ["0055", "007", "3"],
             "备注": [nan, "x", "y"],
-            "年龄": [29.0, nan, 31.0],
+            "年龄": pd.array([29, None, 31], dtype="Int64"),  # a blank keeps it integer
         }
     )
 
@@ -2770,3 +2823,35 @@ def test_save_module_filter_reads_associated_columns_from_the_module_table(
             _filter_expression("nowhere", "==", "x"),
             filter_subjects=module_table,
         )
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".tsv", ".xlsx"])
+def test_an_integer_column_with_blank_cells_stays_integer_in_a_command(tmp_path, suffix) -> None:
+    """``run`` 1, blank, 3 was read as 1.0 and a viewer asked for ``run-1.0``."""
+
+    service, projects = _service(tmp_path)
+    table = pd.DataFrame({
+        "easyqcid": ["a", "b", "c"], "run": pd.array([1, None, 3], dtype="Int64"),
+        "fd": [0.5, None, 2.0],
+    })
+    source = tmp_path / f"list{suffix}"
+    if suffix == ".xlsx":
+        table.to_excel(source, index=False)
+    else:
+        table.to_csv(source, index=False, sep="\t" if suffix == ".tsv" else ",")
+
+    draft = service.draft_from_file(source)
+    assert [str(value) for value in draft["run"].dropna()] == ["1", "3"]
+    assert draft["fd"].dtype == "float64"
+    service.replace_subjects(draft, notify=False)
+    saved = service.subjects()
+    assert [str(value) for value in saved["run"].dropna()] == ["1", "3"]
+    stored = projects.current_project.table_dir / "easyqc_all.csv"
+    assert stored.read_text(encoding="utf-8").splitlines()[1] == "a,1,0.5"
+
+
+def test_decimals_written_in_a_file_stay_as_written(tmp_path) -> None:
+    source = tmp_path / "list.csv"
+    source.write_text("easyqcid,res\na,1.0\nb,\nc,2.0\n", encoding="utf-8")
+    draft = _service(tmp_path)[0].draft_from_file(source)
+    assert [str(value) for value in draft["res"].dropna()] == ["1.0", "2.0"]

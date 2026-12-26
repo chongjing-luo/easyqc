@@ -21,9 +21,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.constant_values import resolve_constants
 from core.journal_service import JournalService
+from core.module_order import module_order
 from core.module_repository import ModuleRecord, ModuleRepository
 from core.project_service import ProjectService
+from core.result_association import missing_list_columns, parse_association_rules
 from core.table_service import TableService
 from core.table_view_service import filter_condition_columns
 from models.project import Project
@@ -268,14 +271,19 @@ def _companion_files(table_dir: Path, file_name: str) -> tuple[Path, ...]:
 
 
 def _filter_columns(module: Mapping[str, Any]) -> tuple[str, ...]:
+    """Columns the module's list is chosen and sorted by."""
+
+    try:
+        columns = list(module_order(module).columns() or ())
+    except ValueError:
+        columns = []
     payload = module.get("qc_filter")
     if payload is None:
-        return ()
+        return tuple(columns)
     try:
         expression = filter_expression_from_json_object(payload)
     except Exception:
-        return ()
-    columns: list[str] = []
+        return tuple(columns)
     for group in expression.groups:
         if not isinstance(group, FilterGroup):
             continue
@@ -286,6 +294,15 @@ def _filter_columns(module: Mapping[str, Any]) -> tuple[str, ...]:
                 if isinstance(column, str) and column and column not in columns:
                     columns.append(column)
     return tuple(columns)
+
+
+def _association_rules(settings: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The result links a clone would copy; unreadable ones are not reported here."""
+
+    try:
+        return parse_association_rules(settings.get("result_associations") or [])
+    except (TypeError, ValueError):
+        return ()
 
 
 def _looks_like_absolute_path(value: Any) -> bool:
@@ -506,7 +523,21 @@ class ProjectCloneService:
                             {"module": module.name, "columns": ", ".join(missing)},
                         )
                     )
-        for constant_name, value in options.constants.items():
+        if options.copy_other_settings:
+            for rule in _association_rules(summary.other_settings):
+                if not rule.enabled:
+                    continue
+                missing = missing_list_columns(rule, available_columns | {"easyqcid"})
+                if missing:
+                    warnings.append(
+                        CloneIssue(
+                            "association_columns_missing",
+                            {"name": rule.name, "columns": ", ".join(missing)},
+                        )
+                    )
+        for constant_name, value in resolve_constants(options.constants, target).items():
+            if constant_name not in options.constants:
+                continue
             if _looks_like_absolute_path(value) and not Path(str(value).strip()).exists():
                 warnings.append(
                     CloneIssue(
@@ -631,6 +662,7 @@ class ProjectCloneService:
             if not options.keep_module_filters:
                 module["qc_filter"] = None
                 module["select_filter"] = None
+                module.pop("qc_order", None)
             modules[str(position)] = module
         repository = ModuleRepository(staging / "modules", scope="project")
         published = repository.initialize_settings(modules)

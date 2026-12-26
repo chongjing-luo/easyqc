@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -10,11 +11,10 @@ from typing import Any
 
 import pandas as pd
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QAction, QCloseEvent, QFont, QKeySequence
+from PySide6.QtGui import QAction, QCloseEvent, QFont, QFontMetrics, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from core.app_services import AppServices
 from core.code_executor import CodeExecutor
+from core.column_types import score_column_options
 from core.configuration_service import ConfigurationSnapshot
 from core.event_bus import Event, EventType
 from core.python_table_session import PythonTableRules
@@ -41,16 +42,21 @@ from core.project_context_service import (
     ProjectContextSnapshot,
 )
 from core.qc_workflow_service import QcWorkflowService
+from core.result_column import ResultColumn
 from core.table_export_service import ExportReceipt
 from core.table_view_service import TableViewService
+from core.template_service import TemplateServiceError
 from gui_qt.detachable_pages import NavigationDetachDelegate, PageDetacher
 from gui_qt.independent_windows import show_window
 from gui_qt.cross_project_settings_page import QtCrossProjectSettingsPage
 from gui_qt.command_output_panel import CommandFailureWatcher
 from gui_qt.code_templates import COLUMN_CODE_KIND, CodeTemplates
 from gui_qt.journal_window import JOURNAL_AUTHOR_KEY, QtJournalWindow
+from gui_qt.manual_window import QtManualWindow
+from gui_qt.derived_column_dialog import ResultsTarget
 from gui_qt.python_column_page import PythonTabConfig, python_change_summary as _python_summary
-from gui_qt.icons import brand_pixmap, glyph_icon, glyph_pixmap
+from gui_qt.brand import brand_pixmap
+from gui_qt.icons import glyph_icon, glyph_pixmap
 from gui_qt.i18n import (
     LanguageController,
     get_or_create_language_controller,
@@ -67,6 +73,8 @@ from gui_qt.qc_preferences import (
 from gui_qt.project_config_workspace import QtProjectConfigWorkspace
 from gui_qt.qc_results_page import QtQcResultsPage
 from gui_qt.qc_workspace import QtQcControllerWindow, QtQcWorkspace
+from gui_qt.rating_history_dialog import QtRatingHistoryDialog
+from gui_qt.table_view_memory import QC_LIST, RESULTS, SavedTableView, TableViewMemory
 from gui_qt.table_workspace import QtTableWorkspace
 from gui_qt.task_runner import RevisionedTaskController
 from gui_qt.theme import (
@@ -74,14 +82,19 @@ from gui_qt.theme import (
     CONTROL_SPACING,
     NAVIGATION_ROW_HEIGHT,
     PALETTE,
+    TABLE_PAGE_MARGINS,
     tool_icon,
 )
 from models.derived_formula import DerivedColumnFormula
+from models.qcmodule import module_software
 from models.qc_row_context import (
     QcModuleMenuEntry,
     QcRecordMenuEntry,
     QcRowContext,
 )
+from models.table_view_state import TableViewState
+from utils.logger import log_warning
+from utils.record_text import english_text
 
 
 @dataclass
@@ -100,12 +113,13 @@ class _QcFilterTransaction:
     module_name: str
     # True/False force the choice; None opens the viewer when the module
     # defines a viewer command and the user's setting allows it (plain
-    # "Start QC", Patterns R2-10a).
+    # "Start QC").
     launch_viewer: bool | None = False
 
 
 
-PROJECT_NAVIGATION_LINE_GAP = 5
+PROJECT_NAVIGATION_LINE_GAP = 3
+BRAND_MARK_SIZE = 32  # as high as the button beside it
 
 class QtMainWindow(QMainWindow):
     """Own one accepted project context and at most one live QC workflow."""
@@ -139,10 +153,11 @@ class QtMainWindow(QMainWindow):
         "clipboard-check",
     )
     NAVIGATION_ICON_SIZE = 18
-    NAVIGATION_ICON_GAP = 6
-    EXPANDED_NAVIGATION_MIN_WIDTH = 220
+    NAVIGATION_ICON_GAP = 8
+    EXPANDED_NAVIGATION_MIN_WIDTH = 208
     EXPANDED_NAVIGATION_MAX_WIDTH = 272
     COLLAPSED_NAVIGATION_WIDTH = 48
+    NAVIGATION_MARGINS = (12, 16, 12, 12)
 
     def __init__(
         self,
@@ -160,7 +175,9 @@ class QtMainWindow(QMainWindow):
         self.services = services
         self.language = language or get_or_create_language_controller()
         self.settings = settings if settings is not None else QSettings()
+        self.table_view_memory = TableViewMemory(self.settings)
         self.journal_window: QtJournalWindow | None = None
+        self.manual_window: QtManualWindow | None = None
         stored_author = self.settings.value(JOURNAL_AUTHOR_KEY, "")
         services.journal_service.author = (
             stored_author if isinstance(stored_author, str) else ""
@@ -183,6 +200,7 @@ class QtMainWindow(QMainWindow):
         # debugger when such a command fails; debug windows per module.
         self.row_command_watcher: CommandFailureWatcher | None = None
         self.shared_debug_dialogs: dict[str, object] = {}
+        self.rating_history_dialog: QtRatingHistoryDialog | None = None
         self._row_command_request: tuple[str, str, str] | None = None
         self.row_command_controller = RevisionedTaskController(self)
         self.row_command_controller.resultReady.connect(self._row_command_finished)
@@ -197,6 +215,7 @@ class QtMainWindow(QMainWindow):
         # project task is running, or a QC window is opening its viewer): it is
         # run when it can, instead of leaving the pages on stale content.
         self._facts_refresh_owed = False
+        self._rating_refresh_owed = False
         self._facts_refresh_retry = QTimer(self)
         self._facts_refresh_retry.setSingleShot(True)
         self._facts_refresh_retry.setInterval(200)
@@ -298,17 +317,17 @@ class QtMainWindow(QMainWindow):
         self.navigation_panel = QWidget(central)
         self.navigation_panel.setObjectName("primaryNavigationPanel")
         self.navigation_layout = QVBoxLayout(self.navigation_panel)
-        self.navigation_layout.setContentsMargins(16, 16, 16, 16)
-        self.navigation_layout.setSpacing(12)
+        self.navigation_layout.setContentsMargins(*self.NAVIGATION_MARGINS)
+        self.navigation_layout.setSpacing(14)
         self.navigation_header = QWidget(self.navigation_panel)
         self.navigation_header.setObjectName("navigationHeader")
         navigation_header_layout = QHBoxLayout(self.navigation_header)
-        navigation_header_layout.setContentsMargins(0, 0, 0, 0)
-        navigation_header_layout.setSpacing(10)
+        navigation_header_layout.setContentsMargins(4, 0, 0, 0)
+        navigation_header_layout.setSpacing(9)
         self.brand_mark_label = QLabel(self.navigation_header)
         self.brand_mark_label.setObjectName("brandMark")
-        self.brand_mark_label.setFixedSize(28, 28)
-        self.brand_mark_label.setPixmap(brand_pixmap(28))
+        self.brand_mark_label.setFixedSize(BRAND_MARK_SIZE, BRAND_MARK_SIZE)
+        self.brand_mark_label.setPixmap(brand_pixmap(BRAND_MARK_SIZE, tile=False))
         navigation_header_layout.addWidget(self.brand_mark_label)
         self.product_name_label = QLabel("EasyQC", self.navigation_header)
         self.product_name_label.setObjectName("productName")
@@ -329,12 +348,6 @@ class QtMainWindow(QMainWindow):
             0,
             Qt.AlignTop,
         )
-        self.product_tagline_label = QLabel(
-            "质控工作台",
-            self.navigation_panel,
-        )
-        self.product_tagline_label.setObjectName("productTagline")
-        self.navigation_layout.addWidget(self.product_tagline_label)
         self.navigation = QListWidget(self.navigation_panel)
         self.navigation.setObjectName("primaryNavigation")
         self.navigation.setAccessibleName("EasyQC 功能导航")
@@ -373,8 +386,8 @@ class QtMainWindow(QMainWindow):
         project_navigation_row = QHBoxLayout(self.project_navigation_content)
         # The item padding (theme) already leaves room for the row's
         # "own window" button on the right.
-        project_navigation_row.setContentsMargins(6, 2, 8, 2)
-        project_navigation_row.setSpacing(11)
+        project_navigation_row.setContentsMargins(3, 0, 0, 0)
+        project_navigation_row.setSpacing(self.NAVIGATION_ICON_GAP + 5)
         self.project_navigation_icon = QLabel(self.project_navigation_content)
         self.project_navigation_icon.setObjectName("navigationIcon")
         self.project_navigation_icon.setFixedSize(
@@ -412,8 +425,8 @@ class QtMainWindow(QMainWindow):
         self.settings_bar = QWidget(self.navigation_panel)
         self.settings_bar.setObjectName("settingsBar")
         settings_layout = QVBoxLayout(self.settings_bar)
-        settings_layout.setContentsMargins(0, 12, 0, 0)
-        settings_layout.setSpacing(CONTROL_SPACING)
+        settings_layout.setContentsMargins(0, 10, 0, 0)
+        settings_layout.setSpacing(2)
         self.journal_button = QPushButton("", self.settings_bar)
         self.journal_button.setObjectName("journalButton")
         self.journal_button.setIcon(self._navigation_icon("journal"))
@@ -422,6 +435,20 @@ class QtMainWindow(QMainWindow):
         )
         self.journal_button.clicked.connect(lambda _checked=False: self.open_journal())
         settings_layout.addWidget(self.journal_button)
+        self.manual_button = QPushButton("", self.settings_bar)
+        self.manual_button.setObjectName("manualButton")
+        self.manual_button.setIcon(self._navigation_icon("book"))
+        self.manual_button.setIconSize(
+            QSize(self.NAVIGATION_ICON_SIZE, self.NAVIGATION_ICON_SIZE)
+        )
+        self.manual_button.clicked.connect(lambda _checked=False: self.open_manual())
+        settings_layout.addWidget(self.manual_button)
+        self.manual_action = QAction(self)
+        self.manual_action.setShortcut(QKeySequence(Qt.Key.Key_F1))
+        self.manual_action.triggered.connect(
+            lambda _checked=False: self.open_manual()
+        )
+        self.addAction(self.manual_action)
         self.settings_button = QPushButton("设置", self.settings_bar)
         self.settings_button.setObjectName("settingsButton")
         self.settings_button.setCheckable(True)
@@ -450,9 +477,7 @@ class QtMainWindow(QMainWindow):
         self.navigation_panel.setMinimumWidth(
             self.EXPANDED_NAVIGATION_MIN_WIDTH
         )
-        self.navigation_panel.setMaximumWidth(
-            self.EXPANDED_NAVIGATION_MAX_WIDTH
-        )
+        self.navigation_panel.setMaximumWidth(self._expanded_navigation_width())
         layout.addWidget(self.navigation_panel)
 
         self.workspace_stack = QStackedWidget(central)
@@ -478,7 +503,6 @@ class QtMainWindow(QMainWindow):
             QSizePolicy.Ignored,
             QSizePolicy.Preferred,
         )
-        project_layout.addWidget(self.shell_status_label)
         self.shell_error_label = QLabel("", self.project_page)
         self.shell_error_label.setObjectName("shellError")
         self.shell_error_label.setProperty("role", "error")
@@ -503,6 +527,10 @@ class QtMainWindow(QMainWindow):
             self._set_module_config_filter_busy
         )
         project_layout.addWidget(self.config_workspace, 1)
+        self.config_workspace.project_overview.moduleActivated.connect(
+            self._show_module_settings
+        )
+        project_layout.addWidget(self.shell_status_label)
         self.project_combo = self.config_workspace.project_combo
 
         # Reuse the already tested configuration sections as direct pages while
@@ -527,7 +555,7 @@ class QtMainWindow(QMainWindow):
             CONTENT_MARGIN,
             CONTENT_MARGIN,
         )
-        constants_layout.addWidget(self.config_workspace.constants_tab)
+        constants_layout.addWidget(self.config_workspace.constants_tab, 1)
         self.config_workspace.constants_tab.show()
 
         self.qc_list_import_page = QWidget(self.workspace_stack)
@@ -547,14 +575,15 @@ class QtMainWindow(QMainWindow):
         self.qc_list_import_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.qc_list_import_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.qc_list_import_scroll.setWidget(self.config_workspace.subjects_tab)
-        variables_layout.addWidget(self.qc_list_import_scroll)
+        variables_layout.addWidget(self.qc_list_import_scroll, 1)
         self.config_workspace.subjects_tab.show()
         self.variables_page = self.qc_list_import_page
 
         self.pre_qc_list_page = QWidget(self.workspace_stack)
         self.pre_qc_list_page.setObjectName("preQcListPage")
         table_layout = QVBoxLayout(self.pre_qc_list_page)
-        table_layout.setContentsMargins(12, 12, 12, 12)
+        table_layout.setContentsMargins(*TABLE_PAGE_MARGINS)
+        table_layout.setSpacing(CONTROL_SPACING)
         self.shell_empty_label = QLabel(
             "尚未打开项目，请在“项目管理”中创建或导入项目。",
             self.pre_qc_list_page,
@@ -595,7 +624,7 @@ class QtMainWindow(QMainWindow):
             rater_assignment_callback=(
                 None if self._injected_preview else self._assign_raters
             ),
-            rename_source_columns=lambda: tuple(self.current_context.subjects.columns),
+            list_columns=lambda: tuple(self.current_context.subjects.columns),
             on_data_mutation_committed=(
                 None
                 if self._injected_preview
@@ -629,7 +658,7 @@ class QtMainWindow(QMainWindow):
             CONTENT_MARGIN,
             CONTENT_MARGIN,
         )
-        modules_layout.addWidget(self.config_workspace.modules_tab)
+        modules_layout.addWidget(self.config_workspace.modules_tab, 1)
         self.config_workspace.modules_tab.show()
         self.module_combo = QComboBox(self.modules_page)
         self.module_combo.setObjectName("internalModuleSelector")
@@ -643,22 +672,29 @@ class QtMainWindow(QMainWindow):
             derive_column_callback=(
                 None
                 if self._injected_preview
-                else self._persist_derived_subject_column
+                else partial(self._persist_derived_subject_column, from_results=True)
             ),
             derive_preview_source=(
                 None
                 if self._injected_preview
-                else self._derived_subject_preview
+                else self.services.result_column_service.frame
             ),
             on_derived_column_committed=(
                 None
                 if self._injected_preview
                 else self._derived_subject_column_committed
             ),
+            list_columns=lambda: tuple(self.current_context.subjects.columns),
+            column_service=(
+                None if self._injected_preview else self.services.result_column_service
+            ),
             language=self.language,
             parent=self.workspace_stack,
         )
         self.results_workspace = self.results_page.table_workspace
+        self.table_workspace.viewChanged.connect(self._remember_table_views)
+        self.results_workspace.viewChanged.connect(self._remember_table_views)
+        self.results_page.mode_action.triggered.connect(self._remember_table_views)
         if not self._injected_preview:
             self.table_workspace.export_recorder = self._recorder_for_export(
                 lambda: "QC list"
@@ -676,6 +712,13 @@ class QtMainWindow(QMainWindow):
         self.results_workspace.deriveBusyChanged.connect(
             lambda _busy: self._update_context_controls()
         )
+        self.results_page.columnsBusyChanged.connect(
+            lambda _busy: self._update_context_controls()
+        )
+        if not self._injected_preview:
+            self.results_page.columnsChanged.connect(
+                self.services.configuration_service.publish_subjects_changed
+            )
 
         self.cross_project_settings_page = QtCrossProjectSettingsPage(
             self.services.template_service,
@@ -790,6 +833,13 @@ class QtMainWindow(QMainWindow):
             0,
             Qt.AlignHCenter,
         )
+        self.navigation_rail_manual_button = self._navigation_rail_button("book")
+        self.navigation_rail_manual_button.setCheckable(False)
+        self.navigation_rail_group.removeButton(self.navigation_rail_manual_button)
+        self.navigation_rail_manual_button.clicked.connect(
+            lambda _checked=False: self.open_manual()
+        )
+        rail_layout.addWidget(self.navigation_rail_manual_button, 0, Qt.AlignHCenter)
         self.navigation_rail_settings_button = self._navigation_rail_button("sliders")
         self.navigation_rail_settings_button.clicked.connect(
             self._open_cross_project_settings
@@ -860,6 +910,14 @@ class QtMainWindow(QMainWindow):
         window.present()
         return window
 
+    def open_manual(self) -> QtManualWindow:
+        """Show the documentation in its own window; one window is reused."""
+
+        if self.manual_window is None:
+            self.manual_window = QtManualWindow(language=self.language)
+        self.manual_window.present()
+        return self.manual_window
+
     def write_journal_about(self, identities=(), *, module: str = "") -> QtJournalWindow:
         """Open the journal with a new entry about the given items."""
 
@@ -871,10 +929,7 @@ class QtMainWindow(QMainWindow):
     def _open_cross_project_settings(self) -> None:
         # Opening the settings refreshes the template library, which would
         # drop unsaved template edits.
-        if not self.cross_project_settings_page.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并刷新设置页？",
-            self,
-        ):
+        if not self.cross_project_settings_page.confirm_leaving_module_template_edits():
             return
         self.navigation.blockSignals(True)
         self.navigation.setCurrentRow(-1)
@@ -896,12 +951,12 @@ class QtMainWindow(QMainWindow):
         self._raise_detached_page(row)
 
     def _confirm_leaving_cross_project_settings(self) -> bool:
-        """Before another page replaces the settings page: drop its unsaved
-        template edits, or stay on the settings page.
+        """Before another page replaces the settings page: save or drop its
+        unsaved template edits, or stay on the settings page.
 
         Returns True when the page may change (the settings page is not the
-        one shown, nothing unsaved, or the edits are dropped) and False when
-        the person keeps editing.
+        one shown, nothing unsaved, or the edits are saved or dropped) and
+        False when the person keeps editing or the save failed.
         """
 
         if self.workspace_stack.currentIndex() != self.cross_project_settings_page_index:
@@ -909,10 +964,7 @@ class QtMainWindow(QMainWindow):
         page = self.cross_project_settings_page
         if not page.has_unsaved_module_template_edits():
             return True
-        if not page.confirm_discard_module_template_edits(
-            "放弃当前未保存的模板修改并离开设置页？",
-            self,
-        ):
+        if not page.confirm_leaving_module_template_edits():
             return False
         page.discard_module_template_edits()
         return True
@@ -923,6 +975,13 @@ class QtMainWindow(QMainWindow):
         self.navigation.blockSignals(False)
 
     # ---- pages in their own windows ----------------------------------------
+
+    @Slot(str)
+    def _show_module_settings(self, module_name: str) -> None:
+        """Go from a module of the project overview to its settings."""
+
+        self._show_navigation_row(self.modules_page_index)
+        self.config_workspace.select_module(module_name)
 
     def _show_navigation_row(self, row: int) -> None:
         self.navigation.setCurrentRow(row)
@@ -968,13 +1027,15 @@ class QtMainWindow(QMainWindow):
             COLUMN_CODE_KIND,
         )
 
-    def _master_python_tab(self) -> PythonTabConfig:
+    def _list_python_tab(self, *, from_results: bool) -> PythonTabConfig:
+        """Python that writes to the list, opened on the list or the results page."""
+
         context = self.services.project_context_service
         config = self.services.configuration_service
-        workspace = self.table_workspace
+        workspace = self.results_workspace if from_results else self.table_workspace
 
         def source():
-            frame, readonly, revision = context.python_master_source()
+            frame, readonly, revision = context.python_master_source(from_results=from_results)
             return frame, PythonTableRules.master(readonly), revision
 
         def apply(result, code: str, revision):
@@ -1006,38 +1067,59 @@ class QtMainWindow(QMainWindow):
             source=source,
             apply=apply,
             on_applied=on_applied,
-            constants=config.constants,
+            constants=config.constant_values,
             templates=self._column_code_templates(),
         )
 
-    def _results_python_tab(self) -> PythonTabConfig:
-        page = self.results_page
-        frame, version = page.wide_frame()
+    def _results_target(self, editing: ResultColumn | None) -> ResultsTarget:
+        """A new column that stays in the results table, or a change to one."""
+
+        service = self.services.result_column_service
+        config = self.services.configuration_service
+        workspace = self.results_workspace
 
         def source():
-            return frame, PythonTableRules.results(), version
+            frame = service.frame(editing)
+            return frame, PythonTableRules.results(), frame
 
-        def apply(result, code: str, token):
-            return result.frame, result.changes.added, token, code
-
-        def on_applied(payload) -> None:
-            new_frame, added, token, code = payload
-            page.add_python_columns(new_frame, added, token, code)
-            sep = self.language.list_separator()
-            page.table_workspace.derive_status_label.setText(
-                self.language.tr("python.applied.results", columns=sep.join(added))
+        def on_applied(names) -> None:
+            shown = self.language.list_separator().join(names)
+            workspace.derive_status_label.setText(
+                self.language.tr("python.applied.results", columns=shown)
             )
-            if added:
-                page.table_workspace.reveal_column(str(added[0]))
+            workspace.reveal_column(str(names[0]))
+            config.publish_subjects_changed()
 
-        return PythonTabConfig(
-            target="results",
-            source=source,
-            apply=apply,
-            on_applied=on_applied,
-            constants=self.services.configuration_service.constants,
-            columns=frame.columns,
-            templates=self._column_code_templates(),
+        return ResultsTarget(
+            save_formula=lambda request, rows: service.save_formula(
+                request, rows=rows, replacing=editing
+            ),
+            python=PythonTabConfig(
+                target="results",
+                source=source,
+                apply=lambda result, _code, frame: service.save_python(
+                    result, frame, replacing=editing
+                ),
+                on_applied=on_applied,
+                constants=config.constant_values,
+                templates=self._column_code_templates(),
+            ),
+            editing=editing,
+        )
+
+    def _expanded_navigation_width(self) -> int:
+        """As wide as the longest entry needs, within the two limits."""
+
+        font = QFont(self.navigation.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        text = max(metrics.horizontalAdvance(label) for label in self._navigation_labels())
+        # Beside the text: panel margins, icon and gap, the item's padding with
+        # its "own window" button.
+        width = text + 116
+        return max(
+            self.EXPANDED_NAVIGATION_MIN_WIDTH,
+            min(self.EXPANDED_NAVIGATION_MAX_WIDTH, width),
         )
 
     @Slot()
@@ -1052,7 +1134,6 @@ class QtMainWindow(QMainWindow):
         for widget in (
             self.brand_mark_label,
             self.product_name_label,
-            self.product_tagline_label,
             self.navigation,
             self.settings_bar,
         ):
@@ -1068,10 +1149,8 @@ class QtMainWindow(QMainWindow):
                 self.COLLAPSED_NAVIGATION_WIDTH
             )
         else:
-            self.navigation_layout.setContentsMargins(16, 16, 16, 16)
-            self.navigation_panel.setMaximumWidth(
-                self.EXPANDED_NAVIGATION_MAX_WIDTH
-            )
+            self.navigation_layout.setContentsMargins(*self.NAVIGATION_MARGINS)
+            self.navigation_panel.setMaximumWidth(self._expanded_navigation_width())
             self.navigation_panel.setMinimumWidth(
                 self.EXPANDED_NAVIGATION_MIN_WIDTH
             )
@@ -1100,11 +1179,6 @@ class QtMainWindow(QMainWindow):
     def retranslate_ui(self, _language: str | None = None) -> None:
         """Refresh presentation strings without reconstructing active state."""
 
-        self.product_tagline_label.setText(
-            "质控工作台"
-            if self.language.language == "zh_CN"
-            else "QC WORKSPACE"
-        )
         self.setAccessibleName(
             "EasyQC 表格预览"
             if self._injected_preview and self.language.language == "zh_CN"
@@ -1127,6 +1201,8 @@ class QtMainWindow(QMainWindow):
             else ""
         )
         self._set_project_navigation_context(project_name)
+        if not self.navigation_collapsed:
+            self.navigation_panel.setMaximumWidth(self._expanded_navigation_width())
         self.settings_button.setText(self.language.tr("settings.button"))
         settings_description = self.language.tr("settings.open_action")
         self.settings_button.setAccessibleName(settings_description)
@@ -1143,6 +1219,12 @@ class QtMainWindow(QMainWindow):
         self.journal_button.setAccessibleName(journal_description)
         self.navigation_rail_journal_button.setToolTip(journal_description)
         self.navigation_rail_journal_button.setAccessibleName(journal_description)
+        manual_description = self.language.tr("manual.open.tooltip")
+        self.manual_button.setText(self.language.tr("manual.open"))
+        self.manual_button.setToolTip(manual_description)
+        self.manual_button.setAccessibleName(manual_description)
+        self.navigation_rail_manual_button.setToolTip(manual_description)
+        self.navigation_rail_manual_button.setAccessibleName(manual_description)
         self._update_navigation_toggle_presentation()
         self.table_workspace.retranslate_ui()
         self.results_workspace.retranslate_ui()
@@ -1254,6 +1336,8 @@ class QtMainWindow(QMainWindow):
             # Everything is read anew: a refresh a project event asked for is
             # no longer owed.
             self._facts_refresh_owed = False
+        # Every one of these tasks reads the ratings.
+        self._rating_refresh_owed = False
         self._context_revision += 1
         self._pending_context = (self._context_revision, operation, preserve_qc)
         self._set_error("")
@@ -1318,6 +1402,24 @@ class QtMainWindow(QMainWindow):
         if name and name != self.current_context.project_name:
             self.load_project(str(name))
 
+    def _remember_software(self, snapshot: ProjectContextSnapshot) -> None:
+        """Offer the versions this project's modules state in every project.
+
+        Only a list to choose from: a file that cannot be written costs
+        nothing but the choice, so it is logged and the project opens.
+        """
+
+        stated = [item for module in snapshot.modules for item in module_software(module)]
+        if not stated:
+            return
+        try:
+            self.services.template_service.add_software_versions(stated, found=True)
+        except (OSError, TemplateServiceError) as exc:
+            log_warning(
+                f"Software versions were not added to the list: {english_text(exc)}",
+                "QtMainWindow",
+            )
+
     @Slot(int, object)
     def _handle_context_result(self, revision: int, result: object) -> None:
         pending = self._pending_context
@@ -1339,6 +1441,7 @@ class QtMainWindow(QMainWindow):
             else:
                 raise TypeError("Project materialization returned an invalid context")
             self._apply_context(snapshot, preserve_qc=preserve_qc)
+            self._remember_software(snapshot)
         except Exception as exc:
             self._pending_context = None
             self._queued_qc_start = None
@@ -1381,6 +1484,37 @@ class QtMainWindow(QMainWindow):
         if initial_operation:
             self._finish_initialization(True)
         self.language.localize_widget_tree(self)
+        if snapshot.missing_modules:
+            # After this slot, when the window can take the refresh that follows.
+            QTimer.singleShot(0, self._ask_about_missing_modules)
+
+    def _ask_about_missing_modules(self) -> None:
+        """Restore modules whose files are gone, or take them off the project.
+
+        Asked before anything can be saved: the next save would replace the
+        copy in the settings file, which is the last one.
+        """
+
+        names = self.current_context.missing_modules
+        if self._closing or not names:
+            return
+        answer = QMessageBox.question(
+            self,
+            translate_ui_text("模块文件不见了"),
+            translate_ui_text(f"这些模块的文件不见了：{'、'.join(names)}。")
+            + "\n"
+            + translate_ui_text(
+                "设置里还留着一份，要恢复吗？选“否”就从项目里去掉它们。两种选择都不动评分。"
+            ),
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        try:
+            self.services.configuration_service.settle_missing_modules(
+                restore=answer == QMessageBox.Yes
+            )
+        except (OSError, ValueError) as exc:
+            self._set_error(str(exc))
 
     @Slot(int, object)
     def _handle_context_error(self, revision: int, error: object) -> None:
@@ -1415,7 +1549,7 @@ class QtMainWindow(QMainWindow):
         self._update_context_controls()
         if _busy or self._pending_context is not None:
             return
-        if self._facts_refresh_owed and self._run_owed_facts_refresh():
+        if self._run_owed_facts_refresh():
             # It reads what changed; the QC start waits for that.
             return
         # The refreshed context is applied and the controller is idle again:
@@ -1423,6 +1557,56 @@ class QtMainWindow(QMainWindow):
         queued, self._queued_qc_start = self._queued_qc_start, None
         if queued is not None:
             self.start_qc_module(queued[0], **queued[1])
+
+    @Slot()
+    def _remember_table_views(self) -> None:
+        """Keep how this person set the tables of the open project."""
+
+        if self._injected_preview or not self.current_context.has_project:
+            return
+        project, memory = self.current_context.project_path, self.table_view_memory
+        memory.save(project, QC_LIST, SavedTableView(
+            self.table_workspace.capture_state(), self.table_workspace.hide_empty_columns,
+        ))
+        hide_empty = self.results_workspace.hide_empty_columns
+        for mode, state in self.results_page.view_states().items():
+            if state is not None:
+                memory.save(project, RESULTS[mode], SavedTableView(state, hide_empty))
+        memory.save_results_mode(project, self.results_page.current_mode)
+
+    def _show_tables(self, snapshot: ProjectContextSnapshot, *, keep_views: bool) -> None:
+        """Fill both tables: with the views they have, or with the remembered ones."""
+
+        results = (snapshot.results_table_view_service, snapshot.long_results_table_view_service)
+        if keep_views:
+            self.table_workspace.replace_service(snapshot.table_view_service, preserve_state=True)
+            self.results_page.replace_services(
+                *results, preserve_state=True, result_columns=snapshot.result_columns
+            )
+            return
+        project, memory = snapshot.project_path, self.table_view_memory
+        known = snapshot.has_project
+        view = memory.load(project, QC_LIST) if known else None
+        self.table_workspace.hide_empty_columns = view is None or view.hide_empty
+        self.table_workspace.replace_service(
+            snapshot.table_view_service,
+            preserve_state=False,
+            preferred_state=view and view.state,
+        )
+        views = {
+            mode: memory.load(project, table) if known else None
+            for mode, table in RESULTS.items()
+        }
+        self.results_workspace.hide_empty_columns = all(
+            view is None or view.hide_empty for view in views.values()
+        )
+        self.results_page.replace_services(
+            *results,
+            preserve_state=False,
+            result_columns=snapshot.result_columns,
+            states={mode: view and view.state for mode, view in views.items()},
+            start_mode=memory.results_mode(project) if known else "wide",
+        )
 
     def _apply_context(
         self,
@@ -1441,16 +1625,12 @@ class QtMainWindow(QMainWindow):
             self._close_shared_debug_dialogs()
         if not same_project:
             self._close_project_windows()
+        self._remember_table_views()
         self.current_context = snapshot
-        self.table_workspace.replace_service(
-            snapshot.table_view_service,
-            preserve_state=bool(preserve_qc and same_project),
-        )
-        self.results_page.replace_services(
-            snapshot.table_view_service,
-            snapshot.long_results_table_view_service,
-            preserve_state=bool(preserve_qc and same_project),
-        )
+        self._show_tables(snapshot, keep_views=bool(preserve_qc and same_project))
+        if snapshot.missing_list_notice or previous.missing_list_notice:
+            # An empty list page would not say why it is empty.
+            self.table_workspace.show_error(snapshot.missing_list_notice)
         self.table_workspace.on_open_qc = (
             lambda identity, context_revision=snapshot.context_revision: self._open_table_qc(
                 identity,
@@ -1474,6 +1654,7 @@ class QtMainWindow(QMainWindow):
                     on_execute=lambda identity, entry, revision=snapshot.context_revision: self._execute_qc_row_module(identity, entry, revision),
                     on_open_execute=lambda identity, entry, revision=snapshot.context_revision: self._open_execute_qc_row_module(identity, entry, revision),
                     on_debug=lambda identity, entry, revision=snapshot.context_revision: self._debug_qc_row_module(identity, entry, revision),
+                    on_record_history=lambda entry, revision=snapshot.context_revision: self._show_qc_row_history(entry, revision),
                 )
             else:
                 workspace.set_row_context_actions(None, None, None)
@@ -1482,12 +1663,20 @@ class QtMainWindow(QMainWindow):
                 if snapshot.has_project
                 else None
             )
+        score_options = partial(
+            score_column_options, modules=snapshot.modules, rules=snapshot.association_rules
+        )
+        self.table_workspace.score_options = score_options
+        self.results_page.table_workspace.score_options = score_options
         python_enabled = snapshot.has_project and not self._injected_preview
         self.table_workspace.python_tab_factory = (
-            self._master_python_tab if python_enabled else None
+            partial(self._list_python_tab, from_results=False) if python_enabled else None
         )
         self.results_page.table_workspace.python_tab_factory = (
-            self._results_python_tab if python_enabled else None
+            partial(self._list_python_tab, from_results=True) if python_enabled else None
+        )
+        self.results_page.table_workspace.results_target = (
+            self._results_target if python_enabled else None
         )
         if self.journal_window is not None:
             self.journal_window.context_changed()
@@ -1503,11 +1692,18 @@ class QtMainWindow(QMainWindow):
                 constants=deepcopy(snapshot.constants),
                 modules=tuple(deepcopy(snapshot.modules)),
                 association_values=snapshot.association_values,
+                module_progress=snapshot.module_progress,
+                rating_count=len(snapshot.ratings),
             ),
             keep_unsaved_module_edits=same_project,
         )
 
-        if not snapshot.has_project or snapshot.subjects.empty or not snapshot.modules:
+        # A QC window has its own entries: it stays when the list file vanished
+        # while someone was rating.
+        no_entries = snapshot.subjects.empty and not (
+            snapshot.missing_list_notice and preserve_qc and same_project
+        )
+        if not snapshot.has_project or no_entries or not snapshot.modules:
             if not self._clear_qc_workspace():
                 self._set_error(
                     "有质控窗口未关闭（未保存草稿或筛选正在进行），已保留；"
@@ -1633,7 +1829,7 @@ class QtMainWindow(QMainWindow):
             # Taken when the export starts: the project may be switched meanwhile.
             project = self.services.configuration_service.current_project
             name = table()
-            runs = self.results_page.python_runs if name != "QC list" else ()
+            made = self.results_page.column_states if name != "QC list" else ()
             return lambda receipt: journal.record_table_export(
                 project,
                 table=name,
@@ -1642,7 +1838,7 @@ class QtMainWindow(QMainWindow):
                 columns=receipt.columns,
                 expression=state.effective_filter,
                 sort_rules=state.sort_rules,
-                python_runs=runs,
+                made=made,
             )
 
         return prepare
@@ -1652,10 +1848,13 @@ class QtMainWindow(QMainWindow):
         request: DerivedColumnFormula,
         overwrite: bool = False,
         rows: tuple[str, ...] | None = None,
+        *,
+        from_results: bool = False,
     ) -> str:
         """Worker-side Core call; event publication stays on the GUI thread.
 
-        ``rows`` (easyqcids the table filter showed) computes only those rows.
+        ``rows`` (easyqcids the table filter showed) computes only those rows;
+        ``from_results``: the columns of the results page may be used.
         """
 
         return (
@@ -1666,6 +1865,7 @@ class QtMainWindow(QMainWindow):
                 overwrite=overwrite,
                 notify=False,
                 rows=rows,
+                from_results=from_results,
             )
         )
 
@@ -1775,7 +1975,7 @@ class QtMainWindow(QMainWindow):
         candidate_snapshot = snapshot
         if not identities:
             raise ProjectContextError(
-                f"QC module filter matches no subjects: {module_name}"
+                f"模块筛选没有匹配的条目: {module_name}"
             )
         identity_set = set(identities)
         # Candidates in order of preference; the first one still in the
@@ -1789,8 +1989,7 @@ class QtMainWindow(QMainWindow):
             not preferred or preferred[0] not in identity_set
         ):
             raise ProjectContextError(
-                "QC row easyqcid is not in the module queue: "
-                f"{preferred[0] if preferred else ''}"
+                f"这一条不在模块的质控名单里: {preferred[0] if preferred else ''}"
             )
         initial = next(
             (identity for identity in preferred if identity in identity_set),
@@ -1954,6 +2153,18 @@ class QtMainWindow(QMainWindow):
         """
 
         requested = str(module_name).strip()
+        if self._pending_context is not None and self._pending_context[1] == "facts_refresh":
+            # The module was saved just before: start once that is read in.
+            self._queued_qc_start = (
+                requested,
+                {
+                    "initial_easyqcid": initial_easyqcid,
+                    "launch_viewer": launch_viewer,
+                    "rater_override": rater_override,
+                    "initial_read_only": initial_read_only,
+                },
+            )
+            return True
         if (
             self._injected_preview
             or self.context_task_controller.busy
@@ -1981,7 +2192,7 @@ class QtMainWindow(QMainWindow):
             and not str(module.rater or "").strip()
         ):
             # Without a rater the session cannot save; ask for one before the
-            # QC window opens (Patterns R2-10b).
+            # QC window opens.
             choice, rater = self._ask_missing_rater(
                 module.name,
                 module.label or module.name,
@@ -2285,14 +2496,19 @@ class QtMainWindow(QMainWindow):
             self._set_error(self.language.tr("debug.save.unknown_module", name=module_name))
             return None
         try:
+            failed = ""
             identities = tuple(self.context_service.resolve_module_queue(snapshot, module_name))
-        except Exception:
+        except Exception as exc:
             identities = None
+            failed = self.language.translate_source(str(exc).strip() or type(exc).__name__)
         master = tuple(str(value) for value in snapshot.subjects.get("easyqcid", ()))
         reason = ""
         if identities is None or identities == master:
             identities = None
-            reason = self.language.tr("debug.source.module_same")
+            reason = (
+                self.language.tr("debug.source.module_failed", reason=failed)
+                if failed else self.language.tr("debug.source.module_same")
+            )
         dialog = QtCommandDebugDialog(
             self.language,
             groups=[
@@ -2303,7 +2519,7 @@ class QtMainWindow(QMainWindow):
             software_library=self.services.template_service,
             source=CommandDebugSource(
                 subjects=snapshot.subjects,
-                constants=dict(snapshot.constants),
+                constants=dict(snapshot.constant_values),
                 module_identities=identities,
                 module_list_reason=reason,
                 module_name=module.name,
@@ -2334,9 +2550,15 @@ class QtMainWindow(QMainWindow):
         """Windows that act on one project close when another project opens."""
 
         self.config_workspace.close_project_windows()
+        self.results_page.leave_project()
         if self.association_dialog is not None:
             self.association_dialog.reject()
             self.association_dialog = None
+        self._close_rating_history()
+
+    def _close_rating_history(self) -> None:
+        if self.rating_history_dialog is not None:
+            self.rating_history_dialog.close()
 
     def _close_shared_debug_dialogs(self) -> None:
         dialogs, self.shared_debug_dialogs = list(self.shared_debug_dialogs.values()), {}
@@ -2394,9 +2616,10 @@ class QtMainWindow(QMainWindow):
         snapshot = self.current_context
         save_state = {"expected": self.services.configuration_service.capture_settings_state()}
         # The results table the rules read: list + result columns, without
-        # the link outputs themselves.
-        outputs = [output for rule in snapshot.association_rules for _source, output in rule.fields]
-        table = snapshot.table_view_service.source_frame().drop(columns=outputs, errors="ignore")
+        # the columns the links made (a name plus a suffix with a discriminator).
+        table = snapshot.table_view_service.source_frame().drop(
+            columns=list(snapshot.association_columns)
+        )
         dialog = ResultAssociationDialog(
             table, snapshot.association_rules, parent=self, language=self.language,
         )
@@ -2449,6 +2672,36 @@ class QtMainWindow(QMainWindow):
             self._set_error(str(exc).strip() or type(exc).__name__)
             return
         self._install_qc_workspace(replacement, entry.module_name)
+        self._set_error("")
+
+    def _show_qc_row_history(
+        self,
+        entry: QcRecordMenuEntry,
+        context_revision: int,
+    ) -> None:
+        """Open the history in one rating file, from a row of the tables."""
+
+        if context_revision != self.current_context.context_revision:
+            self._set_error("该表格操作属于已失效的项目上下文")
+            return
+        try:
+            history = self.context_service.rating_history(
+                self.current_context,
+                easyqcid=entry.easyqcid,
+                module_name=entry.module_name,
+                rater=entry.rater,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._set_error(str(exc).strip() or type(exc).__name__)
+            return
+        if self.rating_history_dialog is None:
+            self.rating_history_dialog = QtRatingHistoryDialog(
+                language=self.language, parent=self
+            )
+        self.rating_history_dialog.show_history(
+            entry.easyqcid, entry.module_name, entry.rater, history
+        )
+        show_window(self.rating_history_dialog)
         self._set_error("")
 
     def _install_qc_workspace(
@@ -2579,6 +2832,7 @@ class QtMainWindow(QMainWindow):
         derive_busy = (
             self.table_workspace.derive_busy
             or self.results_workspace.derive_busy
+            or self.results_page.column_tasks.busy
             or self.config_workspace.subjects_tab.derive_busy
         )
         mutation_busy = self.table_workspace.mutation_busy
@@ -2637,7 +2891,9 @@ class QtMainWindow(QMainWindow):
         self._run_owed_facts_refresh()
 
     def _run_owed_facts_refresh(self) -> bool:
-        """Run the refresh a project event asked for, when nothing is in its way.
+        """Run the refresh an event asked for, when nothing is in its way.
+
+        A saved rating asks for one too; a refresh of the project covers it.
 
         A QC window with an unsaved draft keeps the draft and what it was
         opened on; the other pages are refreshed around it (the completion
@@ -2646,12 +2902,19 @@ class QtMainWindow(QMainWindow):
         Returns True when it was submitted.
         """
 
-        if not self._facts_refresh_owed or self._closing or self._injected_preview:
+        owed = self._facts_refresh_owed or self._rating_refresh_owed
+        if not owed or self._closing or self._injected_preview:
             return False
         if self.context_task_controller.busy or self._launching_qc_viewer():
             if not self._facts_refresh_retry.isActive():
                 self._facts_refresh_retry.start()
             return False
+        if not self._facts_refresh_owed:
+            return self._submit_context(
+                "rating_refresh",
+                self.context_service.prepare_initial,
+                preserve_qc=True,
+            )
         submitted = self._submit_context(
             "facts_refresh",
             self.context_service.prepare_initial,
@@ -2671,11 +2934,23 @@ class QtMainWindow(QMainWindow):
                 controller.workspace.rating_saved_elsewhere(str(data["easyqcid"]))
         if data.get("context_revision") != self.current_context.context_revision:
             return
-        self._submit_context(
-            "rating_refresh",
-            self.context_service.prepare_initial,
-            preserve_qc=True,
-        )
+        self._rating_refresh_owed = True
+        self._run_owed_facts_refresh()
+
+    def _running_task(self) -> str:
+        """A task whose outcome would be lost with the window, or ""."""
+
+        if self.config_workspace.io_task_controller.busy:
+            return "项目或模块文件正在读写，请稍候"
+        for workspace in (self.table_workspace, self.results_page.table_workspace):
+            if workspace.export_task_controller.busy:
+                return "表格正在导出，请稍候，或先取消导出"
+            dialog = workspace.derived_column_dialog
+            if dialog is not None and dialog.task_controller.busy:
+                return "新增列正在保存，请稍候"
+        if self.results_page.column_tasks.busy:
+            return "新增列正在保存，请稍候"
+        return ""
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.row_command_controller.busy or (
@@ -2710,37 +2985,31 @@ class QtMainWindow(QMainWindow):
             subjects_tab.set_error(message)
             event.ignore()
             return
-        if self._any_qc_dirty():
-            answer = QMessageBox.question(
-                self,
-                translate_ui_text("尚未保存"),
-                translate_ui_text("放弃当前未保存的质控修改并关闭 EasyQC？"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
+        message = self._running_task()
+        if message:
+            self._set_error(message)
+            # Also said here: the error line is on a page that may not be shown.
+            QMessageBox.information(self, "EasyQC", translate_ui_text(message))
+            event.ignore()
+            return
+        for controller in tuple(self.qc_controllers):
+            if not controller.confirm_leaving_draft():
                 event.ignore()
                 return
-        if self.config_workspace.has_unsaved_module_edits():
-            answer = QMessageBox.question(
-                self,
-                translate_ui_text("尚未保存"),
-                translate_ui_text("放弃当前未保存的模块修改并关闭 EasyQC？"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                event.ignore()
-                return
+        # First, while its page may be the one on screen: showing another page
+        # would ask about it as well.
         page = self.cross_project_settings_page
         if page.has_unsaved_module_template_edits():
-            if not page.confirm_discard_module_template_edits(
-                "放弃当前未保存的模板修改并关闭 EasyQC？",
-                self,
-            ):
+            if not page.confirm_leaving_module_template_edits():
                 event.ignore()
                 return
             page.discard_module_template_edits()
+        if self.config_workspace.has_unsaved_module_edits():
+            # The edits asked about, and the reason if they cannot be saved.
+            self.navigation.setCurrentRow(self.modules_page_index)
+            if not self.config_workspace.confirm_leaving_module_edits():
+                event.ignore()
+                return
         functions = getattr(self.cross_project_settings_page, "custom_functions", None)
         if functions is not None and functions.has_unsaved_changes():
             self._open_cross_project_settings()
@@ -2758,7 +3027,11 @@ class QtMainWindow(QMainWindow):
                     return
             self.journal_window.shutdown()
             self.journal_window = None
+        if self.manual_window is not None:
+            self.manual_window.shutdown()
+            self.manual_window = None
         self.page_detacher.dock_all()
+        self._remember_table_views()
         self._unsubscribe_events()
         if self.services.journal_service.on_auto_error == self._journal_auto_failed:
             self.services.journal_service.on_auto_error = None
@@ -2770,6 +3043,7 @@ class QtMainWindow(QMainWindow):
         self.config_workspace.close()
         self._clear_qc_workspace(discard_draft=True)
         self._close_shared_debug_dialogs()
+        self._close_rating_history()
         if self.row_command_watcher is not None:
             self.row_command_watcher.timer.stop()
         self.context_service.close_row_commands()

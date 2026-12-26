@@ -127,3 +127,46 @@ def test_condition_row_can_filter_by_formula(qtbot):
     assert restored.formula_edit.text() == "[age] > 30 AND [passed]"
     assert panel.conditions()[0] == condition
     assert panel.conditions()[1].column == "age"
+
+
+def test_choices_are_not_cut_off_in_english(qtbot, qapp):
+    """The boxes grow with their entries when the language changes."""
+
+    from gui_qt.i18n import get_or_create_language_controller
+    from gui_qt.theme import apply_easyqc_theme
+
+    language = get_or_create_language_controller()
+    previous = qapp.styleSheet()
+    try:
+        apply_easyqc_theme(qapp)
+        panel = FilterPanel(_profiles())
+        qtbot.addWidget(panel)
+        panel.resize(760, 300)
+        language.register_root(panel)
+        panel.show()
+        row = panel.condition_rows[0]
+        row.set_column("age")
+        boxes = (panel.top_join_combo, row.operator_combo)
+        # Measured with the Chinese entries first.
+        assert all(box.sizeHint().width() > 0 for box in boxes)
+        language.set_language("en")
+        assert boxes[0].itemText(0) == "Match all groups"
+        needed = []
+        for box in boxes:
+            fresh = QComboBox(panel)
+            fresh.addItems([box.itemText(index) for index in range(box.count())])
+            fresh.show()
+            needed.append(fresh.sizeHint().width())
+        # With a wider font (Windows) 760 px is not enough for the row, so
+        # widen the panel until every box has the room its entries need.
+        for width in (760, 1000, 1300):
+            panel.resize(width, 300)
+            qtbot.wait(50)
+            if all(box.width() >= need for box, need in zip(boxes, needed)):
+                break
+        assert all(box.width() >= need for box, need in zip(boxes, needed)), [
+            (box.width(), need) for box, need in zip(boxes, needed)
+        ]
+    finally:
+        language.set_language("zh_CN")
+        qapp.setStyleSheet(previous)

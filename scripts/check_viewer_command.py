@@ -39,6 +39,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from core.code_executor import (  # noqa: E402
     CodeExecutor,
     CodeExecutorError,
+    is_multicmd,
     viewer_startup_window,
 )
 
@@ -88,17 +89,24 @@ def check_command(
     }
     try:
         try:
-            processes = executor.start_commands({0: command}, shell=shell)
+            # The MULTICMD form is several commands, split as EasyQC splits it.
+            commands = (
+                executor.render_command_plan(command, {}, shell=shell)[1]
+                if is_multicmd(command)
+                else {0: command}
+            )
+            processes = executor.start_commands(commands, shell=shell)
         except CodeExecutorError as exc:
             result.update(status="failed_at_start", error=_english(str(exc)))
             result["output"] = _output_lines(executor)
             return result
 
-        process = processes[0]
         deadline = time.monotonic() + max(0.0, seconds)
-        while time.monotonic() < deadline and process.poll() is None:
+        while time.monotonic() < deadline and any(item.poll() is None for item in processes):
             time.sleep(0.1)
-        returncode = process.poll()
+        # Of several commands, one that failed is reported before one that runs.
+        codes = [item.poll() for item in processes]
+        returncode = next((code for code in codes if code), None if None in codes else 0)
         tracked = executor.running_commands()
         if returncode is None:
             result["status"] = "running"
@@ -115,7 +123,7 @@ def check_command(
         if close:
             executor.close_current_processes(timeout=5)
             result["closed_by_easyqc"] = (
-                process.poll() is not None and not executor.current_processes
+                all(item.poll() is not None for item in processes) and not executor.current_processes
             )
         result["output"] = _output_lines(executor)
         return result

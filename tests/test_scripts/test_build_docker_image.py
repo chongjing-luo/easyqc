@@ -24,13 +24,13 @@ import types
 import pytest
 
 import build as build_script
-from scripts import build_docker_image
+import build_docker_image
 
 
 EASYQC_ROOT = Path(__file__).resolve().parents[2]
 DOCKERIGNORE = EASYQC_ROOT / ".dockerignore"
-DOCKERFILE = EASYQC_ROOT / "Dockerfile"
-VERIFY_SCRIPT = EASYQC_ROOT / "docker" / "verify_image_contents.py"
+DOCKERFILE = EASYQC_ROOT / "packaging" / "docker" / "Dockerfile"
+VERIFY_SCRIPT = EASYQC_ROOT / "packaging" / "docker" / "verify_image_contents.py"
 RUNTIME_ALLOWLIST = {
     "easyqc.py",
     "requirements.txt",
@@ -40,14 +40,17 @@ RUNTIME_ALLOWLIST = {
     "utils",
 }
 # The build context also carries LICENSE: a legal file, not a runtime file.
-CONTEXT_ALLOWLIST = RUNTIME_ALLOWLIST | {"LICENSE"}
+# The two README files and docs/manual are what the documentation window shows.
+DOCUMENTS = {"README.md", "README.zh-CN.md", "docs/manual"}
+CONTEXT_ALLOWLIST = RUNTIME_ALLOWLIST | DOCUMENTS | {"LICENSE"}
 # The application directory of a clean image: the context plus the notices the
 # Dockerfile writes for what it installs.
-IMAGE_ENTRIES = CONTEXT_ALLOWLIST | {"THIRD_PARTY_NOTICES"}
+IMAGE_ENTRIES = (CONTEXT_ALLOWLIST - {"docs/manual"}) | {"docs", "THIRD_PARTY_NOTICES"}
 NOTICES_DIR = "THIRD_PARTY_NOTICES"
 LICENSE_TEXT = "EasyQC licence text for the tests, not the real one\n"
 LICENSE_SHA256 = hashlib.sha256(LICENSE_TEXT.encode("utf-8")).hexdigest()
 FORBIDDEN_NAMES = (
+    "userdata",
     "projects",
     "projects.json",
     "app_settings.json",
@@ -87,18 +90,18 @@ def docker_project(tmp_path: Path) -> Path:
     """A self-contained source tree: the entry reads it, never the real one."""
 
     root = tmp_path / "source with spaces"
-    (root / "docker").mkdir(parents=True)
+    (root / "packaging" / "docker").mkdir(parents=True)
     (root / "easyqc.py").write_text(
         'raise RuntimeError("must not execute")\nEASYQC_VERSION = "3.4.5"\n',
         encoding="utf-8",
     )
     (root / "requirements.txt").write_text("numpy\n", encoding="utf-8")
     (root / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
-    (root / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (root / "packaging" / "docker" / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
     (root / ".dockerignore").write_text(
         "**\n!easyqc.py\n!requirements.txt\n", encoding="utf-8"
     )
-    shutil.copyfile(VERIFY_SCRIPT, root / "docker" / "verify_image_contents.py")
+    shutil.copyfile(VERIFY_SCRIPT, root / "packaging" / "docker" / "verify_image_contents.py")
     return root
 
 
@@ -125,6 +128,9 @@ def _runtime_tree(app_root: Path) -> Path:
     (app_root / "easyqc.py").write_text('EASYQC_VERSION = "3.4.5"\n', encoding="utf-8")
     (app_root / "requirements.txt").write_text("numpy\n", encoding="utf-8")
     (app_root / "LICENSE").write_text(LICENSE_TEXT, encoding="utf-8")
+    (app_root / "docs" / "manual").mkdir(parents=True)
+    for document in ("README.md", "README.zh-CN.md", "docs/manual/README.md"):
+        (app_root / document).write_text("# EasyQC\n", encoding="utf-8")
     (app_root / NOTICES_DIR).mkdir()
     for name, version, licence in (
         ("alpha", "1.0", "MIT"),
@@ -197,7 +203,7 @@ def test_build_runs_build_verify_smoke_and_inspect_in_order(
     assert result == 0
     commands = [command for command, _kwargs in runner.calls]
     assert commands[0] == [
-        "/controlled/docker", "build", "--file", "Dockerfile", "--tag", tag, ".",
+        "/controlled/docker", "build", "--file", "packaging/docker/Dockerfile", "--tag", tag, ".",
     ]
     # The image's entrypoint is easyqc.py itself, so any other program (here:
     # the content check and the import smoke) must be named explicitly.  The
@@ -223,7 +229,7 @@ def test_build_runs_build_verify_smoke_and_inspect_in_order(
     # repository path has to be mounted into the container.  It is told where
     # to look and the digest of the LICENSE the build context holds.
     assert runner.calls[1][1]["input"] == (
-        docker_project / "docker" / "verify_image_contents.py"
+        docker_project / "packaging" / "docker" / "verify_image_contents.py"
     ).read_text(encoding="utf-8")
     assert commands[1][-3:] == [build_docker_image.APP_ROOT, "/", LICENSE_SHA256]
     assert runner.calls[0][1]["cwd"] == docker_project
@@ -389,6 +395,130 @@ def test_unreadable_size_report_is_a_failure_not_a_silent_success(
 
 
 # ---------------------------------------------------------------------------
+# verify_image: the checks of a fresh build, run on an image that already exists
+# ---------------------------------------------------------------------------
+PUBLISHED = "ghcr.io/example/easyqc:3.4.5"
+
+
+def _clean_answers(version: str = "3.4.5") -> _ScriptedRunner:
+    """What docker answers for an image that holds what it should."""
+
+    return _ScriptedRunner(
+        None,  # container content check
+        None,  # import smoke
+        subprocess.CompletedProcess([], 0, stdout=f"{version}\n", stderr=""),
+        subprocess.CompletedProcess(
+            [], 0, stdout=f"sha256:{'a' * 64} 1234567\n", stderr=""
+        ),
+    )
+
+
+def test_verify_image_checks_an_existing_image_and_builds_nothing(
+    docker_project: Path, capsys
+) -> None:
+    """The workflow pushes an image, throws away its local copy and pulls back
+    what the registry holds; that copy is checked as a fresh build is, and
+    nothing is built."""
+
+    runner = _clean_answers()
+
+    result = build_docker_image.verify_image(
+        PUBLISHED, "3.4.5",
+        project_root=docker_project, docker="/controlled/docker", runner=runner,
+    )
+
+    assert result == 0
+    commands = [command for command, _kwargs in runner.calls]
+    assert [command[1] for command in commands] == ["run", "run", "run", "image"]
+    assert commands[0] == [
+        "/controlled/docker", "run", "--rm", "--interactive", "--network", "none",
+        "--user", "root", "--entrypoint", "python", PUBLISHED, "-",
+        build_docker_image.APP_ROOT, "/", LICENSE_SHA256,
+    ]
+    assert commands[1][:-2] == [
+        "/controlled/docker", "run", "--rm", "--network", "none",
+        "--entrypoint", "python", "--workdir", build_docker_image.APP_ROOT,
+        "--env", "QT_QPA_PLATFORM=offscreen", PUBLISHED,
+    ]
+    assert commands[1][-2:] == ["-c", "import gui_qt.main_window"]
+    assert commands[2] == [
+        "/controlled/docker", "run", "--rm", "--network", "none", PUBLISHED, "--version",
+    ]
+    assert commands[3] == [
+        "/controlled/docker", "image", "inspect", "--format", "{{.Id}} {{.Size}}", PUBLISHED,
+    ]
+    output = capsys.readouterr().out
+    for step in ("verify", "import", "version", "inspect"):
+        assert f"PASS {step}" in output
+    assert f"PASS docker image {PUBLISHED}" in output
+    assert "FAIL" not in output
+    assert "RUN build" not in output
+
+
+def test_a_pulled_image_that_reports_another_version_fails_naming_both(
+    docker_project: Path, capsys
+) -> None:
+    runner = _clean_answers(version="3.4.4")
+
+    result = build_docker_image.verify_image(
+        PUBLISHED, "3.4.5", project_root=docker_project, docker="docker", runner=runner
+    )
+
+    assert result == 1
+    assert len(runner.calls) == 3  # the size of an image that failed is not read
+    assert "FAIL version (image reports '3.4.4', expected '3.4.5')" in capsys.readouterr().out
+
+
+def test_the_verify_option_takes_its_version_from_the_option_or_a_plain_tag(
+    docker_project: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(build_docker_image.shutil, "which", lambda _name: "/controlled/docker")
+    keyword = {"project_root": docker_project}
+
+    assert build_docker_image.main(["--verify", "ghcr.io/example/easyqc:3.4.5"], runner=_clean_answers(), **keyword) == 0
+    assert build_docker_image.main(
+        ["--verify", "ghcr.io/example/easyqc:3.4.5-abc1234", "--version", "3.4.5"],
+        runner=_clean_answers(), **keyword,
+    ) == 0
+    capsys.readouterr()
+
+    for image, option in (
+        ("ghcr.io/example/easyqc:3.4.5-abc1234", []),        # the tag does not say the version
+        ("ghcr.io/example/easyqc:latest", []),
+        ("ghcr.io/example/easyqc", []),                      # no tag is named
+        ("ghcr.io/example/easyqc", ["--version", "3.4.5"]),  # no tag is named
+        ("ghcr.io/example/easyqc:3.4.5", ["--version", "three"]),
+    ):
+        runner = _ScriptedRunner()
+        assert build_docker_image.main(["--verify", image, *option], runner=runner, **keyword) == 2
+        assert runner.calls == []
+    error = capsys.readouterr().err
+    assert "ERROR docker image preflight:" in error
+    assert "pass --version" in error
+    assert "must name one tag" in error
+
+    runner = _ScriptedRunner()  # the option without --verify names nothing to check
+    assert build_docker_image.main(["--version", "3.4.5"], runner=runner, **keyword) == 2
+    assert runner.calls == []
+    assert "it goes with --verify" in capsys.readouterr().err
+
+
+def test_verify_needs_the_check_script_and_the_licence_before_docker_runs(
+    docker_project: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(build_docker_image.shutil, "which", lambda _name: "/controlled/docker")
+    (docker_project / "packaging" / "docker" / "verify_image_contents.py").unlink()
+    runner = _ScriptedRunner()
+
+    assert build_docker_image.main(
+        ["--verify", PUBLISHED], project_root=docker_project, runner=runner
+    ) == 2
+
+    assert runner.calls == []
+    assert "missing build input: packaging/docker/verify_image_contents.py" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
 # Preflight: refuse to start with an unsafe or unusable request
 # ---------------------------------------------------------------------------
 def test_main_requires_a_docker_executable_and_runs_nothing(
@@ -409,7 +539,12 @@ def test_main_requires_a_docker_executable_and_runs_nothing(
 def test_missing_build_inputs_fail_preflight(
     docker_project: Path, capsys, tmp_path
 ) -> None:
-    for name in ("Dockerfile", ".dockerignore", "docker/verify_image_contents.py", "LICENSE"):
+    for name in (
+        "packaging/docker/Dockerfile",
+        ".dockerignore",
+        "packaging/docker/verify_image_contents.py",
+        "LICENSE",
+    ):
         victim = docker_project / name
         saved = victim.read_bytes()
         victim.unlink()
@@ -814,7 +949,7 @@ def test_verifier_reports_an_installed_package_without_a_notice_file(
 
 
 @pytest.mark.parametrize(
-    "extra", ["template", "tests", "build.py", "Dockerfile", "core/__pycache__/a.cpython-310.pyc", "core/.pytest_cache"]
+    "extra", ["packaging", "tests", "build.py", "Dockerfile", "core/__pycache__/a.cpython-310.pyc", "core/.pytest_cache"]
 )
 def test_verifier_rejects_anything_beyond_the_runtime_layout(
     tmp_path: Path, extra: str
@@ -917,7 +1052,7 @@ def test_real_build_entry_reaches_the_docker_script_without_docker_installed(
     environment = {**os.environ, "PATH": str(tmp_path)}
 
     completed = subprocess.run(
-        [sys.executable, str(EASYQC_ROOT / "build.py"), "--docker-image"],
+        [sys.executable, str(EASYQC_ROOT / "packaging" / "build.py"), "--docker-image"],
         cwd=EASYQC_ROOT, env=environment, capture_output=True, text=True, check=False,
     )
 
@@ -1022,7 +1157,8 @@ def test_real_build_context_contains_only_the_runtime_allowlist() -> None:
 
     context = sorted(name for name in members if name.startswith("ctx/"))
     top_level = {name.split("/")[1] for name in context}
-    assert top_level == CONTEXT_ALLOWLIST
+    assert top_level == (CONTEXT_ALLOWLIST - {"docs/manual"}) | {"docs"}
+    assert {name.split("/")[2] for name in context if name.startswith("ctx/docs/")} <= {"", "manual"}
     components = {part for name in context for part in name.split("/")}
     assert not components & set(FORBIDDEN_NAMES)
     assert "__pycache__" not in components

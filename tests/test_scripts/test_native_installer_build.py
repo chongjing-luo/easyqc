@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from scripts.build_native_installer import (
+from build_native_installer import (
     BuildRequest,
     NativeInstallerError,
     build_linux_deb,
@@ -111,6 +111,13 @@ def test_linux_builder_creates_installable_layout_and_control_metadata(
     assert "./opt/easyqc/EasyQC" in contents
     assert "./usr/bin/easyqc" in contents
     assert "./usr/share/applications/easyqc.desktop" in contents
+    # The menu entry names the icon, and the package brings it in every size.
+    for size in (16, 24, 32, 48, 64, 128, 256, 512):
+        assert f"./usr/share/icons/hicolor/{size}x{size}/apps/easyqc.png" in contents
+    unpacked = tmp_path / "unpacked"
+    subprocess.run(["dpkg-deb", "--extract", str(package), str(unpacked)], check=True)
+    desktop = (unpacked / "usr/share/applications/easyqc.desktop").read_text("utf-8")
+    assert "Icon=easyqc\n" in desktop
 
 
 @pytest.mark.skipif(shutil.which("dpkg-deb") is None, reason="dpkg-deb unavailable")
@@ -190,6 +197,14 @@ def test_inno_renderer_is_per_user_and_escapes_paths(tmp_path: Path) -> None:
         assert '""application""' in rendered
     assert r'Filename: "{app}\EasyQC.exe"' in rendered
     assert "UninstallDisplayIcon" in rendered
+    icons = Path(__file__).resolve().parents[2] / "packaging" / "icons"
+    for key, names in (
+        ("SetupIconFile", ["easyqc.ico"]),
+        ("WizardImageFile", ["setup-large-164x314.bmp", "setup-large-328x628.bmp"]),
+        ("WizardSmallImageFile", ["setup-small-55x55.bmp", "setup-small-110x110.bmp"]),
+    ):
+        expected = ",".join(str(icons / name).replace("/", "\\") for name in names)
+        assert f"{key}={expected}\n" in rendered
 
 
 def test_macos_command_uses_argument_vector_and_expected_output(tmp_path: Path) -> None:

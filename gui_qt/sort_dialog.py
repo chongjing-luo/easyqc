@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout, QWidget
 
 from gui_qt.independent_windows import make_independent
+from gui_qt.theme import DIALOG_MARGINS, set_button_role
 from gui_qt.sort_panel import SortPanel
 from models.table_view_state import SortRule
 
@@ -51,6 +52,8 @@ class SortDialog(QDialog):
         self._apply_pending = False
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(*DIALOG_MARGINS)
+        layout.setSpacing(12)
         self.editor = SortPanel(tuple(columns), self)
         self.editor.set_rules(tuple(applied_rules))
         layout.addWidget(self.editor, 1)
@@ -77,6 +80,7 @@ class SortDialog(QDialog):
         self.apply_button.setAccessibleName("应用排序草稿")
         self.cancel_button.setAccessibleName("取消排序编辑")
         self.reset_button.setAccessibleName("清空排序草稿")
+        set_button_role(self.apply_button, "primary")
         self.apply_button.clicked.connect(self._request_apply)
         self.cancel_button.clicked.connect(self.reject)
         self.reset_button.clicked.connect(

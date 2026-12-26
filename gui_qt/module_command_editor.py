@@ -6,7 +6,6 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal, Slot
-from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QGridLayout,
@@ -22,18 +21,21 @@ from PySide6.QtWidgets import (
 
 from core.code_executor import (
     CodeExecutor,
+    default_command_mode,
     direct_mode_shell_syntax_warning,
     split_multicmd_segments,
     split_multicmd_template,
 )
+from core.script_command import NAMES as LANGUAGE_NAMES, parse_script
 from gui_qt.command_debug_dialog import (
     NEW_GROUP,
     CommandDebugSource,
     DraftRunner,
     QtCommandDebugDialog,
 )
+from gui_qt.field_help import install_field_help
 from gui_qt.i18n import LanguageController, protect_user_text
-from gui_qt.theme import CONTROL_SPACING, CONTROL_HEIGHT, set_button_role
+from gui_qt.theme import CONTROL_HEIGHT, CONTROL_SPACING, code_font, set_button_role
 from gui_qt.software_versions import SoftwareLibrary, software_text
 from models.qcmodule import (
     CommandGroup,
@@ -116,7 +118,7 @@ class _CommandGroupCard(QFrame):
         self.summary_label = QLabel(self)
         self.summary_label.setObjectName("moduleCommandSummary")
         self.summary_label.setFont(
-            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+            code_font()
         )
         self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
         self.summary_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -179,27 +181,34 @@ class _CommandGroupCard(QFrame):
     # ---- presentation -----------------------------------------------
 
     def _summary_text(self) -> str:
-        lines = [line for line in self._code.strip().splitlines() if line.strip()]
-        if not lines:
+        script = parse_script(self._code)
+        text = self._code if script is None else script.body
+        lines = [line for line in text.strip().splitlines() if line.strip()]
+        if script is None and not lines:
             return self.language.tr("cross.command_group_empty")
-        first = " ".join(lines[0].split())
-        if len(lines) > 1:
+        # Of a script its program is shown: the first line is mostly an import.
+        first = " ".join(lines[0].split()) if script is None else script.program
+        if script is not None or len(lines) > 1:
             first += "  " + self.language.tr("cross.command_group_lines", count=len(lines))
         return first
 
     def _render_values(self) -> None:
         tr = self.language.tr
+        script = parse_script(self._code)
+        mode = "script" if script is not None else self._interper
         self.mode_label.setText(
-            tr("cross.command_mode_shell" if self._interper == "shell" else "cross.command_mode_direct")
+            tr("cross.command_mode_script", language=LANGUAGE_NAMES[script.language])
+            if script is not None else tr(f"cross.command_mode_{mode}")
         )
-        self.mode_label.setToolTip(
-            tr("cross.command_shell_hint" if self._interper == "shell" else "cross.command_direct_hint")
-        )
+        self.mode_label.setToolTip(tr(f"cross.command_{mode}_hint"))
         empty = not self._code.strip()
         self.summary_label.setProperty("role", "secondary" if empty else None)
         self.summary_label.style().unpolish(self.summary_label)
         self.summary_label.style().polish(self.summary_label)
-        self.summary_label.setToolTip("" if empty else self._code.strip())
+        self.summary_label.setToolTip(
+            "" if empty else self._code.strip() if script is None
+            else f"{script.program}\n\n{script.body}"
+        )
         self.summary_label.setAccessibleName(
             tr("cross.command_group_editor", index=self._index)
         )
@@ -352,10 +361,11 @@ class ModuleCommandGroupsEditor(QWidget):
         self.add_button = QPushButton(self)
         set_button_role(self.add_button, "secondary")
         self.add_button.clicked.connect(self.open_new_group_debug)
+        install_field_help(self.add_button, "help.module.commands", language)
         layout.addWidget(self.add_button)
 
         self.language.languageChanged.connect(self.retranslate_ui)
-        self.set_groups([("", "direct")])
+        self.set_groups([("", default_command_mode())])
         self.retranslate_ui()
 
     # ---- public API -------------------------------------------------
@@ -464,12 +474,12 @@ class ModuleCommandGroupsEditor(QWidget):
 
     @Slot()
     def add_group(
-        self, code: str = "", interper: str = "direct",
+        self, code: str = "", interper: str | None = None,
         software: tuple[SoftwareVersion, ...] = (),
     ) -> _CommandGroupCard:
         """Append one group row directly (Apply of a new-group window)."""
 
-        self._append_card(code, interper, software)
+        self._append_card(code, interper or default_command_mode(), software)
         self._update_card_actions()
         self.groupsChanged.emit()
         return self.cards[-1]
@@ -495,7 +505,7 @@ class ModuleCommandGroupsEditor(QWidget):
 
     @Slot()
     def open_new_group_debug(self) -> QtCommandDebugDialog:
-        """Open the debug window on a "New command group" tab; Apply adds the row."""
+        """Open the debug window on a "New group" tab; Apply adds the row."""
 
         dialog = self._ensure_debug_dialog()
         dialog.ensure_new_group()
@@ -516,6 +526,18 @@ class ModuleCommandGroupsEditor(QWidget):
             return
         self._debug_dialog = None
         dialog.discard()
+
+    def has_unapplied_debug_edits(self) -> bool:
+        """Whether the debug window has edits that the rows do not have yet."""
+
+        return self._debug_dialog is not None and self._debug_dialog.is_dirty()
+
+    def apply_debug_edits(self) -> None:
+        """Take the edits of the debug window over into the rows."""
+
+        if self.has_unapplied_debug_edits():
+            self._apply_debug_groups(self._debug_dialog.group_values())
+            self.close_debug_windows()
 
     # ---- internals --------------------------------------------------
 
@@ -627,6 +649,10 @@ class ModuleCommandGroupsEditor(QWidget):
             return
         if not self._confirm_remove(card, index + 1):
             return
+        # The rows may have been rebuilt while the question was up.
+        index = self._card_index(card)
+        if index is None:
+            return
         self.cards.pop(index)
         self.cards_layout.removeWidget(card)
         card.hide()
@@ -647,7 +673,8 @@ class ModuleCommandGroupsEditor(QWidget):
         if not code.strip() and not unapplied:
             return True
         tr = self.language.tr
-        lines = code.strip().splitlines() or [""]
+        script = parse_script(code)
+        lines = [script.program, ""] if script is not None else code.strip().splitlines() or [""]
         shown = lines[0] if len(lines) == 1 else f"{lines[0]} …"
         text = tr("cross.remove_command_group_confirm", index=number, command=shown)
         if unapplied:
@@ -697,7 +724,7 @@ def _legacy_module_groups(module: QCModule) -> list[tuple[str, str]]:
         ]
     code = module.code or ""
     if not code.strip():
-        return [("", "direct")]
+        return [("", default_command_mode())]
     parts = split_multicmd_template(code)
     if parts is None or parts[0].strip():
         # 普通文本、SCRIPT 或带前缀的 MULTICMD（前缀必须 Shell，不拆）

@@ -19,7 +19,7 @@ from core.terminal_environment import terminal_environment
 from gui_qt.error_hooks import install_error_hooks
 from gui_qt.main_window import QtMainWindow
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
-from gui_qt.qc_preferences import environment_options
+from gui_qt.qc_preferences import auto_open_viewer_on_start, environment_options
 from gui_qt.qc_workspace import QtQcControllerWindow
 from gui_qt.startup_screen import QtStartupScreen
 from gui_qt.theme import apply_easyqc_theme, configure_application_identity
@@ -50,7 +50,8 @@ def schedule_qt_startup_warning(window, message: str | None) -> None:
         lambda: QMessageBox.warning(
             window,
             translate_ui_text("日志记录受限"),
-            message,
+            translate_ui_text("EasyQC 可以照常使用，但日志文件写不了，出错时没有记录可查。")
+            + f"\n\n{message}",
         ),
     )
 
@@ -165,7 +166,7 @@ def run_qt_application(
 
 def launch_qt(
     argv: Sequence[str],
-    registry_path: Path | None = None,
+    registry_path: Path,
 ) -> int:
     """Compose Core services and run the routed Qt product shell."""
 
@@ -206,6 +207,11 @@ def run_qt_qc(
         window,
         get_logging_status().warning_message,
     )
+    # The command line is one way to start QC, so the same setting decides.
+    if workflow.has_viewer_command and auto_open_viewer_on_start(
+        QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+    ):
+        QTimer.singleShot(0, window.workspace.open_current_viewer)
     if exit_after_ms is not None:
         QTimer.singleShot(max(0, int(exit_after_ms)), app.quit)
     try:
@@ -228,17 +234,13 @@ def launch_qt_qc(
     module: str,
     rater: str,
     easyqcid: str,
-    registry_path: Path | None = None,
+    registry_path: Path,
 ) -> int:
     """Compose Core services and launch one direct Qt QC session."""
 
     install_error_hooks()
     start_reading_terminal_environment()
-    resolved_registry_path = (
-        Path(registry_path)
-        if registry_path is not None
-        else Path(__file__).resolve().parents[1] / "projects.json"
-    )
+    resolved_registry_path = Path(registry_path)
     launch = resolve_qcpage_launch(
         project,
         module,

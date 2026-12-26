@@ -14,10 +14,12 @@ import pandas as pd
 from core.code_executor import CodeExecutor, template_variable_names
 from core.command_output import CommandOutputBatch, ViewerExecutionContext
 from core.event_bus import Event, EventBus, EventType
+from core.rating_history import VisitLog, read_history
 from core.rating_identity import (
     RatingIdentity,
     RatingIdentityError,
     build_rating_filename,
+    rating_path_fits,
     validate_easyqcid,
     validate_module_name,
     validate_rater,
@@ -37,11 +39,13 @@ from models.qcmodule import (
 )
 from models.rating import Rating
 from utils import __version__
+from utils.logger import log_warning
 
 
 # Joins the checked tag labels of a queue item (as stored labels, not
 # translated) in ``queue_summary``.
 QUEUE_TAG_SEPARATOR = "、"
+PATH_TOO_LONG_REASON = "Rating file path is too long"
 
 
 class QcSessionError(RuntimeError):
@@ -111,9 +115,9 @@ def require_viewer_template(module: QCModule) -> None:
             (group.code or "").strip()
             for group in ordered_command_groups(module.commands)
         ):
-            raise QcSessionError("The QC module has no viewer command template")
+            raise QcSessionError("质控模块没有查看器命令")
     elif not (module.code or "").strip():
-        raise QcSessionError("The QC module has no viewer command template")
+        raise QcSessionError("质控模块没有查看器命令")
 
 
 def _judgement(module: QCModule) -> tuple:
@@ -154,6 +158,8 @@ def render_viewer_commands(
     debugger, so what the debugger shows is what QC runs: list columns and
     project constants are the variables, a name present in both is an
     error, and a used column that is empty for this entry stops the launch.
+    List values are escaped where they land in the command
+    (:mod:`core.command_values`).
     Nothing is started and nothing is written.
     """
 
@@ -164,8 +170,7 @@ def render_viewer_commands(
     collisions = sorted(set(map(str, row_values)) & set(map(str, constants)))
     if collisions:
         raise QcSessionError(
-            "Viewer variables conflict between project constants and "
-            f"list columns: {collisions}"
+            f"常量与名单中的列重名，命令不知道用哪一个: {collisions}"
         )
     used_templates = (
         [group.code or "" for group in groups] if uses_groups else [template]
@@ -181,6 +186,8 @@ def render_viewer_commands(
     if empty:
         raise QcEmptyValueError(empty)
     variables = {**row_values, **constants}
+    # Cells of the list are data: they are escaped, constants are not.
+    columns = frozenset(map(str, row_values))
     shells: dict[int, bool] | None = None
     if uses_groups:
         rendered_parts: list[str] = []
@@ -191,7 +198,7 @@ def render_viewer_commands(
             if not code:
                 continue
             part_text, part_commands = code_executor.render_command_plan(
-                code, variables
+                code, variables, data=columns, shell=group.interper == "shell",
             )
             for command in part_commands.values():
                 index = len(commands)
@@ -200,9 +207,11 @@ def render_viewer_commands(
             rendered_parts.append(part_text)
         rendered = ";|".join(rendered_parts)
     else:
-        rendered, commands = code_executor.render_command_plan(template, variables)
+        rendered, commands = code_executor.render_command_plan(
+            template, variables, data=columns, shell=module.interper == "shell",
+        )
     if not commands:
-        raise QcSessionError("Viewer template produced no commands")
+        raise QcSessionError("查看器命令是空的")
     invalid_command_indices = [
         key
         for key in commands
@@ -290,6 +299,11 @@ class QcWorkflowService:
         self._seen_rating: SeenRating | None = None
         self._saved_judgement: tuple | None = None
         self._saved_evidence: tuple | None = None
+        # What the item showed when it was read or saved last; edits that end
+        # up there again are no unsaved changes.
+        self._clean_state: tuple = ()
+        self._records_visits = False
+        self._visits = VisitLog(self._store_visits)
 
         configured_module = QCModule.from_legacy_dict(deepcopy(self._module_template))
         try:
@@ -336,7 +350,7 @@ class QcWorkflowService:
             else None
         )
         if not self._subject_ids:
-            raise QcIdentityError("QC requires at least one subject")
+            raise QcIdentityError("质控名单里没有条目")
         if initial_easyqcid is None:
             self._current_index = 0
         else:
@@ -359,13 +373,13 @@ class QcWorkflowService:
     @classmethod
     def _validated_subject_ids(cls, source: pd.DataFrame) -> tuple[str, ...]:
         if "easyqcid" not in source.columns:
-            raise QcIdentityError("QC subject table is missing easyqcid")
+            raise QcIdentityError("质控名单没有 easyqcid 列")
         identities = tuple(cls._validated_easyqcid(value) for value in source["easyqcid"])
         duplicates = sorted(
             identity for identity, count in Counter(identities).items() if count > 1
         )
         if duplicates:
-            raise QcIdentityError(f"QC subject table contains duplicate easyqcid: {duplicates}")
+            raise QcIdentityError(f"质控名单有重复的 easyqcid: {duplicates}")
         casefolded: dict[str, str] = {}
         case_collisions: set[tuple[str, str]] = set()
         for identity in identities:
@@ -374,8 +388,7 @@ class QcWorkflowService:
                 case_collisions.add(tuple(sorted((prior, identity))))
         if case_collisions:
             raise QcIdentityError(
-                "QC subject table contains case-only easyqcid collisions: "
-                f"{sorted(case_collisions)}"
+                f"质控名单有只差大小写的 easyqcid: {sorted(case_collisions)}"
             )
         return identities
 
@@ -569,11 +582,11 @@ class QcWorkflowService:
     def _require_writable(self) -> None:
         self._require_active()
         if self.watch_mode:
-            raise QcReadOnlyError(f"QC session is read-only: {self.read_only_reason}")
+            raise QcReadOnlyError(f"质控窗口是只读的: {self.read_only_reason}")
 
     def _require_active(self) -> None:
         if self._closed:
-            raise QcSessionError("QC session is closed")
+            raise QcSessionError("质控窗口已关闭")
 
     def _fresh_working_module(self) -> QCModule:
         module = QCModule.from_legacy_dict(deepcopy(self._module_template))
@@ -641,8 +654,21 @@ class QcWorkflowService:
         self._seen_rating = seen
         self._case_read_only_reasons = case_reasons
         self._dirty = False
+        self._clean_state = self._edited_state()
+        if (
+            rating_payload is None and seen is not None
+            and not rating_path_fits(self._rating_path())
+        ):
+            # Said now, not after the item has been rated.
+            case_reasons.append(PATH_TOO_LONG_REASON)
         if rating_payload is not None:
             self._note_queue_status(self.current_easyqcid, module)
+
+    def _edited_state(self) -> tuple:
+        return _judgement(self._working_module), self._working_module.notes or ""
+
+    def _note_edit(self) -> None:
+        self._dirty = self._edited_state() != self._clean_state
 
     def _rating_path(self, easyqcid: str | None = None) -> Path:
         """Where the rating of one item (the current one) is kept."""
@@ -661,6 +687,49 @@ class QcWorkflowService:
         self._queue_tag_flags[identity] = tuple(
             bool(tag.value) for tag in module.tags.values()
         )
+
+    # ---------------------------------------------------- history of the ratings
+    def record_visits(self, enabled: bool) -> None:
+        """Whether opening and leaving an item is noted in its rating file.
+
+        Off until the QC window turns it on: a session that only runs a
+        command is no visit. The window turns it off while it is read-only;
+        nothing is written then.
+        """
+
+        self._require_active()
+        self._visits.leave()
+        self._records_visits = bool(enabled)
+        self._enter_item()
+
+    def _enter_item(self) -> None:
+        if self._records_visits and not self.watch_mode:
+            self._visits.enter(self.current_easyqcid)
+
+    def _store_visits(self, easyqcid: str, visits: list[dict[str, Any]]) -> bool:
+        if self._rating_dir is None:
+            return False
+        return self._rating_store.add_visits(
+            self._rating_path(easyqcid),
+            RatingIdentity(
+                self._module_template["name"], self._module_template["rater"], easyqcid
+            ),
+            visits,
+        )
+
+    @property
+    def visit_problem(self) -> str:
+        """Why times of entering and leaving are not in the files yet, or ""."""
+
+        return self._visits.problem
+
+    def rating_history(self, easyqcid: str) -> list[Any]:
+        """The history in one item's rating file as it is now; empty without one."""
+
+        identity = self._validated_easyqcid(easyqcid)
+        if self._rating_dir is None or not self._module_template.get("rater"):
+            return []
+        return read_history(self._rating_path(identity))
 
     # ---------------------------------------- other windows on the same ratings
     def holds_rating(self, path: str | Path) -> bool:
@@ -761,12 +830,12 @@ class QcWorkflowService:
         score = self._working_module.scores[key]
         if value is not None and str(value) not in score.allowed_values:
             raise QcSessionError(
-                f"Invalid value for {score.label}: {value!r}; allowed={score.allowed_values}"
+                f"{score.label} 不能取 {value!r}，可以取: {score.allowed_values}"
             )
         normalized = None if value is None else str(value)
         if score.value != normalized:
             score.value = normalized
-            self._dirty = True
+            self._note_edit()
 
     def set_tag(self, key: str, value: bool) -> None:
         self._require_writable()
@@ -775,14 +844,14 @@ class QcWorkflowService:
         normalized = bool(value)
         if self._working_module.tags[key].value != normalized:
             self._working_module.tags[key].value = normalized
-            self._dirty = True
+            self._note_edit()
 
     def set_notes(self, notes: str) -> None:
         self._require_writable()
         normalized = str(notes)
         if (self._working_module.notes or "") != normalized:
             self._working_module.notes = normalized
-            self._dirty = True
+            self._note_edit()
 
     def viewer_plan(self) -> ViewerPlan:
         require_viewer_template(self._working_module)
@@ -965,7 +1034,7 @@ class QcWorkflowService:
             raise TypeError("debug_launch requires QCModule")
         position = self._subject_index.get(str(easyqcid))
         if position is None:
-            raise QcIdentityError(f"{easyqcid} is not in this QC queue")
+            raise QcIdentityError(f"这一条不在质控队列里: {easyqcid}")
         row = self._source.iloc[position]
         rendered = render_viewer_commands(
             module,
@@ -1067,6 +1136,10 @@ class QcWorkflowService:
         self._require_active()
         return self._code_executor.command_output_since(after_sequence)
 
+    def has_running_commands(self) -> bool:
+        self._require_active()
+        return bool(self._code_executor.has_running_commands())
+
     def running_commands(self) -> tuple[Any, ...]:
         """Viewer commands of this session that EasyQC still tracks."""
 
@@ -1079,7 +1152,7 @@ class QcWorkflowService:
         self._require_active()
         return int(self._code_executor.stop_commands(execution_ids))
 
-    def save(self, *, overwrite: bool = False) -> Path:
+    def save(self, *, overwrite: bool = False, leaving: bool = False) -> Path:
         """Write the current item's rating.
 
         Raises ``RatingChangedElsewhereError`` when another window or program
@@ -1091,6 +1164,13 @@ class QcWorkflowService:
         rating again with the same scores and tags (a corrected note) keeps
         what is stored: opening the item again, perhaps with a newer viewer,
         is not a new judgement.
+
+        What changed goes into the file's history (:mod:`core.rating_history`).
+        ``leaving``: the caller moves to another item next, so the visit ends
+        with this save and needs no write of its own.
+
+        An item with nothing scored, ticked or noted is refused unless it has
+        a rating to clear: the file would count as a rating that nobody made.
         """
 
         self._require_writable()
@@ -1102,7 +1182,12 @@ class QcWorkflowService:
             else self._working_module.rater
         )
         if not rater:
-            raise QcReadOnlyError("QC session is read-only: rater is not configured")
+            raise QcReadOnlyError("没有填写质控员，质控窗口是只读的")
+        if (
+            Rating.from_module(self._working_module).is_unrated
+            and not self._rating_path().exists()
+        ):
+            raise QcSessionError("这一条还没有评分，没有保存。要跳过这一条，请点“下一个”")
         previous_time = self._working_module.time
         self._working_module.time = datetime.now()
         rating = Rating.from_module(self._working_module)
@@ -1121,6 +1206,7 @@ class QcWorkflowService:
         rating.code_exe, rating.viewer_record, rating.easyqc_version = evidence
         if overwrite or self._seen_rating is None:
             self._seen_rating = SeenRating.of(self._rating_path())
+        visits = self._visits.for_save(self.current_easyqcid, leaving=leaving)
         try:
             path = self._rating_store.save_rating_to_rater_dir(
                 self._rating_dir,
@@ -1128,13 +1214,16 @@ class QcWorkflowService:
                 _without_software(self._module_template),
                 directory_index=self._rating_file_index,
                 seen=self._seen_rating,
+                visits=visits,
             )
         except Exception:
             self._working_module.time = previous_time
             raise
+        self._visits.saved(self.current_easyqcid, visits)
         self._saved_judgement, self._saved_evidence = judgement, evidence
         self._note_queue_status(self.current_easyqcid, self._working_module)
         self._dirty = False
+        self._clean_state = self._edited_state()
         if self._event_bus is not None:
             data = {
                 **self._event_context,
@@ -1149,7 +1238,8 @@ class QcWorkflowService:
         return path
 
     def save_and_move(self, delta: int) -> Path:
-        path = self.save()
+        target = self._current_index + int(delta)
+        path = self.save(leaving=delta != 0 and 0 <= target < len(self._subject_ids))
         self.move(delta)
         return path
 
@@ -1178,11 +1268,11 @@ class QcWorkflowService:
         if target_index == self._current_index:
             return False
         if self._dirty and not discard_changes:
-            raise QcSessionError("Cannot navigate with unsaved QC draft")
+            raise QcSessionError("评分还没有保存，不能切换条目")
 
         previous_index = self._current_index
         previous_module = self._working_module
-        previous_dirty = self._dirty
+        previous_dirty, previous_clean = self._dirty, self._clean_state
         previous_case_reasons = self._case_read_only_reasons
         # Closing managed viewers on case switch is the module-level launch
         # policy behind the "close viewers before relaunching" checkbox.
@@ -1197,9 +1287,12 @@ class QcWorkflowService:
         except Exception:
             self._current_index = previous_index
             self._working_module = previous_module
-            self._dirty = previous_dirty
+            self._dirty, self._clean_state = previous_dirty, previous_clean
             self._case_read_only_reasons = previous_case_reasons
+            self._visits.stay()
             raise
+        self._visits.leave()
+        self._enter_item()
         return True
 
     def discard_changes(self) -> bool:
@@ -1214,11 +1307,19 @@ class QcWorkflowService:
     def close(self) -> None:
         if self._closed:
             return
+        self._visits.leave()
+        if self._visits.problem:
+            log_warning(
+                "QC times of entering and leaving were not written: "
+                f"{self._visits.problem}",
+                "QcWorkflowService",
+            )
         self._code_executor.close_current_processes()
         self._closed = True
 
 
 __all__ = [
+    "PATH_TOO_LONG_REASON",
     "QUEUE_TAG_SEPARATOR",
     "QcEmptyValueError",
     "QcIdentityError",

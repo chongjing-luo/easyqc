@@ -320,7 +320,7 @@ def test_workflow_uses_runner_context_only_after_the_job_is_allocated(
     )
 
 
-def test_preparation_builds_canonical_candidate_ci_request_and_three_reports(
+def test_preparation_builds_canonical_candidate_ci_request_and_two_reports(
     tmp_path: Path,
 ) -> None:
     module = _preparation_module()
@@ -348,13 +348,15 @@ def test_preparation_builds_canonical_candidate_ci_request_and_three_reports(
     assert tuple(check.name for check in plan.checks) == (
         "core-suite",
         "qt-offscreen-suite",
-        "managed-runtime-suite",
     )
     assert tuple(check.report_path for check in plan.checks) == (
         "reports/core-suite.json",
         "reports/qt-offscreen-suite.json",
-        "reports/managed-runtime-suite.json",
     )
+    for check in plan.checks:
+        for argument in check.argv:
+            if argument.startswith("tests/"):
+                assert (Path(__file__).parents[2] / argument).exists(), argument
     core_argv = plan.checks[0].argv
     assert "tests/test_models" in core_argv
     assert "tests/test_core" in core_argv

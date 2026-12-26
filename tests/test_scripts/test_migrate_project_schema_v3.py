@@ -357,3 +357,26 @@ def test_registered_migration_switches_only_after_verified_backup(
     assert report["status"] == "completed"
     assert report["project_name"] == "DEMO"
     assert (result.backup_dir / "ROLLBACK.md").exists()
+
+
+def test_a_refused_migration_leaves_no_stage_and_names_the_backup(tmp_path: Path) -> None:
+    project = _make_legacy_project(tmp_path / "live")
+    registry = _registry(tmp_path / "live", "DEMO", project)
+    how = {"registry_path": registry, "project_name": "DEMO", "backup_parent": tmp_path / "backups"}
+    migrate_registered_project(**how, timestamp="20260729_010203")
+
+    with pytest.raises(MigrationError, match="not changed.*20260729_010204"):
+        migrate_registered_project(**how, timestamp="20260729_010204")
+    assert not list((tmp_path / "live").glob(".*stage*"))
+
+
+def test_an_interrupted_migration_says_where_the_project_is(tmp_path: Path) -> None:
+    project = _make_legacy_project(tmp_path / "live")
+    registry = _registry(tmp_path / "live", "DEMO", project)
+    hold = project.with_name(f".{project.name}_pre_schema3_hold_20260729_010203")
+    project.rename(hold)
+    with pytest.raises(MigrationError, match="Rename it back") as refused:
+        migrate_registered_project(
+            registry_path=registry, project_name="DEMO", backup_parent=tmp_path / "backups"
+        )
+    assert str(hold) in str(refused.value)

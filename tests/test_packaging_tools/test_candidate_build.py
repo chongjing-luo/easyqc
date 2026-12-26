@@ -57,19 +57,19 @@ REQUIRED_TOCS = (
     "COLLECT-00.toc",
 )
 RELEASE_ORCHESTRATOR_FILES = (
-    "build.py",
-    "packaging_tools/contracts.py",
-    "packaging_tools/artifact_manifest.py",
-    "packaging_tools/component_evidence.py",
-    "packaging_tools/component_evidence_io.py",
-    "packaging_tools/component_inventory.py",
-    "packaging_tools/conda_component_evidence.py",
-    "packaging_tools/debian_component_evidence.py",
+    "packaging/build.py",
+    "packaging/packaging_tools/contracts.py",
+    "packaging/packaging_tools/artifact_manifest.py",
+    "packaging/packaging_tools/component_evidence.py",
+    "packaging/packaging_tools/component_evidence_io.py",
+    "packaging/packaging_tools/component_inventory.py",
+    "packaging/packaging_tools/conda_component_evidence.py",
+    "packaging/packaging_tools/debian_component_evidence.py",
 )
 
 
 def test_tracked_component_policy_is_canonical_metadata_capture_seed() -> None:
-    policy_path = build_script.SCRIPT_DIR / "packaging/component_policy.json"
+    policy_path = build_script.PROJECT_ROOT / "packaging/component_policy.json"
     policy_bytes = policy_path.read_bytes()
     policy = json.loads(policy_bytes)
 
@@ -93,7 +93,7 @@ def test_tracked_component_policy_is_canonical_metadata_capture_seed() -> None:
         assert rule["notice_sha256"] == {
             notice["destination_path"]: notice["sha256"]
         }
-        assert sha256_file(build_script.SCRIPT_DIR / notice["source_path"]) == (
+        assert sha256_file(build_script.PROJECT_ROOT / notice["source_path"]) == (
             notice["sha256"]
         )
 
@@ -123,9 +123,9 @@ def _source_archive(
     for relative in RELEASE_ORCHESTRATOR_FILES:
         _write(
             source / relative,
-            (build_script.SCRIPT_DIR / relative).read_bytes(),
+            (build_script.PROJECT_ROOT / relative).read_bytes(),
         )
-    _write(source / "easyqc.spec", b"# exact fixture spec\n")
+    _write(source / "packaging/easyqc.spec", b"# exact fixture spec\n")
     _write(source / "easyqc.py", b"print('fixture')\n")
     _write(source / "packaging/licenses/fixture.txt", notice_bytes)
     _write(
@@ -301,7 +301,7 @@ def _install_mock_build(
         assert Path(evidence_index_path).is_file()
         assert Path(build_dir).name == "build"
         assert runtime_identity.version == "3.10.17"
-        assert (Path(source_root) / "easyqc.spec").is_file()
+        assert (Path(source_root) / "packaging/easyqc.spec").is_file()
         assert cursor_runtime is not None
         assert release_version == "1.0.0"
         assert source_revision == "a" * 40
@@ -343,7 +343,7 @@ def _install_mock_build(
         assert cursor_runtime is not None
         assert product_version == "1.0.0"
         assert Path(python_executable).resolve() == Path(sys.executable).resolve()
-        assert (Path(source_root) / "easyqc.spec").is_file()
+        assert (Path(source_root) / "packaging/easyqc.spec").is_file()
         if build_error is not None:
             raise build_error
         work = Path(work_path) / "easyqc"
@@ -525,7 +525,7 @@ def test_run_pyinstaller_uses_explicit_paths_without_a_resolver(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "source"
-    _write(source / "easyqc.spec", b"# fixture spec\n")
+    _write(source / "packaging/easyqc.spec", b"# fixture spec\n")
     observed: list[tuple[list[str], dict[str, object]]] = []
     monkeypatch.setattr(build_script, "SYSTEM", "Windows")
     monkeypatch.setenv("PYTHONPATH", "/untrusted/pythonpath")
@@ -561,7 +561,7 @@ def test_run_pyinstaller_uses_explicit_paths_without_a_resolver(
 
     command, kwargs = observed[0]
     assert command[:3] == [str(python_executable), "-m", "PyInstaller"]
-    assert command.count(str(source / "easyqc.spec")) == 1
+    assert command.count(str(source / "packaging/easyqc.spec")) == 1
     assert command[command.index("--workpath") + 1] == str(tmp_path / "work")
     assert command[command.index("--distpath") + 1] == str(tmp_path / "dist")
     assert not {"pip", "uv", "install"}.intersection(command)
@@ -632,7 +632,7 @@ def test_source_archive_extraction_rejects_link_entries(
 ) -> None:
     archive_path = tmp_path / "source.tar"
     with tarfile.open(archive_path, "w") as archive:
-        link = tarfile.TarInfo("easyqc.spec")
+        link = tarfile.TarInfo("packaging/easyqc.spec")
         link.type = tarfile.SYMTYPE
         link.linkname = "outside.spec"
         archive.addfile(link)
@@ -644,10 +644,10 @@ def test_source_archive_extraction_rejects_link_entries(
 @pytest.mark.parametrize(
     "changed_relative",
     [
-        "build.py",
-        "packaging_tools/component_evidence.py",
-        "packaging_tools/conda_component_evidence.py",
-        "packaging_tools/debian_component_evidence.py",
+        "packaging/build.py",
+        "packaging/packaging_tools/component_evidence.py",
+        "packaging/packaging_tools/conda_component_evidence.py",
+        "packaging/packaging_tools/debian_component_evidence.py",
     ],
 )
 def test_release_orchestrator_must_match_the_authenticated_source_archive(
@@ -658,7 +658,7 @@ def test_release_orchestrator_must_match_the_authenticated_source_archive(
     for relative in RELEASE_ORCHESTRATOR_FILES:
         _write(
             source / relative,
-            (build_script.SCRIPT_DIR / relative).read_bytes(),
+            (build_script.PROJECT_ROOT / relative).read_bytes(),
         )
     _write(source / changed_relative, b"different build orchestrator\n")
 
@@ -1015,14 +1015,17 @@ def _explicit_build_role_fixture(
         "EasyQC",
         "_internal/base_library.zip",
         "_internal/libxcb-cursor.so.0",
-        "_internal/template/hcpall_template.scene",
     ]
     if problem == "missing":
-        paths.remove("_internal/template/hcpall_template.scene")
+        paths.remove("_internal/libxcb-cursor.so.0")
     elif problem == "renamed":
-        paths[-1] = "_internal/template/hcpall_template.scenex"
-    elif problem == "fifth":
+        paths[-1] = "_internal/libxcb-cursor.so.1"
+    elif problem == "extra":
         paths.append("_internal/unmatched.bin")
+    elif problem == "documents":
+        paths += ["_internal/README.md", "_internal/docs/manual/en/images/project.png"]
+    elif problem == "other-document":
+        paths.append("_internal/docs/development.md")
     for path in paths:
         _write(artifact / path, f"fixture {path}\n".encode())
     manifest = create_artifact_manifest(artifact)
@@ -1067,7 +1070,6 @@ def _explicit_build_role_fixture(
         "EasyQC": app_id,
         "_internal/base_library.zip": python_id,
         "_internal/libxcb-cursor.so.0": cursor_id,
-        "_internal/template/hcpall_template.scene": app_id,
     }
     if problem == "pre-owned":
         components[app_id]["collected_files"] = [
@@ -1106,15 +1108,13 @@ def test_explicit_build_roles_bind_exact_authenticated_components(
         "EasyQC",
         "_internal/base_library.zip",
         "_internal/libxcb-cursor.so.0",
-        "_internal/template/hcpall_template.scene",
     ]
     assert [item["collected_file"]["source_kind"] for item in assignments] == [
         "pyinstaller-generated",
         "pyinstaller-generated",
         "verified-cursor-deb",
-        "easyqc-source-file",
     ]
-    assert assignments[0]["component_id"] == assignments[3]["component_id"]
+    assert assignments[0]["component_id"] == "application:easyqc@1.0.0"
     assert assignments[1]["component_id"] == "library:python@3.10.17"
     assert assignments[2]["component_id"] == (
         "library:libxcb-cursor0@0.1.1-4ubuntu1"
@@ -1139,14 +1139,15 @@ def test_explicit_build_roles_bind_exact_authenticated_components(
         ("missing", "exact unmatched build roles"),
         ("renamed", "exact unmatched build roles"),
         ("duplicate", "duplicate COLLECT final path"),
-        ("fifth", "exact unmatched build roles"),
+        ("extra", "exact unmatched build roles"),
+        ("other-document", "exact unmatched build roles"),
         ("pre-owned", "exact unmatched build roles"),
         ("missing-component", "authenticated component"),
         ("wrong-component-kind", "Conda Python"),
         ("wrong-python-version", "Conda Python"),
     ],
 )
-def test_explicit_build_roles_reject_missing_renamed_duplicate_or_fifth_role(
+def test_explicit_build_roles_reject_missing_renamed_duplicate_or_extra_role(
     tmp_path: Path,
     problem: str,
     message: str,
@@ -1162,6 +1163,49 @@ def test_explicit_build_roles_reject_missing_renamed_duplicate_or_fifth_role(
             manifest,
             components,
             role_component_ids,
+        )
+
+
+def test_the_documentation_pages_belong_to_the_easyqc_component(tmp_path: Path) -> None:
+    manifest, rows, components, role_component_ids = _explicit_build_role_fixture(
+        tmp_path, problem="documents"
+    )
+
+    assignments = build_script._assign_explicit_build_roles(
+        rows, manifest, components, role_component_ids
+    )
+
+    found = {
+        item["collected_file"]["final_path"]: (
+            item["component_id"],
+            item["collected_file"]["source_kind"],
+            item["collected_file"]["source_locator"],
+        )
+        for item in assignments
+    }
+    assert len(found) == 5
+    assert found["_internal/docs/manual/en/images/project.png"] == (
+        "application:easyqc@1.0.0",
+        "easyqc-source-file",
+        "easyqc-source/docs/manual/en/images/project.png",
+    )
+    assert found["_internal/README.md"][2] == "easyqc-source/README.md"
+
+
+def test_bundled_documentation_must_match_the_authenticated_source(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    _write(source / "README.md", b"same\n")
+    _write(source / "docs/manual/zh-CN/11-install.md", b"source\n")
+    artifact = tmp_path / "artifact"
+    _write(artifact / "_internal/README.md", b"same\n")
+    build_script._verify_bundled_documents(source, create_artifact_manifest(artifact))
+
+    _write(artifact / "_internal/docs/manual/zh-CN/11-install.md", b"other\n")
+    with pytest.raises(ReleaseContractError, match="11-install.md"):
+        build_script._verify_bundled_documents(
+            source, create_artifact_manifest(artifact)
         )
 
 
@@ -3315,7 +3359,7 @@ def _install_composite_v3_fixture(
         "_internal/libpython.so",
         "_internal/libsystem.so",
         "_internal/libxcb-cursor.so.0",
-        "_internal/template/hcpall_template.scene",
+        "_internal/README.md",
     )
     for relative in paths:
         _write(artifact / relative, f"fixture {relative}\n".encode())
@@ -3327,7 +3371,7 @@ def _install_composite_v3_fixture(
 
     source_root = build_dir / "source"
     _write(source_root / "LICENSE", b"EasyQC fixture license\n")
-    _write(source_root / "easyqc.spec", b"# authenticated fixture spec\n")
+    _write(source_root / "packaging/easyqc.spec", b"# authenticated fixture spec\n")
     cursor_parent = build_dir / "linux-cursor-sysroot/usr/lib"
     cursor_target = _write(
         cursor_parent / "libxcb-cursor.so.0.0.0",
@@ -3347,8 +3391,8 @@ def _install_composite_v3_fixture(
         reviewed_cursor_notice.read_bytes(),
     )
     _write(
-        source_root / "template/hcpall_template.scene",
-        (artifact / "_internal/template/hcpall_template.scene").read_bytes(),
+        source_root / "README.md",
+        (artifact / "_internal/README.md").read_bytes(),
     )
     _write(
         artifact / "_internal/libxcb-cursor.so.0",
@@ -3367,8 +3411,8 @@ def _install_composite_v3_fixture(
         "_internal/libpython.so": str(tmp_path / "conda/libpython.so"),
         "_internal/libsystem.so": "/usr/lib/libsystem.so",
         "_internal/libxcb-cursor.so.0": str(cursor_library),
-        "_internal/template/hcpall_template.scene": str(
-            source_root / "template/hcpall_template.scene"
+        "_internal/README.md": str(
+            source_root / "README.md"
         ),
     }
     collect_rows = [
@@ -3958,7 +4002,7 @@ def test_component_evidence_v3_rejects_duplicate_component_evidence_and_privacy(
     ("problem", "expected_error"),
     [
         ("candidate-mutation", "candidate changed"),
-        ("source-mutation", "source template does not match"),
+        ("source-mutation", "bundled documentation does not match"),
         ("unsafe-cursor-link", "escapes cursor sysroot|not a real regular file"),
         ("oversize-source", "exceeds (component evidence limit|16777216 bytes)"),
     ],
@@ -3974,8 +4018,8 @@ def test_component_evidence_v3_rejects_mutation_link_escape_and_oversize(
         _write(Path(fixture["artifact"]) / "EasyQC", b"mutated candidate\n")
     elif problem == "source-mutation":
         _write(
-            Path(fixture["source_root"]) / "template/hcpall_template.scene",
-            b"mutated source template\n",
+            Path(fixture["source_root"]) / "README.md",
+            b"mutated source page\n",
         )
     elif problem == "unsafe-cursor-link":
         copyright_path = Path(fixture["cursor_runtime"].copyright_path)

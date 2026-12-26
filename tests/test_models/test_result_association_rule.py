@@ -5,8 +5,7 @@ import json
 import pytest
 
 from models.result_association import (
-    DEFAULT_OUTPUT_SUFFIX, PLACEHOLDER_SPELLINGS, RANK_PLACEHOLDER, RANK_PLACEHOLDER_EN,
-    VALUE_PLACEHOLDER, VALUE_PLACEHOLDER_EN, ResultAssociationRule, is_reserved_output,
+    DEFAULT_OUTPUT_SUFFIX, ResultAssociationRule, is_reserved_output,
 )
 
 
@@ -41,7 +40,17 @@ def test_rules_without_a_discriminator_are_unchanged():
     }
 
 
-@pytest.mark.parametrize("suffix", ["_{值}", "_{序号}", "{值}", "run-{序号}"])
+def test_only_a_rule_that_is_off_says_so_in_the_settings():
+    # A version that does not know the field still reads rules that are on.
+    assert _rule().enabled and "enabled" not in _rule().to_dict()
+    off = _rule(enabled=False)
+    assert off.to_dict() == _rule().to_dict() | {"enabled": False}
+    assert ResultAssociationRule.from_dict(json.loads(json.dumps(off.to_dict()))) == off
+    with pytest.raises(ValueError, match="enabled"):
+        _rule(enabled="no")
+
+
+@pytest.mark.parametrize("suffix", ["_{value}", "_{index}", "{value}", "run-{index}"])
 def test_discriminator_and_suffix_survive_a_json_round_trip(suffix):
     rule = _rule(discriminator="run", output_suffix=suffix)
     restored = ResultAssociationRule.from_dict(json.loads(json.dumps(rule.to_dict())))
@@ -54,17 +63,22 @@ def test_a_blank_suffix_is_the_default_suffix():
         rule = _rule(discriminator="run", output_suffix=blank)
         assert rule.output_suffix is None
         assert rule == _rule(discriminator="run")
-    assert DEFAULT_OUTPUT_SUFFIX == "_{值}"
+    assert DEFAULT_OUTPUT_SUFFIX == "_{value}"
 
 
-def test_english_placeholders_are_stored_in_their_canonical_spelling():
-    assert PLACEHOLDER_SPELLINGS == (("{值}", "{value}"), ("{序号}", "{index}"))
-    assert (VALUE_PLACEHOLDER, VALUE_PLACEHOLDER_EN, RANK_PLACEHOLDER, RANK_PLACEHOLDER_EN) == (
-        "{值}", "{value}", "{序号}", "{index}",
-    )
-    rule = _rule(discriminator="run", output_suffix="_{index}")
-    assert rule.output_suffix == "_{序号}"
-    assert _rule(discriminator="run", output_suffix="{value}").output_suffix == "{值}"
+@pytest.mark.parametrize(("older", "stored"), [
+    ("_{值}", "_{value}"), ("_{序号}", "_{index}"),
+    ("s{值: session }_r{值:run}", "s{value:session}_r{value:run}"),
+    ("{value}-{值:run}", "{value}-{value:run}"),
+])
+def test_a_rule_stored_with_chinese_placeholders_is_the_same_rule(older, stored):
+    """EasyQC 1.4.0 把占位符按中文存进项目；读进来就是同一条规则，再存就是英文。"""
+
+    columns = ["session", "run"]
+    rule = _rule(discriminator=columns, output_suffix=stored)
+    payload = rule.to_dict() | {"output_suffix": older}
+    assert ResultAssociationRule.from_dict(payload) == rule
+    assert ResultAssociationRule.from_dict(payload).to_dict()["output_suffix"] == stored
 
 
 @pytest.mark.parametrize("changes", [
@@ -73,12 +87,12 @@ def test_english_placeholders_are_stored_in_their_canonical_spelling():
     {"discriminator": ["run", "run"]}, {"discriminator": ["run", ""]},
     {"discriminator": [" run "]}, {"discriminator": ["run", "easyqcid"]},
     {"discriminator": ["run", 5]},
-    {"output_suffix": 5}, {"output_suffix": "_{值}"},
+    {"output_suffix": 5}, {"output_suffix": "_{value}"},
     {"discriminator": "run", "output_suffix": "_{foo}"},
-    {"discriminator": "run", "output_suffix": "_{值}{序号}"},
-    {"discriminator": "run", "output_suffix": "_a b{值}"},
-    {"discriminator": "run", "output_suffix": "_a.b{值}"},
-    {"discriminator": "run", "output_suffix": "_{值"},
+    {"discriminator": "run", "output_suffix": "_{value}{index}"},
+    {"discriminator": "run", "output_suffix": "_a b{value}"},
+    {"discriminator": "run", "output_suffix": "_a.b{value}"},
+    {"discriminator": "run", "output_suffix": "_{value"},
     # A suffix without a placeholder gives two sources of one target the same
     # name: refused when the rule is written, not only once data collide.
     {"discriminator": "run", "output_suffix": "_x"},
@@ -107,7 +121,7 @@ def test_reserved_output_names_are_recognized():
     for output in ("rest_1", "score"):
         assert _rule(fields=(("x", output),)).fields == (("x", output),)
     for output in ("score1", "master.easyqcid"):
-        with pytest.raises(ValueError, match="reserved"):
+        with pytest.raises(ValueError, match="保留的名字"):
             _rule(fields=(("x", output),))
 
 
@@ -146,19 +160,19 @@ def test_saved_discriminator_columns_are_a_list_or_null():
 
 def test_a_suffix_may_write_one_discriminator_column():
     rule = _rule(
-        discriminator=["session", "run"], output_suffix="s{值: session }_r{value: run }",
+        discriminator=["session", "run"], output_suffix="s{value: session }_r{value: run }",
     )
-    assert rule.output_suffix == "s{值:session}_r{值:run}"
-    # {值} and {值:列名} are one kind of placeholder.
-    assert _rule(discriminator="run", output_suffix="{值}-{值:run}").output_suffix == "{值}-{值:run}"
+    assert rule.output_suffix == "s{value:session}_r{value:run}"
+    # {value} and {value:column} are one kind of placeholder.
+    assert _rule(discriminator="run", output_suffix="{value}-{value:run}").output_suffix == "{value}-{value:run}"
     for bad in (
-        "{值:session}_{序号}",      # the rank cannot be written with a value
-        "{值:}", "{值: }",          # no column named
-        "{值:nope}",                # not a discriminator of this rule
-        "_{值:run",
+        "{value:session}_{index}",      # the rank cannot be written with a value
+        "{value:}", "{value: }",          # no column named
+        "{value:nope}",                # not a discriminator of this rule
+        "_{value:run",
     ):
         with pytest.raises(ValueError):
             _rule(discriminator="run", output_suffix=bad)
     # Naming a column needs a discriminator column at all.
-    with pytest.raises(ValueError, match="needs a discriminator"):
-        _rule(output_suffix="_{值:run}")
+    with pytest.raises(ValueError, match="选了区分列才能写"):
+        _rule(output_suffix="_{value:run}")

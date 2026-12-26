@@ -104,7 +104,7 @@ def test_project_module_repository_enforces_case_insensitive_uniqueness(
         for path in repository.root.glob("*.json")
     }
 
-    with pytest.raises(ModuleRepositoryError, match="already exists"):
+    with pytest.raises(ModuleRepositoryError, match="已存在"):
         repository.save(
             ModuleRecord.create(
                 _module("anatqc"),
@@ -145,7 +145,7 @@ def test_project_repository_blocks_rated_module_rename_and_name_reuse(
     renamed_module = deepcopy(original.module)
     renamed_module.name = "RenamedQC"
 
-    with pytest.raises(ModuleRepositoryError, match="rating"):
+    with pytest.raises(ModuleRepositoryError, match="已有评分"):
         repository.save(
             ModuleRecord.create(
                 renamed_module,
@@ -158,7 +158,7 @@ def test_project_repository_blocks_rated_module_rename_and_name_reuse(
     assert original_path.read_bytes() == original_bytes
     repository.delete(original.module_id)
 
-    with pytest.raises(ModuleRepositoryError, match="rating"):
+    with pytest.raises(ModuleRepositoryError, match="评分文件占用"):
         repository.save(
             ModuleRecord.create(
                 _module("anatqc"),
@@ -180,7 +180,7 @@ def test_configuration_module_lifecycle_validates_before_project_write(
     settings_path = projects.current_project.settings_path
     before = settings_path.read_bytes()
 
-    with pytest.raises(ConfigurationError, match="already exists"):
+    with pytest.raises(ConfigurationError, match="已存在"):
         configuration.add_module("anatqc", "Case collision")
     with pytest.raises(ConfigurationError, match="rater"):
         configuration.import_module_payload(
@@ -217,13 +217,13 @@ def test_configuration_blocks_rated_rename_then_deleted_name_reuse(
     )
     candidate.name = "RenamedQC"
 
-    with pytest.raises(ConfigurationError, match="rating"):
+    with pytest.raises(ConfigurationError, match="已有评分"):
         configuration.save_module(candidate, original_name="AnatQC")
 
     assert any(module.name == "AnatQC" for module in configuration.modules())
     configuration.remove_module("AnatQC")
 
-    with pytest.raises(ConfigurationError, match="rating"):
+    with pytest.raises(ConfigurationError, match="评分文件占用"):
         configuration.add_module("anatqc", "Reused")
 
     assert all(module.name.casefold() != "anatqc" for module in configuration.modules())
@@ -306,7 +306,7 @@ def test_project_repository_conflict_check_and_write_share_rating_lock(
         for path in repository.root.glob("*.json")
     }
 
-    with pytest.raises(ModuleRepositoryError, match="already exists"):
+    with pytest.raises(ModuleRepositoryError, match="已存在"):
         repository.save(
             ModuleRecord.create(
                 _module("anatqc"),
@@ -385,7 +385,7 @@ def test_module_rename_check_and_delete_settings_write_share_rating_lock(
     )
     renamed.name = "RenamedQC"
 
-    with pytest.raises(ConfigurationError, match="rating"):
+    with pytest.raises(ConfigurationError, match="已有评分"):
         configuration.save_module(renamed, original_name="AnatQC")
 
     assert settings_path.read_bytes() == before_rename
@@ -421,7 +421,7 @@ def test_stale_project_process_cannot_replace_new_casefold_module(
         for path in sorted((project.path / "modules").glob("*.json"))
     }
 
-    with pytest.raises(ConfigurationError, match="changed|exists"):
+    with pytest.raises(ConfigurationError, match="changed|已存在"):
         second.import_module_payload(
             _module("anatqc").to_legacy_dict(),
         )

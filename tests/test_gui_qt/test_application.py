@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 from pandas.testing import assert_frame_equal
 from PySide6.QtCore import QObject, QSettings
 from PySide6.QtGui import QColor, QFont, QPalette
@@ -187,8 +188,9 @@ def test_direct_qt_qc_uses_cli_rater_and_exits_cleanly(
     ).exists()
 
 
+@pytest.mark.parametrize("opens_viewer", [True, False])
 def test_direct_qt_qc_closes_window_workflow_before_executor(
-    monkeypatch,
+    monkeypatch, opens_viewer,
 ) -> None:
     events = []
 
@@ -203,6 +205,8 @@ def test_direct_qt_qc_closes_window_workflow_before_executor(
             events.append("app.process")
 
     class FakeWorkflow:
+        has_viewer_command = True
+
         def close(self):
             events.append("workflow.close")
 
@@ -232,6 +236,9 @@ def test_direct_qt_qc_closes_window_workflow_before_executor(
         def __init__(self, current_workflow, *, language=None):
             assert current_workflow is workflow
             self.current_workflow = current_workflow
+            self.workspace = SimpleNamespace(
+                open_current_viewer=lambda: events.append("viewer.open")
+            )
 
         @staticmethod
         def show():
@@ -275,6 +282,13 @@ def test_direct_qt_qc_closes_window_workflow_before_executor(
         lambda _app=None: object(),
     )
     monkeypatch.setattr(application_module, "QtQcControllerWindow", FakeWindow)
+    # The setting "open the current item's viewer when QC starts" decides.
+    monkeypatch.setattr(
+        application_module, "auto_open_viewer_on_start", lambda _settings: opens_viewer
+    )
+    monkeypatch.setattr(
+        application_module.QTimer, "singleShot", lambda _ms, call: call()
+    )
     monkeypatch.setattr(application_module, "isValid", lambda _window: True)
     monkeypatch.setattr(
         application_module,
@@ -300,6 +314,7 @@ def test_direct_qt_qc_closes_window_workflow_before_executor(
     assert events.index("window.close") < events.index("workflow.close")
     assert events.index("workflow.close") < events.index("executor.close")
     assert events.count("executor.close") == 1
+    assert events.count("viewer.open") == int(opens_viewer)
 
 
 def test_empty_preview_explains_that_no_project_table_is_connected(qtbot, tmp_path):
@@ -371,7 +386,11 @@ def test_qt_startup_warning_schedules_exactly_one_toolkit_dialog(monkeypatch):
     assert len(callbacks) == 1
     assert callbacks[0][0] == 0
     callbacks[0][1]()
-    assert shown == [(window, "日志记录受限", "file logging unavailable")]
+    ((parent, title, message),) = shown
+    assert (parent, title) == (window, "日志记录受限")
+    # What it means in the interface language, then the detail.
+    assert message.startswith("EasyQC 可以照常使用，但日志文件写不了")
+    assert message.endswith("\n\nfile logging unavailable")
 
 
 def test_qt_event_loop_consumes_current_logging_status_once(monkeypatch):

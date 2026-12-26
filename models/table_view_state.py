@@ -593,6 +593,19 @@ def _filter_expression_to_json_body(
     }
 
 
+def sort_rules_to_json_object(rules: tuple[SortRule, ...]) -> list[dict[str, object]]:
+    """Sort rules on their own, as a module stores them."""
+
+    return [_sort_rule_to_json_object(rule) for rule in rules]
+
+
+def sort_rules_from_json_object(value: object) -> tuple[SortRule, ...]:
+    return tuple(
+        _sort_rule_from_json_object(item, index)
+        for index, item in enumerate(_items(value, "sort_rules"))
+    )
+
+
 def _sort_rule_to_json_object(rule: SortRule) -> dict[str, object]:
     payload: dict[str, object] = {"column": rule.column, "ascending": rule.ascending}
     if rule.formula:

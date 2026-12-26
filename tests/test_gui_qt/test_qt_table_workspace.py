@@ -1364,20 +1364,68 @@ def test_integrated_inspector_reset_close_and_no_table_qc_launch_surface(qtbot):
     assert workspace.inspector_apply_button.isVisible()
 
 
+def test_a_refresh_keeps_open_drafts_while_the_columns_are_the_same(qtbot):
+    """A rating saved in a QC window replaces the table; what is half typed
+    in another window of it is not lost to that."""
+
+    workspace = QtTableWorkspace(_source(), derive_column_callback=lambda *_a: "x")
+    qtbot.addWidget(workspace)
+    sort_dialog = workspace.open_sort_dialog()
+    sort_dialog.editor.set_rules((SortRule("age", False),))
+    derived = workspace.open_derived_column_dialog()
+    derived.name_edit.setText("half_typed")
+    workspace.open_filter_inspector()
+
+    workspace.replace_service(TableViewService(_source()), preserve_state=True)
+    assert workspace.sort_dialog is sort_dialog and sort_dialog.isVisible()
+    assert workspace.derived_column_dialog is derived
+    assert derived.name_edit.text() == "half_typed"
+    assert not workspace.view_inspector.isHidden()
+    assert workspace.apply_view_inspector()
+    sort_dialog.applyRequested.emit(sort_dialog.editor.rules())
+    assert workspace.applied_state.sort_rules == (SortRule("age", False),)
+
+    # Another project's table is something else.
+    workspace.replace_service(TableViewService(_source()), preserve_state=False)
+    assert workspace.derived_column_dialog is None
+
+
+def test_a_closed_new_column_window_is_destroyed(qtbot):
+    workspace = QtTableWorkspace(_source(), derive_column_callback=lambda *_a: "x")
+    qtbot.addWidget(workspace)
+    dialog = workspace.open_derived_column_dialog()
+    dialog.reject()
+    qtbot.waitUntil(lambda: not isValid(dialog), timeout=3000)
+
+
+def test_two_changes_while_a_query_runs_both_count(qtbot):
+    source = _source()
+    workspace = QtTableWorkspace(source, background_row_threshold=1)
+    qtbot.addWidget(workspace)
+    workspace.set_filter_draft((FilterCondition("site", "notna", None, "c1"),))
+    assert workspace.apply_filter_draft()
+    assert workspace.task_controller.busy
+    assert workspace.apply_sort_rules((SortRule("age", False),))
+    qtbot.waitUntil(lambda: not workspace.task_controller.busy, timeout=3000)
+    assert workspace.applied_state.sort_rules == (SortRule("age", False),)
+    assert [item.column for item in workspace.applied_state.conditions] == ["site"]
+
+
 def test_source_replacement_rejects_open_sort_and_columns_drafts(qtbot):
+    other = _source().assign(extra=1)
     workspace = QtTableWorkspace(_source())
     qtbot.addWidget(workspace)
     sort_dialog = workspace.open_sort_dialog()
     sort_dialog.editor.set_rules((SortRule("age", False),))
 
-    workspace.replace_service(TableViewService(_source()), preserve_state=True)
+    workspace.replace_service(TableViewService(other), preserve_state=True)
     assert workspace.sort_dialog is None
     assert sort_dialog.result() == sort_dialog.DialogCode.Rejected
 
     columns_dialog = workspace.open_columns_dialog()
     columns_dialog.editor.set_state(
         ColumnViewState(
-            order=("easyqcid", "age", "site", "passed"),
+            order=("easyqcid", "age", "site", "passed", "extra"),
             pinned=("easyqcid",),
         )
     )
@@ -2446,9 +2494,12 @@ def test_workspace_service_replacement_cancels_active_export(
     )
     assert workspace.start_export(tmp_path / "stale.csv", chunk_size=1)
     qtbot.waitUntil(started.is_set, timeout=2000)
+    # A refresh (a rating was saved) lets it finish; it writes what was shown.
+    workspace.replace_service(TableViewService(_source()), preserve_state=True)
+    assert workspace.export_task_controller.busy and not cancelled.is_set()
     replacement = TableViewService(_source().assign(extra=range(5)))
 
-    workspace.replace_service(replacement, preserve_state=True)
+    workspace.replace_service(replacement, preserve_state=False)
 
     qtbot.waitUntil(cancelled.is_set, timeout=2000)
     assert workspace.service is replacement
@@ -2987,8 +3038,10 @@ def test_open_selected_qc_without_a_selection_says_why(qtbot):
 
     assert workspace.select_source_position(2)
     workspace.table_view.clearSelection()
+    # The row is no longer named as the selected one either.
+    assert workspace.selected_source_position is None
     assert not workspace.open_selected_qc()
-    assert workspace.error_text == "所选记录不在当前视图中"
+    assert workspace.error_text == "请先选择一行"
     assert opened == []
 
 
@@ -3401,8 +3454,8 @@ def test_a_superseded_query_leaves_at_its_next_column_and_the_new_one_applies(
     # The first query scanned one column; the second, which nobody cancelled,
     # scanned all four and is the only one that decided the view.
     assert scanned == ["score1", "score1", "score2", "site", "notes"]
-    # Both were numbered from the state applied before them, as they always were.
-    assert workspace.applied_state.revision == before_revision + 1
+    # The second is built on the first, which was asked for before it.
+    assert workspace.applied_state.revision == before_revision + 2
     assert workspace.hidden_empty_columns() == {"score2", "notes"}
     assert workspace.error_text == ""
     assert errors == []
@@ -3498,3 +3551,67 @@ def test_a_query_nobody_cancels_answers_what_the_query_found():
     assert isinstance(answer, _BackgroundQuery)
     assert answer.result.source_positions.tolist() == [0, 1]
     assert answer.blank_columns == frozenset({"score2"})
+
+
+def _drag_header(qtbot, workspace: QtTableWorkspace, column: str, x: int) -> None:
+    header = workspace.table_view.horizontalHeader()
+    section = [str(name) for name in workspace.table_model.column_names()].index(column)
+    start = QPoint(
+        header.sectionViewportPosition(section) + header.sectionSize(section) // 2, 10,
+    )
+    port = header.viewport()
+    qtbot.mousePress(port, Qt.LeftButton, pos=start)
+    for step in (0.3, 0.7, 1.0):
+        qtbot.mouseMove(port, QPoint(round(start.x() + (x - start.x()) * step), 10))
+    qtbot.mouseRelease(port, Qt.LeftButton, pos=QPoint(x, 10))
+    qtbot.wait(20)
+
+
+def test_dragging_a_header_changes_the_order_and_a_click_still_sorts(qtbot):
+    workspace = QtTableWorkspace(_source().assign(notes="n"))
+    qtbot.addWidget(workspace)
+    workspace.resize(900, 400)
+    workspace.show()
+    columns = workspace.applied_state.columns
+    assert workspace.apply_column_state(replace(columns, hidden=("age",)))
+    changes = []
+    workspace.viewChanged.connect(lambda: changes.append(workspace.applied_state.columns.order))
+    header = workspace.table_view.horizontalHeader()
+
+    _drag_header(qtbot, workspace, "passed", 2)
+    # Pinned easyqcid stays in front; hidden "age" keeps its place.
+    assert workspace.applied_state.columns.order == ("easyqcid", "passed", "site", "age", "notes")
+    assert changes == [workspace.applied_state.columns.order]
+    # The table was drawn again in that order; the header holds none of its own.
+    names = [str(name) for name in workspace.table_model.column_names()]
+    assert names == ["easyqcid", "passed", "site", "notes"]
+    assert [header.visualIndex(section) for section in range(header.count())] == [0, 1, 2, 3]
+
+    _drag_header(qtbot, workspace, "passed", header.viewport().width() - 3)
+    assert workspace.applied_state.columns.order == ("easyqcid", "site", "age", "notes", "passed")
+
+    section = names.index("site") - 1
+    qtbot.mouseClick(
+        header.viewport(), Qt.LeftButton,
+        pos=QPoint(header.sectionViewportPosition(section) + 12, 10),
+    )
+    assert [rule.column for rule in workspace.applied_state.sort_rules] == ["site"]
+
+
+def test_a_filter_that_no_longer_works_is_removed_with_a_message(qtbot):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    state = workspace.applied_state
+    kept = replace(
+        state,
+        columns=replace(state.columns, order=("easyqcid", "passed", "age", "site")),
+    ).with_filter(FilterExpression(groups=(FilterGroup("g", "all", (
+        FilterCondition("", "formula", "VALUE([site]) > 1", "c"),
+    )),)))
+    workspace.replace_service(
+        TableViewService(_source()), preserve_state=False, preferred_state=kept,
+    )
+    assert "原来的筛选和排序用不了" in workspace.error_text
+    assert workspace.filter_count == 0 and workspace.result.matched_total == 5
+    # The columns are as they were set.
+    assert workspace.applied_state.columns.order == ("easyqcid", "passed", "age", "site")

@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 
+from core.module_order import ORDER_RANDOM, ModuleOrder, shuffled
 from core.table_transform import (
     TableTransformError,
     legacy_select_filter_to_operations,
@@ -92,12 +93,14 @@ def normalize_module_filter(module: Mapping[str, Any]) -> FilterExpression:
 def resolve_module_filter_identities(
     subjects: pd.DataFrame,
     expression: FilterExpression,
+    order: ModuleOrder = ModuleOrder(),
 ) -> tuple[str, ...]:
-    """Evaluate one row filter and return matched identities in source order.
+    """Evaluate one row filter and return matched identities in ``order``.
 
-    The complete subject frame and one typed expression are the only inputs.
-    The function writes nothing, applies no sort/column/pagination state, and
-    propagates table/filter/identity contract errors without an empty fallback.
+    The complete subject frame, one typed expression and the module's order
+    (default: the order of the list) are the only inputs. The function writes
+    nothing, applies no column/pagination state, and propagates
+    table/filter/sort/identity contract errors without an empty fallback.
     """
 
     if not isinstance(subjects, pd.DataFrame):
@@ -106,25 +109,28 @@ def resolve_module_filter_identities(
         duplicates = subjects.columns[subjects.columns.duplicated()].tolist()
         raise TableViewError(f"表格包含重复列名: {duplicates}")
 
-    projected_columns = _module_filter_columns(subjects, expression)
+    projected_columns = _module_filter_columns(subjects, expression, order)
     service = TableViewService(subjects.loc[:, projected_columns])
     state = service.default_state(
         page_size=max(1, service.source_total)
-    ).with_filter(expression)
+    ).with_filter(expression).with_sort_rules(order.sort_rules)
     result = service.apply_state(state)
-    return service.validate_qc_identities(result)
+    identities = service.validate_qc_identities(result)
+    return shuffled(identities, order.seed) if order.mode == ORDER_RANDOM else identities
 
 
 def _module_filter_columns(
     subjects: pd.DataFrame,
     expression: FilterExpression,
+    order: ModuleOrder,
 ) -> tuple[str, ...]:
-    """Return available identity/filter columns without validating the rule."""
+    """Return available identity/filter/sort columns without validating the rules."""
 
-    if not isinstance(expression, FilterExpression):
+    sort_columns = order.columns()
+    if not isinstance(expression, FilterExpression) or sort_columns is None:
         return tuple(subjects.columns)
 
-    requested = ["easyqcid"]
+    requested = ["easyqcid", *(name for name in sort_columns if name != "easyqcid")]
     for group in expression.groups:
         if not isinstance(group, FilterGroup):
             return tuple(subjects.columns)
