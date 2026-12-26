@@ -10,8 +10,8 @@ authors:
     email: chongjing.luo@mail.bnu.edu.cn
 repository-code: "https://github.com/chongjing-luo/easyqc"
 license: MIT
-version: 1.4.1
-date-released: "2026-12-23"
+version: 1.5.0
+date-released: "2026-12-26"
 keywords:
   - quality control
   - neuroimaging

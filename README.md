@@ -118,7 +118,7 @@ The same pages are in the application: choose “Documentation” at the bottom 
 
 ## Citation
 
-> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.1, 2026).
+> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.5.0, 2026).
 
 “Cite this repository” on GitHub gives the same from [CITATION.cff](CITATION.cff). Once the accompanying paper is published, please cite the paper. If you use the example data, please also cite [the paper of the dataset](docs/manual/en/10-worked-example.md#source-and-citation).
 

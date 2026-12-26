@@ -10,7 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
-EASYQC_VERSION = "1.4.1"
+EASYQC_VERSION = "1.5.0"
 
 # ``--version`` prints one exact line, which the installer and image checks
 # compare, and must not initialize logging or any GUI module.  Keep this

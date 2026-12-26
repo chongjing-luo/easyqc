@@ -118,7 +118,7 @@ cd easyqc
 
 ## 引用
 
-> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.1, 2026).
+> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.5.0, 2026).
 
 也可以点 GitHub 仓库页的“Cite this repository”，内容来自 [CITATION.cff](CITATION.cff)。配套论文发表后，请以论文为主要引用。用到示例数据时，请另外引用[数据集的论文](docs/manual/zh-CN/10-worked-example.md#来源和引用)。
 

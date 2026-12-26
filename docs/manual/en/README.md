@@ -34,7 +34,7 @@ In the order of the work: prepare (3, 4), configure (5, 6), rate (7), results (8
 
 ## About this manual
 
-It describes the versions after EasyQC 1.4.1. In 1.4.1 itself some windows look different.
+It describes EasyQC 1.5.0. In 1.4.1 and earlier some windows look different.
 
 One example is used throughout: five subjects (`001`–`005`) of the ISYB dataset with one T1 image and one resting-state image each, already processed with FreeSurfer, CCS and the HCP pipelines. The finished project is called `easyqc_ISYB_linux`. You can [download the data and the project](https://github.com/chongjing-luo/easyqc-isyb/releases/latest); [section 10.1](10-worked-example.md#download) says how. The names of modules and columns and the criteria from 0 to 3 come from this project. Paths are written as `/data/ISYB/…`; put in your own. The pictures of the viewers were made by opening this data; the ratings in the pictures are simulated.
 
