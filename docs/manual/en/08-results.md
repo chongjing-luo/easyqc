@@ -208,7 +208,7 @@ In the list at the left, only associations with a check mark are applied. **To d
 - You can prepare several associations and use them in turn. Their new columns may have the same names as long as only one of them is on.
 - The columns of the list used by an association that is off can be deleted. To switch it on again, bring those columns back first.
 - “Delete rule” removes all of its settings. The work journal keeps them, so you can set it up again from there.
-- If several people share a project, update EasyQC for everyone first: version 1.4.0 does not know associations that are off and cannot open such a project.
+- If several people share a project, update EasyQC for everyone first: version 1.4.1 does not know associations that are off and cannot open such a project.
 
 ### Rules
 

@@ -27,14 +27,14 @@
 
 ## 四、帮助
 
-- [11 安装](11-install.md)：三个系统的[安装包](11-install.md#112-安装-easyqc)、[源码](11-install.md#113-从源码安装)；[三个系统的差别](11-install.md#115-三个系统的差别)；[升级和卸载](11-install.md#116-升级数据位置和卸载)
+- [11 安装](11-install.md)：三个系统的[安装包和解压即用的压缩包](11-install.md#112-安装-easyqc)、[源码](11-install.md#113-从源码安装)；[三个系统的差别](11-install.md#115-三个系统的差别)；[升级和卸载](11-install.md#116-升级数据位置和卸载)；[Docker](11-install.md#117-用-docker-运行-easyqc)
 - [12 常见问题](12-faq.md)：按现象查原因和处理方法，例如[图像打不开](12-faq.md#123-打开图像)、[评分和保存](12-faq.md#124-评分和保存)
 - [13 公式和函数](13-formula.md)：[公式写法](13-formula.md#131-写法)、[41 个函数](13-formula.md#134-函数)、[常用的例子](13-formula.md#135-常用写法)
 - [14 速查](14-reference.md)：[命令行](14-reference.md#141-命令行)、[快捷键](14-reference.md#142-快捷键)、[中英文对照](14-reference.md#143-中英文术语对照)、[名字的规则](14-reference.md#144-名字的规则)
 
 ## 关于这本手册
 
-对应 EasyQC 1.4.0 之后的版本。仍在用 1.4.0 时，个别界面会不同。
+对应 EasyQC 1.4.1 之后的版本。仍在用 1.4.1 时，个别界面会不同。
 
 全书用同一份示例：ISYB 数据集中的 5 名被试（`001`–`005`），每人一个 T1 像和一个静息态功能像，已经过 FreeSurfer、CCS 和 HCP 流程处理；用它配好的项目叫 `easyqc_ISYB_linux`。数据和项目都在[这里下载](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)，说明见 [10.1 节](10-worked-example.md#下载)。各章的模块名、列名和 0–3 分的标准都来自这个项目，手册里的路径写作 `/data/ISYB/…`，换成你自己的位置即可。看图软件的截图是打开这份数据得到的；截图里的评分是模拟的。
 

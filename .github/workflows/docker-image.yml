@@ -1,0 +1,126 @@
+name: Docker image
+
+# 镜像在 GitHub 上构建、验证并发布，然后删掉本地副本，从仓库拉回来再验证一遍：
+# 验证的是别人将下载到的那一份。登录用的是工作流自己的令牌（只能推到本仓库的
+# 包），不需要另配密钥；令牌经环境变量和标准输入交给 docker，不出现在命令行里。
+#
+#   推送 vX.Y.Z 标签：发布 <版本> 和 latest
+#   手动运行：        发布 <版本>-<提交号> 和 edge，不碰 <版本> 和 latest
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build, publish and pull back the image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Resolve the version and the tags to publish
+        id: release
+        shell: bash
+        run: |
+          version="$(PYTHONPATH=packaging python -c "from pathlib import Path; from build_native_installer import read_product_version; print(read_product_version(Path('.')))")"
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            if [ "${{ github.ref_name }}" != "v$version" ]; then
+              echo "the tag ${{ github.ref_name }} does not name the version the source carries ($version)" >&2
+              exit 1
+            fi
+            primary="$version"
+            moving="latest"
+          else
+            primary="$version-${GITHUB_SHA::7}"
+            moving="edge"
+          fi
+          {
+            echo "version=$version"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}"
+            echo "primary=$primary"
+            echo "moving=$moving"
+          } >> "$GITHUB_OUTPUT"
+          echo "version $version: publishing $primary and $moving"
+
+      - name: Build and verify the image
+        shell: bash
+        run: |
+          # 输出留底；失败时把末尾几十行写进注解，再以脚本自己的退出码退出。
+          set +e
+          python packaging/build_docker_image.py 2>&1 | tee "$RUNNER_TEMP/docker-build.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/docker-build.log" \
+              --title "Docker image build failed" --tail 40 || true
+            exit "$status"
+          fi
+
+      - name: Log in to the registry
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Publish
+        shell: bash
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRIMARY: ${{ steps.release.outputs.primary }}
+          MOVING: ${{ steps.release.outputs.moving }}
+        run: |
+          for published in "$PRIMARY" "$MOVING"; do
+            docker tag "easyqc:$VERSION" "$IMAGE:$published"
+            docker push "$IMAGE:$published"
+          done
+
+      - name: Forget the local copy, pull back what was published and verify it
+        shell: bash
+        env:
+          IMAGE: ${{ steps.release.outputs.image }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRIMARY: ${{ steps.release.outputs.primary }}
+          MOVING: ${{ steps.release.outputs.moving }}
+        run: |
+          # 删掉本地副本（连同只有它在用的层），下面的 docker pull 才是真的从仓库下载。
+          docker image rm --force "easyqc:$VERSION" "$IMAGE:$PRIMARY" "$IMAGE:$MOVING"
+          docker pull "$IMAGE:$PRIMARY"
+          docker pull "$IMAGE:$MOVING"
+          published_id="$(docker image inspect --format '{{.Id}}' "$IMAGE:$PRIMARY")"
+          moving_id="$(docker image inspect --format '{{.Id}}' "$IMAGE:$MOVING")"
+          if [ "$published_id" != "$moving_id" ]; then
+            echo "$IMAGE:$MOVING is $moving_id, not the image just published ($published_id)" >&2
+            exit 1
+          fi
+          echo "pulled back $IMAGE:$PRIMARY as $published_id"
+          # 输出留底；失败时把末尾几十行写进注解，再以脚本自己的退出码退出。
+          set +e
+          python packaging/build_docker_image.py --verify "$IMAGE:$PRIMARY" --version "$VERSION" \
+            2>&1 | tee "$RUNNER_TEMP/docker-pulled.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/docker-pulled.log" \
+              --title "The pulled-back image failed its check" --tail 40 || true
+            exit "$status"
+          fi
+
+      - name: Log out of the registry
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io

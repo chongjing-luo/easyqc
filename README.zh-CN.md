@@ -55,15 +55,19 @@ EasyQC 不自动判断图像质量，也不自己显示图像。MRIQC 等工具�
 
 ## 安装
 
-在 [Releases](https://github.com/chongjing-luo/easyqc/releases) 下载安装包，不需要另装 Python：
+在 [Releases](https://github.com/chongjing-luo/easyqc/releases) 下载，可以选解压就能用的压缩包，也可以选安装包，都不需要另装 Python：
 
-| 系统 | 文件 | 安装 |
+| 系统 | 解压即用 | 安装包 |
 |---|---|---|
-| Ubuntu 22.04、24.04（x86_64） | `EasyQC-<版本>-linux-x86_64.deb` | `sudo apt install ./EasyQC-<版本>-linux-x86_64.deb` |
-| Windows 11（x86_64） | `EasyQC-<版本>-windows-x86_64-setup.exe` | 双击 |
-| macOS 13 及以上（Apple 芯片） | `EasyQC-<版本>-macos-arm64.dmg` | 拖到“应用程序” |
+| Ubuntu 22.04（x86_64） | `EasyQC-<版本>-linux-x86_64-ubuntu-22.04.zip` | `EasyQC-<版本>-linux-x86_64.deb`：`sudo apt install ./EasyQC-<版本>-linux-x86_64.deb` |
+| Ubuntu 24.04（x86_64） | `EasyQC-<版本>-linux-x86_64-ubuntu-24.04.zip` | 同一个 `.deb` |
+| Windows 11（x86_64） | `EasyQC-<版本>-windows-x86_64.zip` | `EasyQC-<版本>-windows-x86_64-setup.exe`：双击 |
+| macOS 13 及以上（Apple 芯片） | `EasyQC-<版本>-macos-arm64.zip` | `EasyQC-<版本>-macos-arm64.dmg`：拖到“应用程序” |
+| macOS 13 及以上（Intel 芯片） | `EasyQC-<版本>-macos-x86_64.zip` | — |
 
-安装包没有代码签名，第一次打开时 Windows 和 macOS 会提示，处理方法见[安装](docs/manual/zh-CN/11-install.md#112-安装-easyqc)。升级、卸载和三个系统的差别见[11.5 节](docs/manual/zh-CN/11-install.md#115-三个系统的差别)、[11.6 节](docs/manual/zh-CN/11-install.md#116-升级数据位置和卸载)。
+Linux 上还有 [Docker 镜像](docs/manual/zh-CN/11-install.md#117-用-docker-运行-easyqc)。镜像里没有看图的软件，适合处理表格和评分，或者提供一个别人能复现的固定环境。
+
+软件没有代码签名，第一次打开时 Windows 和 macOS 会提示，处理方法见[安装](docs/manual/zh-CN/11-install.md#112-安装-easyqc)。升级、卸载和三个系统的差别见[11.5 节](docs/manual/zh-CN/11-install.md#115-三个系统的差别)、[11.6 节](docs/manual/zh-CN/11-install.md#116-升级数据位置和卸载)。
 
 [从源码运行](docs/manual/zh-CN/11-install.md#113-从源码安装)需要 Python 3.10 或更高版本：
 
@@ -114,7 +118,7 @@ cd easyqc
 
 ## 引用
 
-> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.0, 2026).
+> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.1, 2026).
 
 也可以点 GitHub 仓库页的“Cite this repository”，内容来自 [CITATION.cff](CITATION.cff)。配套论文发表后，请以论文为主要引用。用到示例数据时，请另外引用[数据集的论文](docs/manual/zh-CN/10-worked-example.md#来源和引用)。
 

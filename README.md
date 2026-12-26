@@ -55,15 +55,19 @@ The command in step 2 is the key. Suppose a module has the command `freeview -v 
 
 ## Install
 
-Download an installer from [Releases](https://github.com/chongjing-luo/easyqc/releases). You do not need Python.
+Download EasyQC from [Releases](https://github.com/chongjing-luo/easyqc/releases), as an archive that you only unpack or as an installer. You do not need Python.
 
-| System | File | Installation |
+| System | Unpack and run | Installer |
 |---|---|---|
-| Ubuntu 22.04, 24.04 (x86_64) | `EasyQC-<version>-linux-x86_64.deb` | `sudo apt install ./EasyQC-<version>-linux-x86_64.deb` |
-| Windows 11 (x86_64) | `EasyQC-<version>-windows-x86_64-setup.exe` | Double-click |
-| macOS 13 or later (Apple silicon) | `EasyQC-<version>-macos-arm64.dmg` | Drag it to Applications |
+| Ubuntu 22.04 (x86_64) | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | `EasyQC-<version>-linux-x86_64.deb`: `sudo apt install ./EasyQC-<version>-linux-x86_64.deb` |
+| Ubuntu 24.04 (x86_64) | `EasyQC-<version>-linux-x86_64-ubuntu-24.04.zip` | the same `.deb` |
+| Windows 11 (x86_64) | `EasyQC-<version>-windows-x86_64.zip` | `EasyQC-<version>-windows-x86_64-setup.exe`: double-click |
+| macOS 13 or later (Apple silicon) | `EasyQC-<version>-macos-arm64.zip` | `EasyQC-<version>-macos-arm64.dmg`: drag it to Applications |
+| macOS 13 or later (Intel) | `EasyQC-<version>-macos-x86_64.zip` | — |
 
-The installers are not code-signed, so Windows and macOS warn at the first start. [Installation](docs/manual/en/11-install.md#112-install-easyqc) says what to do. For upgrades, uninstalling and the differences between the systems, see sections [11.5](docs/manual/en/11-install.md#115-differences-between-the-three-systems) and [11.6](docs/manual/en/11-install.md#116-upgrade-data-folder-and-uninstall).
+There is also a [Docker image](docs/manual/en/11-install.md#117-run-easyqc-in-docker) for Linux. It contains no image viewers, so use it for tables and ratings, or as a fixed environment that others can reproduce.
+
+EasyQC is not code-signed, so Windows and macOS warn at the first start. [Installation](docs/manual/en/11-install.md#112-install-easyqc) says what to do. For upgrades, uninstalling and the differences between the systems, see sections [11.5](docs/manual/en/11-install.md#115-differences-between-the-three-systems) and [11.6](docs/manual/en/11-install.md#116-upgrade-data-folder-and-uninstall).
 
 To [run from source](docs/manual/en/11-install.md#113-install-from-source) you need Python 3.10 or later:
 
@@ -114,7 +118,7 @@ The same pages are in the application: choose “Documentation” at the bottom 
 
 ## Citation
 
-> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.0, 2026).
+> Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.4.1, 2026).
 
 “Cite this repository” on GitHub gives the same from [CITATION.cff](CITATION.cff). Once the accompanying paper is published, please cite the paper. If you use the example data, please also cite [the paper of the dataset](docs/manual/en/10-worked-example.md#source-and-citation).
 

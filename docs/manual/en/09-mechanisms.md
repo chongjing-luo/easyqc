@@ -205,7 +205,7 @@ When you give rating files to someone, the history goes with them, including ear
 - **Ratings have a write lock.** If two EasyQC windows save at the same time, one waits. After more than 3 seconds it reports an error; save again.
 - **Ratings are never overwritten silently**, see [section 7.3](07-run-qc.md#73-how-ratings-are-saved). Right before the file is replaced it is checked once more, and if it is no longer what was read, EasyQC stops.
 - **The rating history does not get in the way of rating.** If the times of a visit cannot be written, for example because the disk is full or the file is in use, you go on rating; a line at the bottom of the window gives the reason, and EasyQC tries again when you leave the item or close the window. If part of a history is damaged, the rating can still be read and changed, and the unreadable part is kept as it is.
-- **Everyone should use the same version.** EasyQC 1.4.0 and earlier do not know the rating history. If one of them saves an item again, the history of that item is lost; the rating itself is not affected. They also cannot open a project with a result association that is switched off.
+- **Everyone should use the same version.** EasyQC 1.4.1 and earlier do not know the rating history. If one of them saves an item again, the history of that item is lost; the rating itself is not affected. They also cannot open a project with a result association that is switched off.
 - **Deleting never includes ratings.** Deleting rows, columns or modules leaves the rating files alone.
 
 ## 9.8 Commands and code

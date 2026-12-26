@@ -57,7 +57,7 @@ Reads `.csv`, `.tsv`, `.xlsx` and `.xls` files, whose first row holds the column
 
 - Text files are read as UTF-8. If a file saved by Excel shows wrong characters, save it as “CSV UTF-8”.
 - Identifiers that start with 0, such as `001`, are read as text and keep the zeros.
-- A column of whole numbers with empty cells stays whole: `1` does not become `1.0`, and a path like `run-1` does not become `run-1.0`. (Up to version 1.4.0 it did. Import such a column again if it is already in your list.)
+- A column of whole numbers with empty cells stays whole: `1` does not become `1.0`, and a path like `run-1` does not become `run-1.0`. (Up to version 1.4.1 it did. Import such a column again if it is already in your list.)
 
 ### Direct input
 

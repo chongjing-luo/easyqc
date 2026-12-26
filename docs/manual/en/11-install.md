@@ -19,9 +19,11 @@ What opens in the terminal usually opens in EasyQC too, because EasyQC runs the 
 | Way | Good for | Do you need Python? |
 |---|---|---|
 | Installer (recommended) | daily use | no |
-| Source code | reading or changing the code, or systems without an installer | 3.10 or later |
+| Archive, unpack and run | computers without administrator rights, or a first try | no |
+| Source code | reading or changing the code, or systems without a file below | 3.10 or later |
+| Docker image | a fixed environment that others can reproduce; it contains no image viewers ([section 11.7](#117-run-easyqc-in-docker)) | no |
 
-Download the installer from the [Releases page on GitHub](https://github.com/chongjing-luo/easyqc/releases). Below, replace `<version>` with the version you downloaded.
+Download the installer or the archive from the [Releases page on GitHub](https://github.com/chongjing-luo/easyqc/releases). Below, replace `<version>` with the version you downloaded.
 
 ### Ubuntu 22.04 / 24.04 (x86_64)
 
@@ -45,9 +47,24 @@ Open `EasyQC-<version>-macos-arm64.dmg` and drag `EasyQC.app` to “Applications
 
 The first time, macOS says that it cannot verify the developer. Open “System Settings › Privacy & Security” and choose “Open Anyway” beside EasyQC.
 
+### Archive: unpack and run
+
+Nothing is installed and no administrator rights are needed. Keep the whole folder `EasyQC` together; do not move single files out of it.
+
+| System | File | After unpacking |
+|---|---|---|
+| Ubuntu 22.04 desktop | `EasyQC-<version>-linux-x86_64-ubuntu-22.04.zip` | Double-click `EasyQC` in the folder `EasyQC`, or run `./EasyQC` there |
+| Ubuntu 24.04 desktop | `EasyQC-<version>-linux-x86_64-ubuntu-24.04.zip` | the same |
+| Windows 11 | `EasyQC-<version>-windows-x86_64.zip` | Double-click `EasyQC.exe` |
+| macOS 13 or later (Apple silicon) | `EasyQC-<version>-macos-arm64.zip` | Double-click `EasyQC.app`, or drag it to “Applications” first |
+| macOS 13 or later (Intel) | `EasyQC-<version>-macos-x86_64.zip` | the same |
+
+- If nothing happens on Ubuntu after a double-click, right-click `EasyQC` › Properties › Permissions and allow it to run as a program. It does not open on a server without a desktop.
+- The message of the system at the first start is handled as for the installers.
+
 ### Check the download (optional)
 
-`SHA256SUMS` is beside every installer. Run `sha256sum --check SHA256SUMS` in the download folder (on macOS `shasum -a 256 -c SHA256SUMS`). `OK` means that the file is complete.
+`SHA256SUMS` on the Releases page lists the checksum of every file. Run `sha256sum --ignore-missing --check SHA256SUMS` in the download folder; `OK` beside your file means that it is complete. On macOS run `shasum -a 256 file` and compare the result with the line of that file in `SHA256SUMS`.
 
 ## 11.3 Install from source
 
@@ -79,6 +96,7 @@ From then on, go to the folder `easyqc`, run `.venv\Scripts\activate` and then `
 
 | System | From an icon | From a terminal |
 |---|---|---|
+| Archive | the program in the unpacked folder `EasyQC` | `./EasyQC` in this folder |
 | Ubuntu installer | EasyQC in the applications menu | `easyqc` |
 | Windows installer | Start menu or desktop shortcut | — |
 | macOS installer | EasyQC in “Applications” | `/Applications/EasyQC.app/Contents/MacOS/EasyQC` |
@@ -120,21 +138,55 @@ So if a module is used on several systems, **make constants of the paths of prog
 
 ## 11.6 Upgrade, data folder and uninstall
 
-**Upgrade**: install the new version; you do not have to uninstall the old one. For a source installation run `git pull` and `./setup.sh` in the folder `easyqc`.
+**Upgrade**: install the new version; you do not have to uninstall the old one. For an archive, unpack the new one and delete the old folder. For a source installation run `git pull` and `./setup.sh` in the folder `easyqc`.
 
 **Projects** are where you put them, and neither upgrading nor uninstalling touches them. **What is registered on this computer**, such as the list of projects, constant templates, module templates and your own functions, is in the data folder of EasyQC:
 
 | Installation | Data folder |
 |---|---|
 | Source code | `userdata/` in the folder `easyqc` |
-| Ubuntu installer | `~/.local/share/EasyQC/native-<version>/` |
-| Windows installer | usually `%LOCALAPPDATA%\EasyQC\native-<version>\` |
-| macOS installer | `~/Library/Application Support/EasyQC/native-<version>/` |
+| Ubuntu installer or archive | `~/.local/share/EasyQC/native-<version>/` |
+| Windows installer or archive | usually `%LOCALAPPDATA%\EasyQC\native-<version>\` |
+| macOS installer or archive | `~/Library/Application Support/EasyQC/native-<version>/` |
 
-Source installation: before you delete the folder `easyqc` or download it again, copy `userdata/` out of it and put it into the new folder. Up to version 1.4.0 these files were directly in the folder `easyqc`. At the first start after an upgrade they are copied to `userdata/`; the originals stay, and you can delete them once everything works.
+Source installation: before you delete the folder `easyqc` or download it again, copy `userdata/` out of it and put it into the new folder. Up to version 1.4.1 these files were directly in the folder `easyqc`. At the first start after an upgrade they are copied to `userdata/`; the originals stay, and you can delete them once everything works.
 
-Installers use a separate folder `native-<version>` for every version, so the list of projects and the templates look empty after an upgrade. Copy the files from the old folder to the new one, or use “Import project” again for your projects. To avoid this every time, set the environment variable `EASYQC_DATA_ROOT` to the absolute path of a fixed folder, without symbolic links or `..`; all versions then share it. Do the same if several accounts should share one list of projects and templates, and give their group write access to the folder.
+Installers and archives use a separate folder `native-<version>` for every version, so the list of projects and the templates look empty after an upgrade. Copy the files from the old folder to the new one, or use “Import project” again for your projects. To avoid this every time, set the environment variable `EASYQC_DATA_ROOT` to the absolute path of a fixed folder, without symbolic links or `..`; all versions then share it. Do the same if several accounts should share one list of projects and templates, and give their group write access to the folder.
 
-**Uninstall**: on Ubuntu run `sudo apt remove easyqc`; on Windows use “Settings › Apps › Installed apps”; on macOS move `EasyQC.app` to the Trash. Your project folders stay in every case.
+**Uninstall**: on Ubuntu run `sudo apt remove easyqc`; on Windows use “Settings › Apps › Installed apps”; on macOS move `EasyQC.app` to the Trash; for an archive, delete the unpacked folder. Your project folders stay in every case.
 
 > Installing, starting and uninstalling are checked for every version in automatic builds on Ubuntu 22.04, Windows Server 2022 and macOS 15. The data folders on Windows and macOS follow the rules of Qt and were not checked on real computers.
+
+## 11.7 Run EasyQC in Docker
+
+The image holds an installed EasyQC that is the same for everyone, which suits work that needs a reproducible environment. It has two limits:
+
+- **It contains no image viewers** such as Freeview or FSLeyes, so the commands of your modules do not find them in the container. Use it to prepare lists, to record ratings only, and to look at and export results. To look at images, use the installer, the archive or the source code.
+- The interface is shown on the X11 desktop of your computer, and only on Linux (x86_64).
+
+```bash
+xhost +si:localuser:"$(id -un)"        # lets programs of your user open windows
+mkdir -p "$HOME/EasyQC-docker-data"    # create it first, or root will own it
+
+docker run --rm --name easyqc \
+  -e DISPLAY="$DISPLAY" \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
+  --ipc=host \
+  --user="$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$HOME/EasyQC-docker-data:/easyqc-data" -e EASYQC_DATA_ROOT=/easyqc-data \
+  -v /data/ISYB:/data/ISYB \
+  ghcr.io/chongjing-luo/easyqc:<version>
+```
+
+Afterwards run `xhost -si:localuser:"$(id -un)"` to take the permission back.
+
+- **Folders**: the container sees only the folders you mount with `-v`. `/easyqc-data` holds the list of projects and the templates. Mount your data and existing projects as well, with **the same path on both sides of the colon**, so that the paths in lists and constants stay valid. `/data/ISYB` above is an example; put in your own.
+- **If the image cannot be downloaded**, build it in the folder of the source code and use `easyqc:<version>` in the last line:
+
+```bash
+python packaging/build.py --docker-image
+```
+
+This section is about EasyQC inside a container. Running MRIQC and other tools in containers from EasyQC is something else; see [section 6.10](06-viewers.md#610-conda-environments-and-docker).
+
+> Opening the main window on X11 was checked. Not checked: Wayland, X11 over SSH, Chinese input methods and high-resolution screens.

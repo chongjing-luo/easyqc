@@ -78,7 +78,7 @@ The latest entry is at the top. The text looks like code and does not change wit
 | Read-only window, “Execute command only” | Nothing, and no file is written |
 | EasyQC or the computer crashed after a save | Everything saved is there; `leave` is empty |
 | It crashed while you were looking, without a save | This visit is missing, earlier ones are there |
-| Rated with version 1.4.0 or earlier | Recording starts at the next visit. At the first change, the original scores and the time they were saved are recorded |
+| Rated with version 1.4.1 or earlier | Recording starts at the next visit. At the first change, the original scores and the time they were saved are recorded |
 
 `duration` is the time from entering to leaving and includes everything you did in between. [Section 9.6](09-mechanisms.md#96-what-is-in-a-rating-file) shows how to compute rating times from the history.
 

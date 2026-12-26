@@ -11,7 +11,7 @@ Look for what you see, and find the reason and what to do.
 | Starting from source fails because a Qt platform library is missing | Ubuntu or Debian lacks `libxcb-cursor0` | `sudo apt install libxcb-cursor0` |
 | After an upgrade the list of projects and the templates are empty | Installers use a separate data folder for every version | Copy the files from the old folder, or set `EASYQC_DATA_ROOT` ([section 11.6](11-install.md#116-upgrade-data-folder-and-uninstall)) |
 | The interface is in another language | It follows the language of the system | “Settings › Language” |
-| Module names are almost invisible, with text and background in the same color | A problem of version 1.4.0 and earlier when the system uses dark mode | Upgrade; until then set the system to light mode |
+| Module names are almost invisible, with text and background in the same color | A problem of version 1.4.1 and earlier when the system uses dark mode | Upgrade; until then set the system to light mode |
 
 ## 12.2 Importing a list
 
@@ -26,7 +26,7 @@ Look for what you see, and find the reason and what to do.
 | Fewer rows were imported than expected | Appending skipped identifiers that exist, or rows did not match | Read the numbers of the match before you write |
 | The file is not UTF-8 encoded | It was saved in another encoding | Save it as “CSV UTF-8” in Excel |
 | The identifier `001` became `1` | The file was opened and saved in Excel | Import the original data again; in Excel, set the column to text first |
-| `run-1` in a command became `run-1.0` | Up to version 1.4.0 this happened to columns of whole numbers with empty cells | Upgrade and import the column again |
+| `run-1` in a command became `run-1.0` | Up to version 1.4.1 this happened to columns of whole numbers with empty cells | Upgrade and import the column again |
 
 ## 12.3 Opening images
 

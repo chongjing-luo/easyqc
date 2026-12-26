@@ -49,7 +49,9 @@
 
 **四个都必须通过。**
 
-安装包工作流（`.github/workflows/native-installers.yml`）不在 PR 上跑，它只在手动运行或推送 `v*` 标签时触发。打包的合同测试（`tests/test_packaging_tools`、`tests/test_scripts/test_native_installer_*.py`）也只在那时才跑，所以**改了打包、构建或工作流相关的东西，合并前在这个分支上手动运行一次安装包工作流**（Actions → Native installers → Run workflow，分支选当前分支，版本填源码里的版本号）。
+安装包工作流（`.github/workflows/native-installers.yml`）不在 PR 上跑，它只在手动运行或推送 `v*` 标签时触发。打包的合同测试（`tests/test_packaging_tools`、`tests/test_scripts/test_native_installer_*.py`、`test_build_portable_archive.py`、`test_publish_release_assets.py`）也只在那时才跑，所以**改了打包、构建或工作流相关的东西，合并前在这个分支上手动运行一次安装包工作流**（Actions → Native installers → Run workflow，分支选当前分支，版本可以留空）。手动运行会发布到“最新构建”这个预发布 Release，想要一个能下载给别人试的版本也是这么做。
+
+镜像工作流（`.github/workflows/docker-image.yml`）同样不在 PR 上跑，触发方式相同：推送 `v*` 标签或手动运行。
 
 ## 4. 合并
 
@@ -75,14 +77,15 @@
    ```
 
    标签里的版本号必须和源码里的一致，工作流会校验。
-4. 推送标签会触发安装包工作流：三个平台各自构建、安装并启动验证；全部通过后，`publish` 任务把安装包、`SHA256SUMS` 和清单挂到这个标签的 Release 上。
-5. 到 Releases 页面补写更新说明。
+4. 推送标签会触发安装包工作流：每一行构建安装包和开箱即用的压缩包，各自安装或解压后启动验证；全部通过后，`publish` 任务把压缩包、安装包、`SHA256SUMS` 和清单挂到这个标签的 Release 上，并把下载说明写进 Release 的正文。
+5. 同一次推送也触发镜像工作流：在 GitHub 上构建 Docker 镜像、验证，发布到 `ghcr.io/chongjing-luo/easyqc:<版本>` 和 `:latest`，再删掉本地副本、从仓库拉回来验证。
+6. 到 Releases 页面补写更新说明。脚本写的下载说明在 `<!-- easyqc:assets:start -->` 和 `<!-- easyqc:assets:end -->` 之间，每次发布只替换这一段；写在它外面的内容会保留。
 
 要记住的三件事：
 
-- **标签推出去以后不要挪。** 要再发一次就升版本号。
+- **标签推出去以后不要挪。** 要再发一次就升版本号。（`latest-build` 是例外：它是手动运行发布的“最新构建”，每次都会被移到新的提交。）
 - **重跑旧的运行，用的是旧提交。** 代码改了就要重新触发。
-- **手动运行安装包工作流不会发布。** 产物只在那次运行的页面上，下载要登录，30 天过期。
+- **手动运行安装包工作流会发布到“最新构建”。** 那是个预发布 Release，每次覆盖；正式版 Release 不受影响。手动运行镜像工作流发布的是 `<版本>-<提交号>` 和 `edge`，不覆盖已发布的 `<版本>` 和 `latest`。macOS 的运行器常排不上队，这时在运行页点 Re-run failed jobs 就行，其余平台不用重编。
 
 ## 跑测试
 
@@ -102,4 +105,4 @@ EASYQC_LOG_DIR=$(mktemp -d) PYTHONDONTWRITEBYTECODE=1 \
 ## 看持续集成的结果
 
 - 运行页面和各个作业页面底部的 **Annotations** 是公开的，不登录也能看；作业日志要登录。
-- 安装包工作流失败时，失败原因（哪些测试失败、日志的最后几十行）会写进注解。
+- 安装包工作流和镜像工作流失败时，失败原因（哪些测试失败、日志的最后几十行）会写进注解。

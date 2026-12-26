@@ -204,7 +204,7 @@ gl.loadimage("${subjects_dir}/${sub}/mri/orig/001.mgz")
 
 **The modes do not disturb each other.** Every command group has its own, and the groups of one module can differ. A temporary script always starts the program directly, without a shell, so `;`, `&`, `|` and `$` in the code are never interpreted by a shell. When you switch in the debug window, the command and the script are both kept, and a script never runs as a shell command.
 
-> Before, such a script began with the line `SCRIPT program` in the command field. Old modules need no change: they open as “Temporary script”, and pasted text of the old form is split automatically. Version 1.4.0 can run temporary scripts in Python but does not know those in MATLAB and R.
+> Before, such a script began with the line `SCRIPT program` in the command field. Old modules need no change: they open as “Temporary script”, and pasted text of the old form is split automatically. Version 1.4.1 can run temporary scripts in Python but does not know those in MATLAB and R.
 
 **Several command groups** all start in their order and do not wait for each other. Each has its own execution mode. In the module `anatprep` of ISYB, the first group uses MRIcroGL and the second one Freeview ([section 6.4](06-viewers.md#64-two-programs-for-one-item)).
 
