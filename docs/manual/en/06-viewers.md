@@ -159,6 +159,8 @@ Options for surfaces (`-f`):
 
 **There is no option for the position of the window.** Freeview remembers the position and size of its window when it ends normally and opens the same way next time: arrange it once by hand and quit from its own menu. Write the size, the layout and the main view into the command, because they affect what you see and should not depend on the last session.
 
+**On a Mac with two screens** Freeview has a defect (in FreeSurfer 7.3.2 and 7.4.1): it crashes when the mouse pointer is not on the main screen at the moment it opens, and sometimes leaves an icon in the Dock that bounces and cannot be opened. EasyQC therefore puts the pointer on the main screen when it starts Freeview and puts it back once Freeview is open, usually in less than a second. When you run Freeview in a terminal yourself, move the pointer to the main screen first.
+
 ### Checking the registration of the functional image to the structural image
 
 Lay the mean functional image, registered to the structural image (a result of CCS in `${ccs_dir}`), transparently over the T1 image and add the outline of the white surface:

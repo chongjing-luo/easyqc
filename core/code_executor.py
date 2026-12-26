@@ -30,6 +30,7 @@ from core.command_values import (
     fill_shell,
     script_names,
 )
+from core.mac_viewers import FreeviewGuard, list_running_members
 from core.script_command import (
     PYTHON,
     SCRIPT_FILE,
@@ -66,6 +67,8 @@ class TaskkillRefusedError(ProcessTreeStopError):
 _VIEWER_STARTUP_TIMEOUT = 0.35
 # Seconds viewers get to end by themselves before they are killed.
 VIEWER_EXIT_TIMEOUT = 3.0
+# Seconds a killed viewer may take to be gone.
+_KILL_TIMEOUT = 1.0
 
 
 # A command started without waiting is left to ``confirm_pending_startup``
@@ -113,7 +116,14 @@ def group_has_live_members(pgid: int) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        # macOS also says so of the user's own processes when all that is
+        # left is exiting; a crashed viewer can stay like that for long.
+        if sys.platform != "darwin":
+            return True
+        try:
+            return bool(list_running_members({pgid}))
+        except (OSError, subprocess.SubprocessError):
+            return True
     proc = Path("/proc")
     if not proc.is_dir():
         # macOS: launchd reaps orphans promptly, so the signal probe is exact.
@@ -573,6 +583,7 @@ class CodeExecutor:
         command_output_journal: CommandOutputJournal | None = None,
         *,
         tree_stopper: TaskkillTreeStopper | None = None,
+        freeview_guard: FreeviewGuard | None = None,
     ) -> None:
         if not isinstance(shell_enabled, bool):
             raise TypeError("shell_enabled must be a Boolean")
@@ -584,6 +595,11 @@ class CodeExecutor:
         if tree_stopper is None and self.system == "Windows":
             tree_stopper = TaskkillTreeStopper()
         self._tree_stopper = tree_stopper
+        # Freeview crashes on a Mac when the pointer is on a second screen
+        # while it opens. Elsewhere None.
+        if freeview_guard is None and sys.platform == "darwin":
+            freeview_guard = FreeviewGuard()
+        self._freeview_guard = freeview_guard
         self.current_processes: list[subprocess.Popen] = []
         # Started without waiting (``defer_startup_check``): each batch with
         # the time its startup window ends and the owner it was started for;
@@ -1279,6 +1295,8 @@ class CodeExecutor:
         except Exception:
             capture.close_parent_handles()
             raise
+        if self._freeview_guard is not None:
+            self._freeview_guard.watch(process.pid, command)
         return process, command_label
 
     def _confirm_startup(
@@ -1598,16 +1616,17 @@ class CodeExecutor:
         """
 
         processes = tuple(processes)
-        if self.system != "Windows" and _process_groups() and len(processes) > 1:
-            for process in processes:
-                if process.poll() is None:
-                    self._mark_stop_requested(process)
-                    with suppress(ProcessLookupError, PermissionError):
-                        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-        kept = []
         deadline = time.monotonic() + timeout
+        told = []
+        if self.system != "Windows" and _process_groups() and len(processes) > 1:
+            told = [process for process in processes if process.poll() is None]
+            for process in told:
+                self._mark_stop_requested(process)
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+        kept = []
         for process in processes:
-            if not self._stop_process(process, timeout):
+            if not self._stop_process(process, timeout, told=process in told):
                 kept.append(process)
             timeout = max(0.05, deadline - time.monotonic())
         return kept
@@ -1617,16 +1636,69 @@ class CodeExecutor:
 
         if not _process_groups():
             return
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(pgid, sig)
-            except ProcessLookupError:
-                return
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                if not group_has_live_members(pgid):
-                    return
-                time.sleep(_GROUP_POLL_INTERVAL)
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGTERM)
+        self._end_rest_of_group(pgid, timeout)
+
+    @staticmethod
+    def _signal_group_of(process: subprocess.Popen, sig: int) -> bool:
+        """POSIX: signal the command; False when all of it is already exiting."""
+
+        try:
+            os.killpg(os.getpgid(process.pid), sig)
+        except PermissionError:
+            if group_has_live_members(process.pid):
+                raise
+            return False
+        return True
+
+    @staticmethod
+    def _code_after_kill(process: subprocess.Popen) -> int:
+        """The exit code of a killed launcher.
+
+        On macOS a viewer that crashed can stay "exiting": it reports no code
+        and the system removes it later. It then counts as killed.
+        """
+
+        try:
+            return process.wait(timeout=_KILL_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            if group_has_live_members(process.pid):
+                raise
+        log_error(
+            "A viewer that crashed is still exiting, macOS removes it later; "
+            f"its icon stays in the Dock until then (PID {process.pid})",
+            "CodeExecutor",
+            show_popup=False,
+        )
+        return -signal.SIGKILL
+
+    def _end_rest_of_group(self, pgid: int, timeout: float) -> None:
+        """POSIX: wait for what a launcher started; SIGKILL it at timeout.
+
+        The launcher may be a script around the viewer. It ends at once, the
+        viewer may not, and the next one must not start beside it.
+        """
+
+        if not _process_groups() or self._group_gone_within(pgid, timeout):
+            return
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
+        if not self._group_gone_within(pgid, _KILL_TIMEOUT):
+            log_error(
+                f"A viewer is still running after it was killed (process group {pgid})",
+                "CodeExecutor",
+                show_popup=False,
+            )
+
+    @staticmethod
+    def _group_gone_within(pgid: int, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while group_has_live_members(pgid):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_GROUP_POLL_INTERVAL)
+        return True
 
     def _stop_tree(
         self,
@@ -1655,11 +1727,26 @@ class CodeExecutor:
             return exc
         return None
 
-    def _stop_process(self, process: subprocess.Popen, timeout: float) -> bool:
-        """Stop and forget one tracked command; False if it must be kept."""
+    def _stop_process(
+        self,
+        process: subprocess.Popen,
+        timeout: float,
+        *,
+        told: bool = False,
+    ) -> bool:
+        """Stop and forget one tracked command; False if it must be kept.
 
+        ``told``: it was running and has just been told to end.
+        """
+
+        deadline = time.monotonic() + timeout
         try:
             returncode = process.poll()
+            if returncode is not None and told:
+                self._end_rest_of_group(process.pid, timeout)
+                self._finalize_process_output(process, returncode)
+                self._forget_process(process)
+                return True
             if returncode is not None:
                 if (
                     self._process_shell_modes.get(process.pid, False)
@@ -1694,17 +1781,18 @@ class CodeExecutor:
 
             self._mark_stop_requested(process)
             tree_stop_error: ProcessTreeStopError | None = None
+            signalled = True
             if self.system == "Windows":
                 tree_stop_error = self._stop_tree(process, force=False)
             elif _process_groups():
-                os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                signalled = self._signal_group_of(process, signal.SIGTERM)
             else:
                 # A POSIX-style system named on a host without process groups:
                 # the launcher alone can be asked.
                 process.terminate()
 
             try:
-                if isinstance(tree_stop_error, TaskkillRefusedError):
+                if isinstance(tree_stop_error, TaskkillRefusedError) or not signalled:
                     # The polite request was refused: waiting out the timeout
                     # cannot change that, so force the request right away.
                     raise subprocess.TimeoutExpired("viewer", timeout)
@@ -1712,11 +1800,17 @@ class CodeExecutor:
             except subprocess.TimeoutExpired:
                 if self.system == "Windows":
                     tree_stop_error = self._stop_tree(process, force=True)
+                    returncode = process.wait()
                 elif _process_groups():
-                    os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+                    self._signal_group_of(process, signal.SIGKILL)
+                    returncode = self._code_after_kill(process)
                 else:
                     process.kill()
-                returncode = process.wait()
+                    returncode = process.wait()
+            if self.system != "Windows":
+                self._end_rest_of_group(
+                    process.pid, max(0.0, deadline - time.monotonic())
+                )
             if returncode is None:
                 returncode = process.returncode
             if returncode is None:

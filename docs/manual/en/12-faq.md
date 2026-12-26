@@ -67,6 +67,7 @@ Look for what you see, and find the reason and what to do.
 | Clicking an item in the queue does nothing | A single click only selects it; double-click to go there and open it |
 | The rating buttons are gray | The module has no rater, or “Read only” is checked |
 | More and more MRIcroGL windows as you go on | Write the program inside the `.app` instead of `open -a` |
+| Freeview does not open and its icon keeps bouncing in the Dock | It crashed because the pointer was on the second screen when it started ([section 6.2](06-viewers.md#62-freeview)). Move the pointer to the main screen and double-click the item again. The icon that is left goes away after a while; if it does not, log out once |
 | The number beside “Running” stays the same after you close a window | On macOS, closing a window does not end the program; click that number and end it there |
 | `DYLD_LIBRARY_PATH` has no effect | The system removes it from what programs such as `/bin/sh` receive; set it in the script that starts the program |
 
