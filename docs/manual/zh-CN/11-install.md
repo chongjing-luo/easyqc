@@ -21,7 +21,6 @@ freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
 | 安装包（推荐） | 日常使用 | 不需要 |
 | 压缩包，解压即用 | 没有管理员权限的电脑，或先试一试 | 不需要 |
 | 源码 | 想看或改代码，或系统没有对应的文件 | 需要 3.10 或更高版本 |
-| Docker 镜像 | 要一个别人能复现的固定环境；里面没有看图的软件（[11.7 节](#117-用-docker-运行-easyqc)） | 不需要 |
 
 安装包和压缩包在 [GitHub 的 Releases 页面](https://github.com/chongjing-luo/easyqc/releases)下载，下面的 `<版本>` 换成实际的版本号。
 
@@ -156,37 +155,3 @@ easyqc ISYB anatprep rater1 001_anat01        # 安装包
 **卸载**：Ubuntu 用 `sudo apt remove easyqc`；Windows 在“设置 › 应用 › 已安装的应用”中卸载；macOS 把 `EasyQC.app` 移到废纸篓；压缩包删掉解压出来的文件夹。项目文件夹都会保留。
 
 > 安装、启动和卸载在 Ubuntu 22.04、Windows Server 2022 和 macOS 15 的自动构建中逐版检查。Windows 和 macOS 上的数据目录位置按 Qt 的规则写出，未在实机上核对。
-
-## 11.7 用 Docker 运行 EasyQC
-
-镜像里是装好的 EasyQC，每个人拿到的都一样，适合需要可复现环境的场合。先知道两个限制：
-
-- **镜像里没有 Freeview、FSLeyes 等看图的软件**，模块命令在容器里找不到它们。适合整理名单、只记录评分、查看和导出结果；要看图，用安装包、压缩包或源码。
-- 界面显示在本机的 X11 桌面上，只用于 Linux（x86_64）。
-
-```bash
-xhost +si:localuser:"$(id -un)"        # 允许当前用户的程序在桌面上开窗口
-mkdir -p "$HOME/EasyQC-docker-data"    # 要先建好，否则会归 root 所有、写不进去
-
-docker run --rm --name easyqc \
-  -e DISPLAY="$DISPLAY" \
-  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-  --ipc=host \
-  --user="$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$HOME/EasyQC-docker-data:/easyqc-data" -e EASYQC_DATA_ROOT=/easyqc-data \
-  -v /data/ISYB:/data/ISYB \
-  ghcr.io/chongjing-luo/easyqc:<版本>
-```
-
-用完后运行 `xhost -si:localuser:"$(id -un)"` 收回许可。
-
-- **挂载**：容器只看得到用 `-v` 挂进去的文件夹。`/easyqc-data` 放项目列表和模板；数据和已有的项目另外挂，**冒号两边写一样的路径**，这样名单、常量里的路径不用改。上面以 `/data/ISYB` 为例，换成你自己的。
-- **拉不到镜像时**，在源码文件夹里自己构建，再把最后一行换成 `easyqc:<版本>`：
-
-```bash
-python packaging/build.py --docker-image
-```
-
-这里说的是把 EasyQC 装进容器。让 EasyQC 去运行容器里的 MRIQC 等软件是另一回事，见 [6.10 节](06-viewers.md#610-conda-环境和-docker)。
-
-> 在 X11 上核对过主界面能打开。没有核对过：Wayland、SSH 的 X11 转发、中文输入法和高分辨率屏幕。

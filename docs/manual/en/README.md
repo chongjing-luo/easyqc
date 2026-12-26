@@ -27,7 +27,7 @@ In the order of the work: prepare (3, 4), configure (5, 6), rate (7), results (8
 
 ## IV. Help
 
-- [11 Installation](11-install.md): [installers and archives](11-install.md#112-install-easyqc) for three systems, [source code](11-install.md#113-install-from-source); [differences between the systems](11-install.md#115-differences-between-the-three-systems); [upgrade and uninstall](11-install.md#116-upgrade-data-folder-and-uninstall); [Docker](11-install.md#117-run-easyqc-in-docker)
+- [11 Installation](11-install.md): [installers and archives](11-install.md#112-install-easyqc) for three systems, [source code](11-install.md#113-install-from-source); [differences between the systems](11-install.md#115-differences-between-the-three-systems); [upgrade and uninstall](11-install.md#116-upgrade-data-folder-and-uninstall)
 - [12 FAQ](12-faq.md): find the reason and the solution by what you see, such as [images that do not open](12-faq.md#123-opening-images) or [problems with saving](12-faq.md#124-rating-and-saving)
 - [13 Formulas and functions](13-formula.md): [how to write formulas](13-formula.md#131-how-to-write-a-formula), [all 41 functions](13-formula.md#134-functions), [common examples](13-formula.md#135-common-formulas)
 - [14 Quick reference](14-reference.md): [command line](14-reference.md#141-command-line), [shortcuts](14-reference.md#142-shortcuts), [English and Chinese names](14-reference.md#143-english-and-chinese-names), [rules for names](14-reference.md#144-rules-for-names)
