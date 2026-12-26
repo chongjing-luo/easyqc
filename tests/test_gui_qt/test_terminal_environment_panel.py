@@ -265,10 +265,10 @@ def test_the_debug_window_says_that_another_computer_may_not_find_it(
 def test_the_launchers_start_it_as_set(monkeypatch, tmp_path, terminal_environment_reads, options):
     settings = _settings(tmp_path)
     set_environment_options(settings, options)
-    monkeypatch.setattr(application, "QSettings", lambda *_names: settings)
+    monkeypatch.setattr(application, "application_settings", lambda: settings)
     monkeypatch.setattr(application, "install_error_hooks", lambda: None)
     monkeypatch.setattr(application, "build_app_services", lambda _path: object())
-    monkeypatch.setattr(application, "run_qt_application", lambda _argv, _services: 0)
+    monkeypatch.setattr(application, "run_qt_application", lambda _argv, _services, **_script: 0)
     assert application.launch_qt(["easyqc"], registry_path=tmp_path / "projects.json") == 0
     assert terminal_environment_reads == [options]
 

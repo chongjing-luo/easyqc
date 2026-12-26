@@ -4250,7 +4250,7 @@ _SOURCE_PATTERNS = (
         "Unknown function: {value}",
     ),
     (
-        re.compile(r"^(?P<value>AND|OR) 写在两个条件中间，例如：(?P<name>.*)$"),
+        re.compile(r"^(?P<value>\S+) 写在两个条件中间，例如：(?P<name>.*)$"),
         "{value} goes between two conditions, for example: {name}",
     ),
     (
