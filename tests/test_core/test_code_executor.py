@@ -244,6 +244,9 @@ def test_process_cleanup_failure_is_logged_and_remains_tracked(
         lambda *_args: (_ for _ in ()).throw(PermissionError("denied")),
         raising=False,
     )
+    # A Mac tells whether the group is alive from the process list: the fake
+    # process is alive there too, on whatever host the test runs.
+    monkeypatch.setattr("core.code_executor.group_has_live_members", lambda _pgid: True)
     monkeypatch.setattr(
         "core.code_executor.log_error",
         lambda message, *_args, **_kwargs: logged.append(message),
