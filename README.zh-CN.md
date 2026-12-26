@@ -65,8 +65,6 @@ EasyQC 不自动判断图像质量，也不自己显示图像。MRIQC 等工具�
 | macOS 13 及以上（Apple 芯片） | `EasyQC-<版本>-macos-arm64.zip` | `EasyQC-<版本>-macos-arm64.dmg`：拖到“应用程序” |
 | macOS 13 及以上（Intel 芯片） | `EasyQC-<版本>-macos-x86_64.zip` | — |
 
-Linux 上还有 [Docker 镜像](docs/manual/zh-CN/11-install.md#117-用-docker-运行-easyqc)。镜像里没有看图的软件，适合处理表格和评分，或者提供一个别人能复现的固定环境。
-
 软件没有代码签名，第一次打开时 Windows 和 macOS 会提示，处理方法见[安装](docs/manual/zh-CN/11-install.md#112-安装-easyqc)。升级、卸载和三个系统的差别见[11.5 节](docs/manual/zh-CN/11-install.md#115-三个系统的差别)、[11.6 节](docs/manual/zh-CN/11-install.md#116-升级数据位置和卸载)。
 
 [从源码运行](docs/manual/zh-CN/11-install.md#113-从源码安装)需要 Python 3.10 或更高版本：

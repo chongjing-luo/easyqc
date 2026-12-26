@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import QCoreApplication, QEvent, QSettings, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 from shiboken6 import isValid
 
@@ -21,10 +21,11 @@ from gui_qt.main_window import QtMainWindow
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
 from gui_qt.qc_preferences import auto_open_viewer_on_start, environment_options
 from gui_qt.qc_workspace import QtQcControllerWindow
+from gui_qt.script_runner import run_script
 from gui_qt.startup_screen import QtStartupScreen
 from gui_qt.theme import apply_easyqc_theme, configure_application_identity
 from utils.logger import get_logging_status
-from utils.ui_language import SETTINGS_APPLICATION, SETTINGS_ORGANIZATION
+from utils.ui_language import application_settings
 
 
 def start_reading_terminal_environment() -> None:
@@ -34,9 +35,9 @@ def start_reading_terminal_environment() -> None:
     are usually there when the first viewer is opened.
     """
 
-    settings = QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
     terminal_environment.start(
-        build_external_process_environment(), environment_options(settings)
+        build_external_process_environment(),
+        environment_options(application_settings()),
     )
 
 
@@ -91,8 +92,12 @@ def run_qt_application(
     *,
     exit_after_ms: int | None = None,
     startup_minimum_ms: int = 500,
+    script: tuple[Path, Sequence[str]] | None = None,
 ) -> int:
-    """Run exactly one Qt product event loop and return its exit code."""
+    """Run exactly one Qt product event loop and return its exit code.
+
+    ``script``: a Python file and its arguments, see ``gui_qt.script_runner``.
+    """
 
     app = get_or_create_qapplication(argv)
     if isinstance(app, QApplication):
@@ -144,6 +149,11 @@ def run_qt_application(
             window,
             get_logging_status().warning_message,
         )
+        if script is not None:
+            path, arguments = script
+            QTimer.singleShot(
+                0, lambda: run_script(path, arguments, window=window, app=app)
+            )
 
     if bool(getattr(window, "initialization_complete", False)):
         present_main(bool(getattr(window, "initialization_succeeded", True)))
@@ -167,13 +177,15 @@ def run_qt_application(
 def launch_qt(
     argv: Sequence[str],
     registry_path: Path,
+    *,
+    script: tuple[Path, Sequence[str]] | None = None,
 ) -> int:
     """Compose Core services and run the routed Qt product shell."""
 
     install_error_hooks()
     start_reading_terminal_environment()
     services = build_app_services(registry_path)
-    return run_qt_application(argv, services)
+    return run_qt_application(argv, services, script=script)
 
 
 def run_qt_qc(
@@ -209,7 +221,7 @@ def run_qt_qc(
     )
     # The command line is one way to start QC, so the same setting decides.
     if workflow.has_viewer_command and auto_open_viewer_on_start(
-        QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+        application_settings()
     ):
         QTimer.singleShot(0, window.workspace.open_current_viewer)
     if exit_after_ms is not None:

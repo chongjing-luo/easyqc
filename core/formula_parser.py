@@ -313,7 +313,12 @@ class FormulaParser:
             functions - ALLOWED_FUNCTION_NAMES - custom_function_registry.names()
         )
         if unknown_functions:
-            raise FormulaValidationError(f"未知函数: {unknown_functions[0]}")
+            name = unknown_functions[0]
+            if name.upper() in ("AND", "OR"):  # written as in Excel: OR(a, b)
+                raise FormulaValidationError(
+                    f"{name.upper()} 写在两个条件中间，例如：[a] = 1 {name.upper()} [b] = 2"
+                )
+            raise FormulaValidationError(f"未知函数: {name}")
         if node_count > MAX_AST_NODES:
             raise FormulaValidationError(
                 f"公式节点不能超过 {MAX_AST_NODES} 个"

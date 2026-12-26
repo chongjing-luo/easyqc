@@ -43,6 +43,8 @@ from models.table_view_state import TableViewState
 class _QtQcResultsTableWorkspace(QtTableWorkspace):
     """Localize only the results presentation over shared Table behavior."""
 
+    EXPORT_NAME = "qc_results.csv"
+
     def _update_status(self) -> None:
         super()._update_status()
         matched = self.result.matched_total

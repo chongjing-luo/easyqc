@@ -275,7 +275,7 @@ def test_gui_launch_installs_the_hooks_for_the_event_loop(qapp, monkeypatch, tmp
     original_hook = sys.excepthook
     during_the_event_loop = {}
 
-    def run_event_loop(argv, services):
+    def run_event_loop(argv, services, *, script=None):
         during_the_event_loop["excepthook replaced"] = (
             sys.excepthook is not original_hook
         )

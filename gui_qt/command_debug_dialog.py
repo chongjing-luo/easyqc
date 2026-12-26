@@ -310,7 +310,10 @@ class _WrappingFrame(QFrame):
     def event(self, event: QEvent) -> bool:
         handled = super().event(event)
         if event.type() in {QEvent.Type.Resize, QEvent.Type.LayoutRequest}:
-            self.setMinimumHeight(self.layout().minimumHeightForWidth(self.width()))
+            # -1 while nothing in the pane wraps.
+            self.setMinimumHeight(
+                max(0, self.layout().minimumHeightForWidth(self.width()))
+            )
         return handled
 
 

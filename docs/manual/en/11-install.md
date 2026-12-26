@@ -21,7 +21,6 @@ What opens in the terminal usually opens in EasyQC too, because EasyQC runs the 
 | Installer (recommended) | daily use | no |
 | Archive, unpack and run | computers without administrator rights, or a first try | no |
 | Source code | reading or changing the code, or systems without a file below | 3.10 or later |
-| Docker image | a fixed environment that others can reproduce; it contains no image viewers ([section 11.7](#117-run-easyqc-in-docker)) | no |
 
 Download the installer or the archive from the [Releases page on GitHub](https://github.com/chongjing-luo/easyqc/releases). Below, replace `<version>` with the version you downloaded.
 
@@ -156,37 +155,3 @@ Installers and archives use a separate folder `native-<version>` for every versi
 **Uninstall**: on Ubuntu run `sudo apt remove easyqc`; on Windows use “Settings › Apps › Installed apps”; on macOS move `EasyQC.app` to the Trash; for an archive, delete the unpacked folder. Your project folders stay in every case.
 
 > Installing, starting and uninstalling are checked for every version in automatic builds on Ubuntu 22.04, Windows Server 2022 and macOS 15. The data folders on Windows and macOS follow the rules of Qt and were not checked on real computers.
-
-## 11.7 Run EasyQC in Docker
-
-The image holds an installed EasyQC that is the same for everyone, which suits work that needs a reproducible environment. It has two limits:
-
-- **It contains no image viewers** such as Freeview or FSLeyes, so the commands of your modules do not find them in the container. Use it to prepare lists, to record ratings only, and to look at and export results. To look at images, use the installer, the archive or the source code.
-- The interface is shown on the X11 desktop of your computer, and only on Linux (x86_64).
-
-```bash
-xhost +si:localuser:"$(id -un)"        # lets programs of your user open windows
-mkdir -p "$HOME/EasyQC-docker-data"    # create it first, or root will own it
-
-docker run --rm --name easyqc \
-  -e DISPLAY="$DISPLAY" \
-  -v /tmp/.X11-unix:/tmp/.X11-unix:ro \
-  --ipc=host \
-  --user="$(id -u):$(id -g)" -e HOME=/tmp \
-  -v "$HOME/EasyQC-docker-data:/easyqc-data" -e EASYQC_DATA_ROOT=/easyqc-data \
-  -v /data/ISYB:/data/ISYB \
-  ghcr.io/chongjing-luo/easyqc:<version>
-```
-
-Afterwards run `xhost -si:localuser:"$(id -un)"` to take the permission back.
-
-- **Folders**: the container sees only the folders you mount with `-v`. `/easyqc-data` holds the list of projects and the templates. Mount your data and existing projects as well, with **the same path on both sides of the colon**, so that the paths in lists and constants stay valid. `/data/ISYB` above is an example; put in your own.
-- **If the image cannot be downloaded**, build it in the folder of the source code and use `easyqc:<version>` in the last line:
-
-```bash
-python packaging/build.py --docker-image
-```
-
-This section is about EasyQC inside a container. Running MRIQC and other tools in containers from EasyQC is something else; see [section 6.10](06-viewers.md#610-conda-environments-and-docker).
-
-> Opening the main window on X11 was checked. Not checked: Wayland, X11 over SSH, Chinese input methods and high-resolution screens.

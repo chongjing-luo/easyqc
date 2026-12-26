@@ -689,10 +689,14 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('筛选组 #{value} 必须是 FilterGroup', 'Filter group #{value} must be a FilterGroup'),
     # core/table_view_service.py
     ('筛选组 #{value} 的 group_id 不能为空', 'The group_id of filter group #{value} cannot be empty'),
+    # core/code_executor.py: before the next two, whose {detail} would take it in
+    ('{msg_failure}\n“设置 › 环境变量”改了：{names_list}', '{msg_failure}\nChanged under “Settings › Environment variables”: {names_list}'),
     # core/code_executor.py
     ('查看器启动后立即退出: {command_label} (exit={returncode})', 'The viewer exited right after starting: {command_label} (exit={returncode})'),
     # core/code_executor.py: with the viewer's own error output (kept as is)
     ('查看器启动后立即退出: {command_label} (exit={returncode}): {detail}', 'The viewer exited right after starting: {command_label} (exit={returncode}): {detail}'),
+    # gui_qt/qc_list_import_page.py
+    ('新名单里没有这些模块要用的列：{modules}', 'The new list lacks columns that these modules use: {modules}'),
     # core/formula_engine.py
     ('自定义函数 {name} 必须返回一列，不能返回表格', 'Custom function {name} must return one column, not a table'),
     # core/formula_engine.py

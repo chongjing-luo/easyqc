@@ -244,6 +244,9 @@ def test_process_cleanup_failure_is_logged_and_remains_tracked(
         lambda *_args: (_ for _ in ()).throw(PermissionError("denied")),
         raising=False,
     )
+    # A Mac tells whether the group is alive from the process list: the fake
+    # process is alive there too, on whatever host the test runs.
+    monkeypatch.setattr("core.code_executor.group_has_live_members", lambda _pgid: True)
     monkeypatch.setattr(
         "core.code_executor.log_error",
         lambda message, *_args, **_kwargs: logged.append(message),
@@ -1707,6 +1710,79 @@ def _windows_executor_running(
     return executor, journal
 
 
+@pytest.mark.parametrize("shell_enabled", [False, True], ids=["direct", "batch"])
+def test_no_viewer_gets_a_console_window_on_windows(
+    tmp_path, monkeypatch, shell_enabled
+) -> None:
+    """wb_view, mrview and wsl.exe are console programs; the window stayed open."""
+
+    started = []
+
+    class Running:
+        pid = 6402
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def popen(_command, **options):
+        started.append(options["creationflags"])
+        return Running()
+
+    monkeypatch.setattr("core.code_executor.CREATION_FLAGS", 0x08000200)
+    monkeypatch.setattr("core.code_executor.subprocess.Popen", popen)
+    journal = _RecordingJournal(log_root=tmp_path / "win")
+    executor = CodeExecutor(
+        system="Windows", shell_enabled=shell_enabled, command_output_journal=journal
+    )
+    executor.start_command("wb_view image.nii.gz")
+
+    assert started == [0x08000200]
+    journal.close()
+
+
+@pytest.mark.parametrize(
+    ("command", "code", "failed"),
+    [
+        (r'explorer "D:\data"', 1, False),
+        (r'C:\Windows\Explorer.exe "D:\data"', 1, False),
+        (r'explorer "D:\data"', 2, True),
+        (r'viewer "D:\data"', 1, True),
+    ],
+)
+def test_the_one_that_explorer_always_returns_is_no_failure(
+    tmp_path, monkeypatch, command, code, failed
+) -> None:
+    class Ended:
+        pid = 6403
+        returncode = code
+
+        def wait(self, timeout=None):
+            return code
+
+        def poll(self):
+            return code
+
+    monkeypatch.setattr(
+        "core.code_executor.subprocess.Popen", lambda *_args, **_options: Ended()
+    )
+    journal = _RecordingJournal(log_root=tmp_path / "win")
+    executor = CodeExecutor(system="Windows", command_output_journal=journal)
+    if failed:
+        with pytest.raises(CodeExecutorError, match=f"exit={code}"):
+            executor.start_command(command)
+    else:
+        executor.start_command(command)
+        assert executor.running_commands() == ()
+
+    [event] = _exit_events(journal)
+    assert event.returncode == (code if failed else 0)
+    journal.close()
+
+
 def _exit_events(journal: _RecordingJournal) -> list[object]:
     return [event for event in journal.events_since(0).events if event.kind == "exit"]
 
@@ -2804,3 +2880,34 @@ def test_script_form_rejects_missing_viewer_or_body() -> None:
         executor.run_command(f"SCRIPT {sys.executable}")
     with pytest.raises(CodeExecutorError, match="用来运行脚本的程序"):
         executor.run_command("SCRIPT   ")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX script")
+@pytest.mark.parametrize(("code", "named"), [(127, True), (3, False)])
+def test_a_program_that_is_not_found_points_to_changed_variables(
+    tmp_path, monkeypatch, code, named
+) -> None:
+    """An ``export FREESURFER_HOME=""`` in the settings broke Freeview; the
+    message only named a path inside its start script."""
+
+    from core.terminal_environment import CustomChanges, terminal_environment
+
+    monkeypatch.setattr(
+        "core.code_executor.terminal_environment",
+        SimpleNamespace(
+            apply=terminal_environment.apply,
+            wait=lambda _seconds: None,
+            state=SimpleNamespace(result=SimpleNamespace(custom=CustomChanges(
+                {"FREESURFER_HOME": "/fs"}, {"FREESURFER_HOME": ""}
+            ))),
+        ),
+    )
+    executor = CodeExecutor(
+        shell_enabled=True,
+        command_output_journal=CommandOutputJournal(log_root=tmp_path / "journal"),
+    )
+
+    with pytest.raises(CodeExecutorError, match=f"exit={code}") as raised:
+        executor.start_command(f"exit {code}")
+
+    assert ("“设置 › 环境变量”改了：FREESURFER_HOME" in str(raised.value)) is named

@@ -223,9 +223,9 @@ In the list at the left, only associations with a check mark are applied. **To d
 
 ## 8.6 Export
 
-“Export…” (Ctrl+E) saves the table as you see it to a CSV file: the filtered rows, the current order, the visible columns. Switch to the right view and set the filter and columns first. A date in the file name helps, for example `ISYB_qc_20261223.csv`.
+“Export…” (Ctrl+E) saves the table as you see it to a CSV file: the filtered rows, the current order, the visible columns. Switch to the right view and set the filter and columns first. A date in the file name helps, for example `ISYB_qc_20261223.csv`; the ending `.csv` is added when you leave it out.
 
-If Excel shows wrong characters, import the file with “Data › From Text/CSV” and choose UTF-8. In R and Python, read identifier columns as text, so that `001` does not become `1`. In R:
+Do not open the file in Excel with a double click: `001` would become `1`, and characters may be wrong. Import it with “Data › From Text/CSV”, choose UTF-8, and set the identifier columns to text. In R and Python, read identifier columns as text as well. In R:
 
 ```r
 qc <- read.csv("ISYB_qc_20261223.csv", colClasses = c(easyqcid = "character", sub = "character"))

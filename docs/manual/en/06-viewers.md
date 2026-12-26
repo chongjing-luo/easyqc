@@ -159,6 +159,8 @@ Options for surfaces (`-f`):
 
 **There is no option for the position of the window.** Freeview remembers the position and size of its window when it ends normally and opens the same way next time: arrange it once by hand and quit from its own menu. Write the size, the layout and the main view into the command, because they affect what you see and should not depend on the last session.
 
+**On a Mac with two screens** Freeview has a defect (in FreeSurfer 7.3.2 and 7.4.1): it crashes when the mouse pointer is not on the main screen at the moment it opens, and sometimes leaves an icon in the Dock that bounces and cannot be opened. EasyQC therefore puts the pointer on the main screen when it starts Freeview and puts it back once Freeview is open, usually in less than a second. When you run Freeview in a terminal yourself, move the pointer to the main screen first.
+
 ### Checking the registration of the functional image to the structural image
 
 Lay the mean functional image, registered to the structural image (a result of CCS in `${ccs_dir}`), transparently over the T1 image and add the outline of the white surface:
@@ -311,6 +313,7 @@ wb_view -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \
 | The files | Volumes, surfaces and CIFTI files to open |
 | `-no-recent-files-dialog` | Skips the dialog with recent files |
 | `-window-size width height`, `-window-pos left top` | **Size and position of the window** |
+| `-style Fusion` | Another look. On Windows, Workbench 2.2.1 needs seven or eight seconds to show its window, and two or three with this option |
 
 All files are loaded, but you still have to switch to the volume view, choose layers, draw outlines and set colors, and **there are no command-line options for colors, opacity and layers**. This is fine for a few items. For dozens of them use a scene.
 
@@ -592,6 +595,8 @@ gl.scriptformvisible(0)
 ${dsi_studio} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
+On Windows, version 2026.7.25 only shows its start page this way, without the image. Use the command of step 2 there, without `--cmd` if you only want the image.
+
 **Step 2: load a bundle on top of an image.** For your own diffusion data, `--source` is the reconstruction, `.fz` or `.fib.gz`:
 
 ```bash
@@ -615,9 +620,9 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | `open_tract,file` | Loads a bundle |
 | `set_view,1` | The view: 0 sagittal, 1 coronal, 2 axial |
 | `set_zoom,1` | The zoom |
-| `--stay_open=1` | Keeps the window open afterwards; without it the program ends at once |
+| `--stay_open=1` | Keeps the window open afterwards; without it the program ends at once. Ignore the message in Run output that it is not recognized |
 
-DSI Studio shows a license agreement at its first start. Open it once by yourself and deal with it before you start it from EasyQC.
+With `--action=vis`, the window takes about ten seconds to appear. The window with the license agreement comes up at every start until you accept it there. Read it first; accepting also signs you in to the server of DSI Studio.
 
 ## 6.9 Folders, pictures and web pages
 
@@ -629,7 +634,7 @@ Not every check needs an image viewer. For the following ones the programs of yo
 | macOS | `open "path"` |
 | Windows | `explorer "path"`, with `\` in the path |
 
-These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for pictures and web pages. On Windows, `explorer` often returns an exit code other than zero although it worked. The QC window then reports a failure at the bottom, which you can ignore.
+These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for pictures and web pages.
 
 ### Folders: did the processing finish?
 

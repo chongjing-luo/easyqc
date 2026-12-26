@@ -215,6 +215,7 @@ class QtTableWorkspace(QWidget):
     deriveBusyChanged = Signal(bool)
     mutationBusyChanged = Signal(bool)
     PINNED_SURFACE_FRACTION = 0.45
+    EXPORT_NAME = "master_qc_list.csv"
 
     def __init__(
         self,
@@ -1999,11 +2000,22 @@ class QtTableWorkspace(QWidget):
         destination, _selected_filter = QFileDialog.getSaveFileName(
             self,
             translate_ui_text("导出当前表格视图"),
-            "",
+            self.EXPORT_NAME,
             translate_ui_text("CSV 文件 (*.csv)"),
         )
-        if destination:
-            self.start_export(destination)
+        if not destination:
+            return
+        output = Path(destination)
+        if output.suffix.casefold() != ".csv":
+            # CSV is what is written: a name without an ending opens in no
+            # program, and Excel refuses CSV text in a file named .xlsx.
+            output = output.with_name(f"{output.name}.csv")
+            if output.exists():  # the file window asked about the other name
+                self._set_error(
+                    f"{output.name} 已经存在，没有覆盖；要覆盖它，请写出完整的文件名"
+                )
+                return
+        self.start_export(output)
 
     def start_export(
         self,

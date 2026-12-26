@@ -21,6 +21,23 @@ LANGUAGE_SETTING_KEY = "ui/language"
 # (gui_qt.theme.configure_application_identity).
 SETTINGS_ORGANIZATION = "EasyQC"
 SETTINGS_APPLICATION = "EasyQC"
+# A folder for these settings instead of the usual place of the system, so
+# that a test neither sees nor changes what the user has set.
+SETTINGS_FOLDER_ENV = "EASYQC_SETTINGS_DIR"
+
+
+def application_settings():
+    """The interface settings; every ``QSettings()`` made afterwards is the same."""
+
+    from PySide6.QtCore import QSettings
+
+    folder = os.environ.get(SETTINGS_FOLDER_ENV, "").strip()
+    if not folder:
+        return QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+    ini, user = QSettings.Format.IniFormat, QSettings.Scope.UserScope
+    QSettings.setDefaultFormat(ini)
+    QSettings.setPath(ini, user, folder)
+    return QSettings(ini, user, SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
 
 
 def language_for_tag(tag: str) -> str | None:
@@ -72,12 +89,11 @@ def system_language() -> str:
 def saved_language(settings=None) -> str | None:
     """The language the user picked in the main window, if any."""
 
-    try:
-        from PySide6.QtCore import QSettings
-    except ImportError:
-        return None
     if settings is None:
-        settings = QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+        try:
+            settings = application_settings()
+        except ImportError:
+            return None
     stored = settings.value(LANGUAGE_SETTING_KEY)
     return str(stored) if stored is not None and str(stored) in SUPPORTED_LANGUAGES else None
 
@@ -91,7 +107,9 @@ def startup_language(settings=None) -> str:
 __all__ = [
     "FALLBACK_LANGUAGE",
     "LANGUAGE_SETTING_KEY",
+    "SETTINGS_FOLDER_ENV",
     "SUPPORTED_LANGUAGES",
+    "application_settings",
     "environment_language",
     "language_for_locale",
     "language_for_tag",

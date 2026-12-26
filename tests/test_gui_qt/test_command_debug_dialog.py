@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 import shiboken6
-from PySide6.QtCore import QPoint, QSettings, Qt
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QWidget
+from PySide6.QtCore import QEvent, QPoint, QSettings, Qt
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QVBoxLayout, QWidget
 
 from core.code_executor import CodeExecutor, CodeExecutorError
 from core.command_output import CommandOutputBatch, CommandOutputStatus
@@ -27,6 +27,7 @@ from gui_qt.command_debug_dialog import (
     QtCommandDebugDialog,
     SessionRunner,
     SharedRunner,
+    _WrappingFrame,
 )
 from gui_qt.i18n import LanguageController
 from gui_qt.module_command_editor import ModuleCommandGroupsEditor
@@ -1320,6 +1321,19 @@ def test_the_window_shrinks_with_all_its_boxes_and_nothing_overlaps(qtbot, tmp_p
             key=lambda area: area.top(),
         )
         assert all(upper.bottom() < lower.top() for upper, lower in zip(shown, shown[1:]))
+
+
+def test_a_pane_in_which_nothing_wraps_yet_gets_no_negative_height(qtbot):
+    frame = _WrappingFrame()
+    qtbot.addWidget(frame)
+    QVBoxLayout(frame).addWidget(QLabel("one line"))
+
+    heights = []
+    frame.setMinimumHeight = heights.append
+    frame.resize(1, 1)
+    QApplication.sendEvent(frame, QEvent(QEvent.Type.LayoutRequest))
+
+    assert heights and min(heights) >= 0
 
 
 def test_the_columns_of_the_variables_can_be_dragged_and_stay_so(qtbot, tmp_path):

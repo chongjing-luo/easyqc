@@ -126,6 +126,13 @@ def test_parser_accepts_custom_names_only_while_installed():
         parser.parse("SITE([easyqcid])")
 
 
+@pytest.mark.parametrize("name", ["AND", "OR", "or"])
+def test_and_or_written_as_in_excel_say_how_to_write_them(name):
+    with pytest.raises(FormulaValidationError, match=f"{name.upper()} 写在两个条件中间"):
+        FormulaParser().parse(f"{name}([a] = 1, [b] = 2)")
+    FormulaParser().parse(f"([a] = 1) {name} [b] = 2")
+
+
 def test_wrong_argument_count_is_reported(frame):
     _install((SITE, "row"))
     with pytest.raises(FormulaValidationError, match="SITE 参数数量必须是 1"):

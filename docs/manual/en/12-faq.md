@@ -57,7 +57,10 @@ Look for what you see, and find the reason and what to do.
 | MRIcroGL opens without the image of this item, and EasyQC reports no error | The script failed or could not open a file; MRIcroGL writes the reason only into its script panel | Look at that panel, and check the paths under “Expanded command” in the debug window |
 | A shell command from Linux does not run | Windows runs it as a batch file, which does not know `\` at the end of a line, single quotes, `$HOME` or `export` | Rewrite it as a batch file; if it only opens one program, choose “Direct” instead |
 | `C:\Program` is not found | The path of the program contains spaces and has no quotes | `"${mricrogl_dir}"` |
-| A failure is reported although the folder opened | `explorer` often returns an exit code other than zero when it succeeds | Ignore it |
+| A batch file opens a folder, but a failure is reported | `explorer` always returns 1, and the batch file passes it on | Choose “Direct” instead |
+| wb_view needs seven or eight seconds to show its window | The style that comes with Workbench is slow (seen with 2.2.1) | Add `-style Fusion` to the command ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)) |
+| mrview ends at once, and Run output says `HOME environment variable is not set` | Windows has no variable `HOME` | Under “Settings › Environment variables”, write `set "HOME=%USERPROFILE%"` as code; if mrview was installed with MSYS2, add the line `set "PATH=C:\msys64\ucrt64\bin;%PATH%"` with your own folder |
+| The window of Surf Ice is black | Some integrated graphics chips cannot draw it, mostly on computers with two graphics cards | Add `surfice.exe` under “Graphics settings” of Windows and choose “High performance” |
 
 ### On macOS
 
@@ -67,6 +70,7 @@ Look for what you see, and find the reason and what to do.
 | Clicking an item in the queue does nothing | A single click only selects it; double-click to go there and open it |
 | The rating buttons are gray | The module has no rater, or “Read only” is checked |
 | More and more MRIcroGL windows as you go on | Write the program inside the `.app` instead of `open -a` |
+| Freeview does not open and its icon keeps bouncing in the Dock | It crashed because the pointer was on the second screen when it started ([section 6.2](06-viewers.md#62-freeview)). Move the pointer to the main screen and double-click the item again. The icon that is left goes away after a while; if it does not, log out once |
 | The number beside “Running” stays the same after you close a window | On macOS, closing a window does not end the program; click that number and end it there |
 | `DYLD_LIBRARY_PATH` has no effect | The system removes it from what programs such as `/bin/sh` receive; set it in the script that starts the program |
 

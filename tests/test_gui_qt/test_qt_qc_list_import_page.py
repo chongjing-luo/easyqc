@@ -26,6 +26,7 @@ from core.table_service import TableService
 from core.table_transform import TableTransformEngine
 from core.table_view_service import TableViewError, TableViewService
 from gui_qt.i18n import get_or_create_language_controller
+from models.qcmodule import QCModule
 from models.table_view_state import (
     FilterCondition,
     FilterExpression,
@@ -2897,3 +2898,25 @@ def test_changing_the_write_mode_keeps_the_preview_when_no_tag_is_chosen(
         "duplicate": "编号重复 0",
         "blank": "编号为空 0",
     }
+
+
+def test_replacing_the_list_says_which_modules_lose_a_column(qtbot, tmp_path):
+    page, configuration, _current = _page(qtbot, tmp_path)
+    configuration.create_module(QCModule(name="reg", label="reg", code="view ${easyqcid} ${site}"))
+    language = get_or_create_language_controller()
+    try:
+        page._install_draft(pd.DataFrame({"easyqcid": ["SUB001"], "run": ["01"]}))
+        _wait(page, qtbot)
+        language.set_language("en")
+        assert "these modules use: reg (site)" in page._import_confirmation_text("replace", None)
+        language.set_language("zh_CN")
+        text = page._import_confirmation_text("replace", None)
+        assert "新名单里没有这些模块要用的列：reg (site)" in text
+        assert text.endswith("是否继续？")
+        assert "reg" not in page._import_confirmation_text("merge_columns", "preserve")
+
+        page._install_draft(pd.DataFrame({"easyqcid": ["SUB001"], "site": ["A"]}))
+        _wait(page, qtbot)
+        assert "reg" not in page._import_confirmation_text("replace", None)
+    finally:
+        language.set_language("zh_CN")

@@ -274,7 +274,7 @@ This is what the programs need:
 
 | Program | Is the full path enough? | What else |
 |---|---|---|
-| MRIcroGL, wb_view, wb_command, ITK-SNAP, mrview, Surf Ice, DSI Studio | yes | — |
+| MRIcroGL, wb_view, wb_command, ITK-SNAP, mrview, Surf Ice, DSI Studio | yes | mrview needs `HOME` on Windows ([common problems](12-faq.md)) |
 | FSLeyes, Python programs in a conda environment | yes | — |
 | **Freeview** | **no** | `FREESURFER_HOME`, and `$FREESURFER_HOME/bin` in `PATH`. In version 6.0 `freeview` is a script that looks for `freeview.bin` in the same folder |
 | The processing tools of FreeSurfer (`mri_convert` and others) | no | `FREESURFER_HOME`, and then `SetUpFreeSurfer.sh` |

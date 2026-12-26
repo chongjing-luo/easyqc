@@ -65,8 +65,6 @@ Download EasyQC from [Releases](https://github.com/chongjing-luo/easyqc/releases
 | macOS 13 or later (Apple silicon) | `EasyQC-<version>-macos-arm64.zip` | `EasyQC-<version>-macos-arm64.dmg`: drag it to Applications |
 | macOS 13 or later (Intel) | `EasyQC-<version>-macos-x86_64.zip` | — |
 
-There is also a [Docker image](docs/manual/en/11-install.md#117-run-easyqc-in-docker) for Linux. It contains no image viewers, so use it for tables and ratings, or as a fixed environment that others can reproduce.
-
 EasyQC is not code-signed, so Windows and macOS warn at the first start. [Installation](docs/manual/en/11-install.md#112-install-easyqc) says what to do. For upgrades, uninstalling and the differences between the systems, see sections [11.5](docs/manual/en/11-install.md#115-differences-between-the-three-systems) and [11.6](docs/manual/en/11-install.md#116-upgrade-data-folder-and-uninstall).
 
 To [run from source](docs/manual/en/11-install.md#113-install-from-source) you need Python 3.10 or later:

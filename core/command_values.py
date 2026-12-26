@@ -63,6 +63,12 @@ def _name(match: re.Match[str]) -> str:
     return match.group("dollar_brace") or match.group("brace") or match.group("bare")
 
 
+def placeholder_names(text: str) -> set[str]:
+    """Every name a command or script writes as a placeholder, known or not."""
+
+    return {_name(match) for match in PLACEHOLDER.finditer(text)}
+
+
 def _fill(
     template: str,
     variables: Mapping[str, Any],
@@ -663,5 +669,6 @@ __all__ = [
     "fill_direct",
     "fill_script",
     "fill_shell",
+    "placeholder_names",
     "script_names",
 ]

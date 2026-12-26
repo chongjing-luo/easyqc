@@ -57,7 +57,10 @@
 | MRIcroGL 打开了，但没有这一条的图，EasyQC 也没有报错 | 脚本出错或打不开文件，MRIcroGL 只在自己的脚本面板里写原因 | 看那个面板；在调试窗口的“展开结果”里核对路径 |
 | 从 Linux 拿来的 Shell 命令不能运行 | Windows 上按批处理文件运行，行尾的 `\`、单引号、`$HOME`、`export` 都不认 | 改成批处理的写法；只打开一个软件的命令，执行方式改成“直接执行”就行 |
 | 找不到 `C:\Program` | 程序路径里有空格，没加引号 | `"${mricrogl_dir}"` |
-| 显示失败，但文件夹已打开 | `explorer` 成功时也常返回非零退出码 | 不影响使用 |
+| 用批处理打开文件夹，成功了却显示失败 | `explorer` 不论成败都返回 1，批处理照原样交回 | 执行方式改成“直接执行” |
+| wb_view 每次都要七八秒才出窗口 | Workbench 自带的界面风格很慢（2.2.1 上见过） | 命令里加 `-style Fusion`（[6.5 节](06-viewers.md#65-connectome-workbenchwb_view)） |
+| mrview 一打开就退出，“运行输出”写着 `HOME environment variable is not set` | Windows 没有 `HOME` 这个变量 | 在“设置 › 环境变量”的代码里写 `set "HOME=%USERPROFILE%"`；mrview 是用 MSYS2 装的，再写一行 `set "PATH=C:\msys64\ucrt64\bin;%PATH%"`，换成你的位置 |
+| Surf Ice 的窗口全黑 | 有的核显画不出来；电脑有两块显卡时多见 | 在 Windows 的“图形设置”里添加 `surfice.exe`，选“高性能” |
 
 ### macOS 上
 
@@ -67,6 +70,7 @@
 | 单击队列里的条目没有反应 | 单击只是选中，双击才切换并打开 |
 | 评分按钮是灰的 | 模块没有质控员，或勾选了“只读” |
 | 换条目后 MRIcroGL 的窗口越来越多 | 命令写 `.app` 里面的程序，不要用 `open -a` |
+| Freeview 打不开，程序坞里的图标一直跳 | 它启动时鼠标在副屏上，自己崩溃了（[6.2 节](06-viewers.md#62-freeview)）。把鼠标移到主屏，再双击这一条；留下的图标过一阵会消失，一直不消失就注销一次 |
 | 关掉软件窗口后“运行中”的数字不减 | macOS 上关窗口不等于退出程序；点“运行中 N”结束它 |
 | 设置了 `DYLD_LIBRARY_PATH` 但不起作用 | 系统会把它从传给 `/bin/sh` 等程序的变量里删掉；在启动软件的脚本里设置 |
 
