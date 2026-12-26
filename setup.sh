@@ -63,7 +63,12 @@ check_qt_platform_dependencies() {
         echo "错误：未找到 Qt xcb 平台插件 libqxcb.so"
         return 1
     fi
-    QT_MISSING_LIBRARIES=$(ldd "$QT_XCB_PLUGIN" 2>/dev/null | awk '/=> not found/ {print $1}' | sort -u | tr '\n' ' ')
+    if ! QT_LIBRARIES=$(ldd "$QT_XCB_PLUGIN" 2>&1); then
+        # Said as it is: nothing was checked, which is not the same as fine.
+        echo "警告：ldd 用不了，没有检查 Qt xcb 系统运行库：$QT_LIBRARIES"
+        return 0
+    fi
+    QT_MISSING_LIBRARIES=$(echo "$QT_LIBRARIES" | awk '/=> not found/ {print $1}' | sort -u | tr '\n' ' ')
     if [ -n "$QT_MISSING_LIBRARIES" ]; then
         echo "错误：缺少 Qt xcb 系统运行库：$QT_MISSING_LIBRARIES"
         echo "Ubuntu/Debian 请安装：sudo apt install libxcb-cursor0"
@@ -133,8 +138,6 @@ check_environment() {
         return 1
     fi
 
-    check_qt_platform_dependencies || return 1
-    
     echo "环境检查通过，现有环境可用"
     return 0
 }
@@ -333,7 +336,7 @@ create_start_script() {
     cat > start.sh << EOF
 #!/bin/bash
 # EasyQC 启动脚本
-# 自动生成于 $(date)
+# 由 setup.sh 生成
 # 自动定位当前 easyqc/ 主线目录；easyqc_back/ 仅作旧版参照，不作为启动目标。
 
 SCRIPT_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
@@ -410,6 +413,7 @@ main() {
 
     if [ "$CHECK_ONLY" = true ]; then
         check_environment || exit 1
+        check_qt_platform_dependencies || exit 1
         verify_installation || exit 1
         check_start_script || exit 1
         echo "检查完成：Linux 主线环境和启动脚本可用"
@@ -427,6 +431,8 @@ main() {
         if check_environment; then
             echo "现有环境可用，跳过环境创建"
             NEED_INSTALL=false
+            # A system library is missing or not whatever .venv is made of.
+            check_qt_platform_dependencies || exit 1
         else
             echo "现有环境不可用，需要重新安装"
         fi

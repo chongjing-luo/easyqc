@@ -76,7 +76,7 @@ Look for what you see, and find the reason and what to do.
 |---|---|---|
 | You are asked for a rater at the start | The module has none | Enter one, or open it read-only |
 | The window is read-only and does not save | “Read only” is checked, there is no rater, or you opened an earlier record | Follow the line at the top of the window |
-| `Rating schema differs from the current module` | The rating items of the module have changed a lot | Open it from “Existing QC records”, or change the options back |
+| `Rating schema differs from the current module` | The options, the text or the number of the rating items or tags changed after the item was rated | Open it from “Existing QC records”, or change the options back |
 | Old scores are gray buttons | The value is no longer among the options | Choose a present value and save, or add the old option again |
 | “Not saved: this item was already saved in another window” | The same rater rated the item in two places | Compare both and choose one ([section 7.3](07-run-qc.md#73-how-ratings-are-saved)) |
 | “Another EasyQC is writing ratings of this project” | It was not its turn within 3 seconds | Save again; if it happens often, check the speed of the network drive |

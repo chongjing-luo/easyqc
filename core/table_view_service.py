@@ -10,6 +10,8 @@ from collections import Counter
 from collections.abc import Iterable
 from copy import copy
 from dataclasses import replace
+import math
+import re
 import threading
 from typing import Any
 
@@ -38,6 +40,14 @@ from models.table_view_state import (
 )
 
 
+def _is_text_value(value: object) -> bool:
+    """Whether a condition compares with text: one text or a list of texts."""
+
+    return isinstance(value, str) or (
+        isinstance(value, tuple) and all(isinstance(item, str) for item in value)
+    )
+
+
 class TableViewError(ValueError):
     """Raised when a workspace state cannot be applied safely."""
 
@@ -54,6 +64,7 @@ _OPERATORS_BY_KIND = {
     ColumnKind.BOOLEAN: _COMMON_OPERATORS,
     ColumnKind.DATETIME: _COMMON_OPERATORS | {">", ">=", "<", "<=", "between"},
 }
+_INTEGER_TEXT = re.compile(r"[+-]?[0-9]+")
 _FORMULA_MASK_CACHE_LIMIT = 16
 _FORMULA_ERROR_EXAMPLES = 3
 _SORT_KIND_LABELS = {"text": "文本", "number": "数字", "boolean": "真假", "date": "日期"}
@@ -139,6 +150,8 @@ class TableViewService:
         self._formula_masks: dict[tuple[str, int], pd.Series] = {}
         self._formula_values: dict[tuple[str, int], pd.Series] = {}
         self._filled_masks: dict[str, np.ndarray] = {}
+        # Checked row keys of the whole table, which never changes.
+        self._row_keys: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {}
         self._distinct_value_limit = distinct_value_limit
         self._default_hidden: frozenset[str] = frozenset()
         # Profiling every column (one nunique each) is the expensive part of
@@ -268,6 +281,11 @@ class TableViewService:
         for column in columns:
             if column not in self._source.columns:
                 raise TableViewError(f"列不存在: {column}")
+            # Most columns show a value in the first rows; only the others
+            # are worth looking at in full.
+            first = self._source[column].iloc[positions[:32]]
+            if bool((first.notna() & first.astype("string").str.strip().ne("")).any()):
+                continue
             if not self._filled_mask(column)[positions].any():
                 blank.append(column)
         return tuple(blank)
@@ -557,6 +575,10 @@ class TableViewService:
         ):
             raise TableViewError("表格结果与当前源表不匹配，请重新应用视图")
 
+        source_position = int(source_positions[result_position])
+        known = self._row_keys.get(key_columns)
+        if known is not None:
+            return known[source_position]
         normalized_columns = tuple(
             self._normalized_source_identities(column) for column in key_columns
         )
@@ -573,7 +595,7 @@ class TableViewService:
                 f"QC 行键 {joined!r} 在源表中不唯一，无法安全打开 QC"
             )
 
-        source_position = int(source_positions[result_position])
+        self._row_keys[key_columns] = source_keys
         return source_keys[source_position]
 
     def _validate_result(self, result: TableViewResult) -> None:
@@ -646,6 +668,14 @@ class TableViewService:
                 operator=FORMULA_FILTER_OPERATOR,
                 value=text,
             )
+        if not condition.enabled:
+            # It chooses no rows: that its column is gone, or holds something
+            # else now, must not cost the user the conditions that are on.
+            try:
+                checked = self._normalize_condition(replace(condition, enabled=True))
+            except TableViewError:
+                return condition
+            return replace(checked, enabled=False)
         self._require_column(condition.column)
         # Only the kind is needed here. Deriving it from the column's dtype
         # does not profile the table; reading ``self.profiles`` would.
@@ -765,10 +795,17 @@ class TableViewService:
         if kind == ColumnKind.TEXT:
             return str(value)
         if kind == ColumnKind.NUMBER:
+            if isinstance(value, (int, np.integer)):
+                return int(value)
+            text = str(value).strip()
+            if _INTEGER_TEXT.fullmatch(text):
+                return int(text)  # through a float, long numbers become others
             try:
                 number = float(value)
             except (TypeError, ValueError) as exc:
                 raise TableViewError(f"列 '{name}' 需要数值，收到: {value!r}") from exc
+            if not math.isfinite(number):
+                raise TableViewError(f"列 '{name}' 需要数值，收到: {value!r}")
             return int(number) if number.is_integer() else number
         if kind == ColumnKind.BOOLEAN:
             if isinstance(value, bool):
@@ -885,6 +922,10 @@ class TableViewService:
             return series.isna()
         if operator == "notna":
             return series.notna()
+        if series.dtype == object and _is_text_value(value):
+            # A text column may hold numbers from an import; compare what the
+            # table shows, or "10" finds none of them.
+            series = series.astype("string")
         if operator == "==":
             return series.eq(value).fillna(False)
         if operator == "!=":
@@ -909,9 +950,9 @@ class TableViewService:
         if operator == "contains":
             return strings.str.contains(needle, case=False, regex=False, na=False)
         if operator == "startswith":
-            return strings.str.lower().str.startswith(needle.casefold(), na=False)
+            return strings.str.casefold().str.startswith(needle.casefold(), na=False)
         if operator == "endswith":
-            return strings.str.lower().str.endswith(needle.casefold(), na=False)
+            return strings.str.casefold().str.endswith(needle.casefold(), na=False)
         raise TableViewError(f"不支持的筛选操作符: {operator}")
 
     def _filter_expression_mask(

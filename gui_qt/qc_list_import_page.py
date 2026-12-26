@@ -2274,6 +2274,7 @@ class QtQcListImportPage(QWidget):
     ) -> None:
         if self.derived_column_dialog is dialog:
             self.derived_column_dialog = None
+        dialog.release()
         self._derive_busy = False
         self._update_actions()
 

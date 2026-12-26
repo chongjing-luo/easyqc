@@ -196,6 +196,9 @@ class DraftRunner:
     def running(self) -> tuple:
         return tuple(self.executor.running_commands()) if self.executor is not None else ()
 
+    def has_running(self) -> bool:
+        return self.executor is not None and self.executor.has_running_commands()
+
     def stop(self) -> None:
         if self.executor is not None:
             self.executor.close_current_processes()
@@ -227,6 +230,9 @@ class SessionRunner:
 
     def running(self) -> tuple:
         return tuple(self.workflow.running_commands())
+
+    def has_running(self) -> bool:
+        return self.workflow.has_running_commands()
 
     def stop(self) -> None:
         self.workflow.close_viewers()
@@ -283,6 +289,9 @@ class SharedRunner:
 
     def running(self) -> tuple:
         return tuple(self.executor.running_commands())
+
+    def has_running(self) -> bool:
+        return self.executor.has_running_commands()
 
     def stop(self) -> None:
         self.executor.close_current_processes()
@@ -1077,13 +1086,17 @@ class QtCommandDebugDialog(QDialog):
                 else:
                     self.source_combo.setCurrentIndex(1)
         self.source_combo.blockSignals(False)
-        for key, frame in self._frames.items():
-            if frame.empty:
-                self._haystacks[key] = pd.Series([], dtype=str)
-            else:
-                self._haystacks[key] = (
-                    frame.astype(str).agg(" ".join, axis=1).str.lower().reset_index(drop=True)
-                )
+
+    def _haystack(self, key: str) -> pd.Series:
+        """One text per row to search in, made when something is searched."""
+
+        if key not in self._haystacks:
+            frame = self._frames[key]
+            text = pd.Series([""] * len(frame), dtype=object)
+            for column in range(frame.shape[1]):
+                text = text + frame.iloc[:, column].astype(str).reset_index(drop=True) + " "
+            self._haystacks[key] = text.str.lower()
+        return self._haystacks[key]
 
     def _source_key(self) -> str | None:
         if self.source is None:
@@ -1101,12 +1114,11 @@ class QtCommandDebugDialog(QDialog):
         shown = 0
         if frame is not None and total:
             query = self.search_edit.text().strip().lower()
-            haystack = self._haystacks[key]
-            positions = (
-                haystack.index[haystack.str.contains(query, regex=False)]
-                if query
-                else haystack.index
-            )
+            if query:
+                haystack = self._haystack(key)
+                positions = haystack.index[haystack.str.contains(query, regex=False)]
+            else:
+                positions = pd.RangeIndex(total)
             matched = len(positions)
             identities = frame["easyqcid"].astype(str).tolist() if "easyqcid" in frame.columns else []
             for position in positions[:MAX_LISTED_ENTRIES]:
@@ -1391,7 +1403,7 @@ class QtCommandDebugDialog(QDialog):
     @Slot()
     def _sync_stop_button(self) -> None:
         try:
-            running = bool(self.runner.running())
+            running = bool(self.runner.has_running())
         except Exception:
             running = False
         self.stop_button.setEnabled(running)

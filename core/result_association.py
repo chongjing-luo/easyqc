@@ -45,6 +45,9 @@ from models.table_view_state import filter_expression_from_json_object
 RESULT_COLUMN = re.compile(r"(?P<module>[^.]+)\.(?P<rater>[^.]+)\.(?:score\d+|tag\d+|notes|time)\Z")
 _RATING_VALUE = re.compile(r"\.(?:score\d+|tag\d+|notes|time)$")
 MAX_CONFLICT_EXAMPLES = 3
+# New columns of one rule: a table of more is not something to look at, and
+# building it takes minutes and gigabytes.
+MAX_GENERATED_COLUMNS = 1000
 # The kinds of AssociationConflict.
 CONFLICT_MANY_TO_ONE = "many_to_one"
 CONFLICT_REPEATED_DISCRIMINATOR = "repeated_discriminator"
@@ -619,6 +622,12 @@ def _match_discriminated_rule(
     ordered = sorted(first, key=lambda value: _rank_key(first[value], value))
     slot_of = {value: slot for slot, value in enumerate(ordered)}
     ranks = {value: str(slot + 1) for slot, value in enumerate(ordered)}
+    count = len(ordered) * len(rule.fields)
+    if count > MAX_GENERATED_COLUMNS:
+        raise _GeneratedNameError(
+            f"关联“{rule.name}”：区分列有 {len(ordered):,} 种取值，会生成 {count:,} 列，"
+            f"超过上限 {MAX_GENERATED_COLUMNS:,} 列。请换一列取值较少的列来区分"
+        )
     suffix = DEFAULT_OUTPUT_SUFFIX if rule.output_suffix is None else rule.output_suffix
     expansions = [
         _expand_suffix(suffix, first[value], ranks[value], rule.discriminator)

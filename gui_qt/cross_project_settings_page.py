@@ -487,6 +487,13 @@ class QtCrossProjectSettingsPage(QWidget):
         item = self.constants_table.item(row, 0) if row >= 0 else None
         if item is None:
             return
+        answer = QMessageBox.question(
+            self,
+            translate_ui_text("删除常量"),
+            translate_ui_text(f"删除常量 {item.text()}？该操作不可撤销。"),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         try:
             self.templates.delete_constant(item.text())
         except Exception as exc:
@@ -706,7 +713,10 @@ class QtCrossProjectSettingsPage(QWidget):
     @Slot()
     def new_module_template(self) -> None:
         self._editing_module_id = None
-        self.module_list.clearSelection()
+        # No current row, so that a click on the one shown before counts.
+        self.module_list.blockSignals(True)
+        self.module_list.setCurrentRow(-1)
+        self.module_list.blockSignals(False)
         self.module_editor.clear()
         self._module_template_baseline = self._module_template_signature()
         self._set_module_error("")

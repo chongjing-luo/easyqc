@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QEvent, QSettings, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -787,7 +787,12 @@ class DerivedColumnDialog(QDialog):
         self.assign_strata_combo = QComboBox(page)
         self.assign_strata_combo.setAccessibleName("分层列")
         self.assign_strata_combo.addItem("（不分层）", None)
+        # The raters are assigned on the list itself: a rating column, which
+        # only the preview has, cannot be used.
+        own = set(self._existing_columns)
         for column_name in self._preview_source.columns:
+            if own and str(column_name) not in own:
+                continue
             self.assign_strata_combo.addItem(str(column_name), str(column_name))
         form.addRow("分层列（可选）", self.assign_strata_combo)
         layout.addLayout(form)
@@ -1359,7 +1364,25 @@ class DerivedColumnDialog(QDialog):
         self.preview_controller.cancel()
         self._save_geometry()
         self.preview_window.close()
+        if self.python_page is not None:
+            self.python_page.shutdown()
         super().done(result)
+
+    @Slot()
+    def release(self) -> None:
+        """Destroy the closed window, and with it its copy of the table.
+
+        Destroying it would wait for a task that still runs (a script that was
+        told to stop), so that is let end first.
+        """
+
+        controllers = [self.task_controller, self.preview_controller]
+        if self.python_page is not None:
+            controllers.append(self.python_page.controller)
+        if all(controller.idle for controller in controllers):
+            self.deleteLater()
+        else:
+            QTimer.singleShot(500, self.release)
 
     @staticmethod
     def _row_error_summary(evaluation: FormulaEvaluation) -> str:
@@ -1590,7 +1613,11 @@ class DerivedColumnDialog(QDialog):
     def _background_busy(self) -> bool:
         """A commit or a preview task is running off the GUI thread."""
 
-        return self.task_controller.busy or self.preview_controller.busy
+        return (
+            self.task_controller.busy
+            or self.preview_controller.busy
+            or (self.python_page is not None and self.python_page.busy)
+        )
 
     @Slot(bool)
     def _background_busy_changed(self, _busy: bool) -> None:
@@ -1632,8 +1659,6 @@ class DerivedColumnDialog(QDialog):
     def reject(self) -> None:
         if self.task_controller.busy:
             return
-        if self.python_page is not None:
-            self.python_page.shutdown()
         super().reject()
 
     @Slot(str)

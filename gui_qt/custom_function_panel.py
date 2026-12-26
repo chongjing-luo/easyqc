@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.python_table_session import PythonRunCancelled, run_with_time_limit
 from core.custom_functions import (
     CUSTOM_FUNCTION_CATEGORY,
     CustomFunctionError,
@@ -45,6 +46,8 @@ from gui_qt.unsaved_changes import ask_unsaved
 from models.formula_function import FORMULA_FUNCTION_CATALOG, FormulaFunctionSpec
 
 
+# How long "试算" may take; it runs in the interface.
+TRIAL_SECONDS = 5
 CATEGORY_ORDER = ("custom", "text", "numeric", "aggregate", "path", "control")
 _DEF_NAME = re.compile(r"^(\s*def\s+)([A-Za-z_][A-Za-z0-9_]*)(\s*\()", re.M)
 
@@ -870,6 +873,8 @@ class CustomFunctionPanel(QWidget):
 
     @Slot()
     def _choose_import(self) -> None:
+        if not self.confirm_leave():
+            return
         tr = self.language.tr
         path, _filter = QFileDialog.getOpenFileName(self, tr("func.import"), "", "JSON (*.json)")
         if not path:
@@ -945,7 +950,10 @@ class CustomFunctionPanel(QWidget):
             )
         call = f"{function.name}({text})"
         try:
-            result = function.function(*values)
+            result = run_with_time_limit(lambda: function.function(*values), TRIAL_SECONDS)
+        except PythonRunCancelled:
+            self._show_trial(tr("func.trial_stopped", call=call, seconds=TRIAL_SECONDS), error=True)
+            return False
         except Exception as exc:  # noqa: BLE001 - user code
             self._show_trial(f"{call} → {type(exc).__name__}: {exc}", error=True)
             return False

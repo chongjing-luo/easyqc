@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pandas as pd
 from PySide6.QtCore import QDateTime, QLocale, QSize, Qt, Signal
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import (
@@ -115,6 +116,19 @@ def _number_validator(parent: QWidget) -> QDoubleValidator:
     )
     validator.setLocale(locale)
     return validator
+
+
+def _date_time(value: Any) -> QDateTime | None:
+    """A stored date as the editor shows it; what the filter reads as a date
+    may be written in more ways than Qt knows."""
+
+    parsed = QDateTime.fromString(str(value), Qt.DateFormat.ISODate)
+    if parsed.isValid():
+        return parsed
+    moment = pd.to_datetime(value, errors="coerce")
+    if pd.isna(moment):
+        return None
+    return QDateTime.fromString(moment.strftime("%Y-%m-%dT%H:%M:%S"), Qt.DateFormat.ISODate)
 
 
 class _CurrentEditorStack(QStackedWidget):
@@ -519,8 +533,8 @@ class FilterConditionRow(QFrame):
                     (self.datetime_range_start, self.datetime_range_end),
                     values,
                 ):
-                    parsed = QDateTime.fromString(str(item), Qt.DateFormat.ISODate)
-                    if parsed.isValid():
+                    parsed = _date_time(item)
+                    if parsed is not None:
                         editor.setDateTime(parsed)
             return
         if self.value_control_kind == "range":
@@ -549,8 +563,8 @@ class FilterConditionRow(QFrame):
             self.choice_combo.setCurrentIndex(self.choice_combo.count() - 1)
             return
         if self.value_control_kind == "datetime":
-            parsed = QDateTime.fromString(str(value), Qt.DateFormat.ISODate)
-            if parsed.isValid():
+            parsed = _date_time(value)
+            if parsed is not None:
                 self.datetime_edit.setDateTime(parsed)
             return
         self.literal_edit.setText("" if value is None else str(value))

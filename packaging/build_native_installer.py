@@ -608,7 +608,7 @@ def build_native_package(request: BuildRequest) -> Path:
 
 def _git_revision(project_root: Path) -> str:
     result = _run(
-        ["git", "rev-parse", "HEAD"],
+        ["git", "-C", str(project_root), "rev-parse", "HEAD"],
         "git source revision",
     )
     revision = result.stdout.strip()

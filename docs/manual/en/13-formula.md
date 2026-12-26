@@ -334,7 +334,10 @@ Under “Settings › Function library” you can write functions in Python. The
 
 - A formula can have up to 4096 characters.
 - Its structure can have up to 256 nodes and 32 levels.
+- `ROUND` keeps 15 decimal places at most.
 
 A long chain of operators counts as levels too: every `&` in `[a] & "_" & [b] & …`, and every `+` or `-`, adds one, and at the 33rd value the formula is refused because it is nested too deeply. To join many parts, make a new column from some of them first and use that column.
+
+A badly written regular expression can take very long, as if EasyQC hung. Patterns that can be recognized, such as `(a+)+`, are refused with the reason, but not every one can be seen in advance. If a formula does not finish, look at its pattern first: no repetition inside a repetition, and no two branches that match the same text.
 
 If a formula exceeds a limit, a line below it says so.

@@ -120,6 +120,17 @@ def _visible_selection(views: Sequence[QTableView]):
             if model.flags(model.index(0, column)) & Qt.ItemIsSelectable
         ]
     header = views[0].verticalHeader()
+    if not any(
+        view.verticalHeader().sectionsHidden() or view.verticalHeader().sectionsMoved()
+        for view in views
+    ):
+        # Asking Qt about every row takes most of a second on a long table.
+        count = model.rowCount()
+        shown = ((1 << count) - 1).to_bytes((count + 7) // 8, "little")
+        rows = list(range(count))
+        return model, rows, columns, _SelectedCells(
+            views, rows, columns, [bytearray(shown) for _ in views]
+        )
     rows = [header.logicalIndex(visual) for visual in range(header.count())]
     # One bit per model row for each view, set where the view shows the row.
     shown_rows = [bytearray((model.rowCount() + 7) // 8) for _ in views]

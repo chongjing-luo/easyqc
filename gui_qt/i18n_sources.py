@@ -27,6 +27,13 @@ build each text.
 from __future__ import annotations
 
 EXACT: dict[str, str] = {
+    # found by the audit of 2026-12-26
+    '这一条还没有评分，没有保存。要跳过这一条，请点“下一个”': 'This item is not rated yet, so it was not saved. To skip it, click “Next”.',
+    '不能覆盖项目自己的表格文件，请换一个文件名或文件夹': 'This is a table file of the project itself and cannot be replaced; choose another name or folder',
+    '文件里有空字节，像是没有编码标记的 UTF-16；请另存为 UTF-8 编码': 'The file contains null bytes, so it looks like UTF-16 without a byte order mark; save it as UTF-8',
+    '项目或模块文件正在读写，请稍候': 'Project or module files are being read or written. Please wait.',
+    '新增列正在保存，请稍候': 'The new column is being saved. Please wait.',
+    '表格正在导出，请稍候，或先取消导出': 'The table is being exported. Please wait, or cancel the export first.',
     # core/result_column_service.py, core/configuration_service.py,
     # core/project_context_service.py: columns added to the results table
     '新增的列已经变了，请重新打开窗口': 'The added columns have changed; open the window again',
@@ -573,6 +580,13 @@ EXACT: dict[str, str] = {
 }
 
 PATTERNS: tuple[tuple[str, str], ...] = (
+    ('正则表达式“{pattern}”可能让程序长时间卡住，已拒绝执行：{msg_detail}', 'The regular expression “{pattern}” could make the program freeze, so it was not run: {msg_detail}'),
+    ('函数 ROUND 的参数 digits 必须在 -{limit} 到 {limit2} 之间', 'The digits of ROUND must be between -{limit} and {limit2}'),
+    ('关联“{name}”：区分列有 {values} 种取值，会生成 {count} 列，超过上限 {limit} 列。请换一列取值较少的列来区分', 'Association “{name}”: the column that tells rows apart has {values} different values and would make {count} columns, more than the limit of {limit}. Choose a column with fewer values'),
+    ('表头有 {names} 列，数据却有 {cells} 列；请补全表头或删去多余的分隔符', 'The header has {names} columns but the rows have {cells}; complete the header or remove the extra separators'),
+    ('评分文件缺少 {key}', 'The rating file has no {key}'),
+    ('评分文件的 {key} 必须是对象', '{key} in the rating file must be an object'),
+    ('评分文件的 {key} 必须是文本', '{key} in the rating file must be text'),
     # core/code_executor.py
     ('无法拆分参数：{detail}', 'The arguments cannot be split: {detail}'),
     # core/code_executor.py
@@ -961,6 +975,7 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     # core/journal_service.py
     ('工作日志{msg_label}缺少文本字段 {key}', 'Journal {msg_label} is missing the text field {key}'),
     # core/journal_service.py
+    ('无法写入工作日志 {path}: {msg_exc}', 'Cannot write the journal {path}: {msg_exc}'),
     ('无法读取工作日志 {path}: {msg_exc}', 'Cannot read the journal {path}: {msg_exc}'),
     # core/project_context_service.py
     ('关联列与现有列重名: {column}', 'Association column clashes with an existing column: {column}'),

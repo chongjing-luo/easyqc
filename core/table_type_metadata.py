@@ -136,6 +136,7 @@ def read_typed_csv(payload: bytes, schema: dict | None) -> pd.DataFrame:
         converters.update({name: lambda value: value for name in preserved})
     try:
         frame = pd.read_csv(BytesIO(payload), encoding=encoding, converters=converters)
+        require_header_for_every_column(frame)
     except UnicodeDecodeError:
         # Name the first byte that does not decode: pandas reports a position
         # relative to its chunk, or 0.
@@ -190,6 +191,20 @@ def read_typed_csv(payload: bytes, schema: dict | None) -> pd.DataFrame:
                     continue
         frame[name] = values.astype(spec["dtype"])
     return frame
+
+
+def require_header_for_every_column(frame: pd.DataFrame) -> None:
+    """Refuse a table whose rows have more cells than its header has names.
+
+    pandas then takes the first cells of each row for row labels, and every
+    name silently stands over the values of the next column.
+    """
+
+    if len(frame) and not isinstance(frame.index, pd.RangeIndex):
+        names = len(frame.columns)
+        raise ValueError(
+            f"表头有 {names} 列，数据却有 {names + frame.index.nlevels} 列；请补全表头或删去多余的分隔符"
+        )
 
 
 def read_edited_csv(payload: bytes, schema: dict) -> pd.DataFrame:
@@ -416,6 +431,9 @@ def table_text_encoding(payload: bytes) -> str:
     for mark, encoding in _TEXT_MARKS:
         if payload.startswith(mark):
             return encoding
+    if b"\x00" in payload[:4096]:
+        # Read as UTF-8 this gives a table of empty columns without a word.
+        raise ValueError("文件里有空字节，像是没有编码标记的 UTF-16；请另存为 UTF-8 编码")
     return "utf-8"
 
 

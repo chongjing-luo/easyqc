@@ -74,6 +74,7 @@ class _FakeApi:
     ) -> None:
         self.release_id = 4242
         self.release_exists = bool(existing_assets)
+        self.draft = False
         self.create_status = create_status
         self.upload_status = upload_status
         self.reported_size_delta = reported_size_delta
@@ -101,15 +102,19 @@ class _FakeApi:
             return 404, b'{"message": "Not Found"}'
         tail = parts[3:]
         if method == "GET" and tail[:1] == ["tags"]:
-            if self.release_exists:
+            if self.release_exists and not self.draft:
                 return 200, json.dumps({"id": self.release_id, "tag_name": tail[1]}).encode()
             return 404, b'{"message": "Not Found"}'
+        if method == "GET" and tail == []:
+            listed = [{"id": self.release_id, "tag_name": TAG, "draft": self.draft}]
+            return 200, json.dumps(listed if self.release_exists else []).encode()
         if method == "POST" and tail == []:
             if self.release_exists:
                 return 422, b'{"message": "Validation Failed"}'
             if self.create_status != 201:
                 return self.create_status, b'{"message": "Resource not accessible by integration"}'
             self.release_exists = True
+            self.draft = json.loads(body or b"{}")["draft"]
             return self.create_status, json.dumps({"id": self.release_id, **json.loads(body or b"{}")}).encode()
         # DELETE /repos/OWNER/NAME/releases/assets/{asset_id} names no release.
         if method == "DELETE" and len(tail) == 2 and tail[0] == "assets":
@@ -119,6 +124,9 @@ class _FakeApi:
         if tail[:1] != [str(self.release_id)]:
             return 404, b'{"message": "Not Found"}'
         tail = tail[1:]
+        if method == "PATCH" and tail == []:
+            self.draft = json.loads(body or b"{}")["draft"]
+            return 200, json.dumps({"id": self.release_id, "draft": self.draft}).encode()
         if method == "GET" and tail == ["assets"]:
             listed = [
                 {"id": number, "name": name, "size": len(payload)}
@@ -163,6 +171,9 @@ class _FakeApi:
 
             def do_POST(self) -> None:
                 self._handle("POST")
+
+            def do_PATCH(self) -> None:
+                self._handle("PATCH")
 
             def do_DELETE(self) -> None:
                 self._handle("DELETE")
@@ -244,13 +255,16 @@ def test_the_release_is_created_when_the_tag_has_none(tmp_path: Path) -> None:
     assert names[:3] == [NAMES[target] for target in publisher.TARGETS]
     assert names[3] == "SHA256SUMS"
     assert api.names() == names
-    assert [entry[:2] for entry in api.log[:2]] == [
+    assert [entry[:2] for entry in api.log[:3]] == [
         ("GET", f"https://uploads.github.invalid/api/repos/{REPOSITORY}/releases/tags/{TAG}"),
+        ("GET", f"https://uploads.github.invalid/api/repos/{REPOSITORY}/releases?per_page=100"),
         ("POST", f"https://uploads.github.invalid/api/repos/{REPOSITORY}/releases"),
     ]
-    created = json.loads(api.log[1][3] or b"{}")
+    created = json.loads(api.log[2][3] or b"{}")
     assert created["tag_name"] == TAG and created["name"] == f"EasyQC {VERSION}"
-    assert created["draft"] is False and created["prerelease"] is False
+    # Nobody is offered a release whose files are still on their way.
+    assert created["draft"] is True and created["prerelease"] is False
+    assert api.log[-1][0] == "PATCH" and api.draft is False
     assert f"EasyQC-{VERSION}-macos-arm64.dmg" in created["body"]
     uploads = [entry for entry in api.log if entry[0] == "POST" and "/assets?" in entry[1]]
     assert all(entry[1].startswith(f"https://uploads.github.invalid/uploads/repos/{REPOSITORY}/releases/4242/assets?name=") for entry in uploads)
@@ -270,6 +284,36 @@ def test_an_existing_release_is_reused_and_same_named_assets_are_replaced(tmp_pa
     assert [entry[1].rsplit("/", 1)[1] for entry in deletes] == ["901"]
     assert "NOTES.txt" in api.names()
     assert api.names().count(NAMES["linux-x86_64"]) == 1
+
+
+def test_an_interrupted_publish_loses_one_file_at_most_and_can_be_repeated(tmp_path: Path) -> None:
+    directory = _write_release_tree(tmp_path)
+    names = publisher.publish(directory, TAG, _github(_FakeApi()))
+
+    api = _FakeApi(existing_assets=tuple(names))
+    sent = []
+
+    def fails_on_the_second(method, url, headers, body):
+        if method == "POST" and "/assets?" in url:
+            sent.append(url)
+            if len(sent) == 2:
+                return 502, b"{}"
+        return api(method, url, headers, body)
+
+    with pytest.raises(publisher.PublishError):
+        publisher.publish(directory, TAG, _github(fails_on_the_second))
+    assert len(set(names) - set(api.names())) == 1
+
+    api = _FakeApi()
+    api.upload_status = 500
+    with pytest.raises(publisher.PublishError):
+        publisher.publish(directory, TAG, _github(api))
+    assert api.draft is True
+    api.upload_status = 201
+    api.assets.clear()
+    assert publisher.publish(directory, TAG, _github(api)) == api.names()
+    assert api.draft is False
+    assert sum(entry[0] == "POST" and entry[1].endswith("/releases") for entry in api.log) == 1
 
 
 def test_an_upload_whose_reported_size_differs_stops_the_publish(tmp_path: Path) -> None:
@@ -325,9 +369,9 @@ def test_publish_over_real_http_against_a_local_server(tmp_path: Path) -> None:
     upload_paths = [entry[1] for entry in api.log if entry[0] == "POST" and "assets?name=" in entry[1]]
     assert len(upload_paths) == 7
     assert all(path.startswith(f"/uploads/repos/{REPOSITORY}/releases/4242/assets?name=") for path in upload_paths)
-    # The release exists and nothing in it has the name of a new asset: two reads, no create, no delete.
+    # The release exists and nothing in it has the name of a new asset: no create, no delete.
     others = [(method, path) for method, path, *_ in api.log if not (method == "POST" and "assets?name=" in path)]
-    assert [method for method, _ in others] == ["GET", "GET"]
+    assert [method for method, _ in others] == ["GET", "GET", "PATCH"]
     assert all(path.startswith(f"/api/repos/{REPOSITORY}/") for _, path in others)
 
 

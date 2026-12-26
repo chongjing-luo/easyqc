@@ -65,6 +65,12 @@ class RevisionedTaskController(QObject):
     def busy(self) -> bool:
         return self._busy
 
+    @property
+    def idle(self) -> bool:
+        """Nothing runs any more, tasks that were given up included."""
+
+        return not self._workers
+
     def submit(self, revision: int, function: Callable[[], Any]) -> None:
         if not callable(function):
             raise TypeError("Background task must be callable")

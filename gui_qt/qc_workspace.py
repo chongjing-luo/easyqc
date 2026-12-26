@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.code_executor import viewer_startup_window
-from core.qc_workflow_service import QcWorkflowService
+from core.qc_workflow_service import PATH_TOO_LONG_REASON, QcWorkflowService
 from core.rating_service import RatingChangedElsewhereError
 from gui_qt.independent_windows import show_window
 from gui_qt.command_output_panel import QtCommandOutputPanel
@@ -57,7 +57,6 @@ from gui_qt.i18n import (
     LanguageController,
     get_or_create_language_controller,
     protect_user_text,
-    translate_ui_text,
 )
 from gui_qt.qc_row_context_menu import QcRowContextMenu
 from gui_qt.rating_history_dialog import QtRatingHistoryDialog
@@ -65,6 +64,7 @@ from gui_qt.table_clipboard import (
     copy_selected_cells, create_copy_menu, install_table_copy_shortcut,
     prepare_cell_context_selection, selected_cell_count,
 )
+from gui_qt.unsaved_changes import ask_unsaved
 from gui_qt.theme import CONTROL_HEIGHT, PALETTE, configure_data_grid, set_button_role
 from models.qc_row_context import QcModuleMenuEntry, QcRecordMenuEntry, QcRowContext
 
@@ -717,7 +717,7 @@ class QtQcWorkspace(QWidget):
         values = tuple(str(value) for value in score.allowed_values)
         if not values:
             return
-        if all(len(value) == 1 and value.isdigit() for value in values) and len(
+        if all(len(value) == 1 and value in "0123456789" for value in values) and len(
             set(values)
         ) == len(values):
             mapping = tuple((value, value) for value in values)
@@ -1073,7 +1073,7 @@ class QtQcWorkspace(QWidget):
             self.read_only_box.setChecked(core_read_only or self._manual_read_only)
             self.read_only_box.setEnabled(not core_read_only and not self._filter_busy)
             self.read_only_box.setToolTip(
-                self.workflow.read_only_reason if core_read_only else "仅查看，不修改评分"
+                self._read_only_banner_text() if core_read_only else "仅查看，不修改评分"
             )
             self.read_only_box.blockSignals(False)
             read_only = self._effective_read_only()
@@ -1257,16 +1257,22 @@ class QtQcWorkspace(QWidget):
         return {keep: "saved", replace: "mine"}.get(box.clickedButton(), "")
 
     def _save(self) -> None:
+        self.save_current()
+
+    def save_current(self) -> bool:
+        """Save the current item; False leaves it unsaved, with the reason shown."""
+
         try:
             stored = self._store_rating()
         except Exception as exc:
             self._set_error(str(exc))
-            return
+            return False
         if not stored:
             self._set_error(self.language.tr("qc.saved_elsewhere.unsaved"))
-            return
+            return False
         self._set_error("")
         self._refresh()
+        return True
 
     def _save_next(self) -> None:
         next_identity = self.queue_model.neighbor_identity(
@@ -1490,6 +1496,7 @@ class QtQcWorkspace(QWidget):
             "Rater is not configured": "qc.read_only.rater_missing",
             "Module is configured for watch mode": "qc.read_only.watch_mode",
             "Historical rating record": "qc.read_only.historical",
+            PATH_TOO_LONG_REASON: "qc.read_only.path_too_long",
         }
         lines = []
         for reason in self.workflow.read_only_reasons:
@@ -1775,6 +1782,17 @@ class QtQcControllerWindow(QMainWindow):
     def workflow(self) -> QcWorkflowService:
         return self.workspace.workflow
 
+    def confirm_leaving_draft(self) -> bool:
+        """Ask about an unsaved rating; False keeps the window open."""
+
+        if not self.workflow.dirty:
+            return True
+        self.raise_()
+        answer = ask_unsaved(self, self.language, self.workflow.current_easyqcid)
+        if answer == "save":
+            return self.workspace.save_current()
+        return answer == "discard"
+
     def close_discarding_draft(self) -> bool:
         self._force_discard_close = True
         return self.close()
@@ -1784,17 +1802,9 @@ class QtQcControllerWindow(QMainWindow):
             self.workspace.show_filter_error("质控名单筛选事务正在完成，请稍候")
             event.ignore()
             return
-        if self.workflow.dirty and not self._force_discard_close:
-            answer = QMessageBox.question(
-                self,
-                translate_ui_text("尚未保存"),
-                translate_ui_text("放弃当前未保存的质控修改并关闭？"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
-                event.ignore()
-                return
+        if not self._force_discard_close and not self.confirm_leaving_draft():
+            event.ignore()
+            return
         if self.command_debug_dialog is not None:
             dialog, self.command_debug_dialog = self.command_debug_dialog, None
             dialog.discard()

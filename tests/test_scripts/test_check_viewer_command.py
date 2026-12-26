@@ -61,6 +61,14 @@ def test_a_program_that_fails_at_once_is_reported_with_its_error(checker, monkey
     assert result["error"].startswith("The viewer exited right after starting")
 
 
+def test_several_commands_are_started_as_easyqc_starts_them(checker) -> None:
+    result = checker.check_command(
+        f"MULTICMD {_python('print(111)')};|{_python('print(222)')}", shell=False, seconds=2
+    )
+    assert result["status"] == "exited"
+    assert {"stdout: 111", "stdout: 222"} <= set(result["output"])
+
+
 def test_a_program_that_ends_without_error_is_reported(checker) -> None:
     result = checker.check_command(_python("pass"), shell=False, seconds=2)
     assert result["status"] == "exited"

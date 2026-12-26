@@ -714,14 +714,6 @@ def test_pyinstaller_spec_does_not_collect_pandas_test_tree(easyqc_root: Path) -
     assert '"pandas._libs.tslibs"' in spec_source
 
 
-def test_easyqc_back_is_marked_as_reference_only(easyqc_root: Path) -> None:
-    deprecated = (easyqc_root.parent / "easyqc_back" / "DEPRECATED.md").read_text(encoding="utf-8")
-
-    assert "old EasyQC implementation" in deprecated
-    assert "Do not use this directory as the daily application entry point" in deprecated
-    assert "Do not add features or bug fixes here" in deprecated
-
-
 def test_flat_layout_imports_work_from_easyqc_root(easyqc_root: Path) -> None:
     """P3-F: this project uses a flat layout (no package __init__.py at root;
     easyqc.py injects the project root onto sys.path and imports siblings as

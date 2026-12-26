@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import operator as scalar_operator
 import re
 from dataclasses import dataclass
@@ -91,6 +92,10 @@ def _combine_errors(*error_series: pd.Series) -> pd.Series:
     return combined
 
 
+# Beyond this numpy answers NaN or infinity instead of an error.
+MAX_ROUND_DIGITS: Final = 15
+
+
 def _text_value_mask(values: pd.Series) -> pd.Series:
     """Identify actual text cells without a Python callback per row."""
 
@@ -115,14 +120,28 @@ def _numeric_operand(
     values = operand.values
     text_values = _text_value_mask(values)
     rejected_type = pd.Series(False, index=values.index, dtype=bool)
-    if pd.api.types.is_bool_dtype(values.dtype) or pd.api.types.is_datetime64_any_dtype(
-        values.dtype
+    if (
+        pd.api.types.is_bool_dtype(values.dtype)
+        or pd.api.types.is_datetime64_any_dtype(values.dtype)
+        or pd.api.types.is_timedelta64_dtype(values.dtype)
     ):
         rejected_type = values.notna()
+    elif pd.api.types.is_object_dtype(values.dtype) and pd.api.types.infer_dtype(
+        values, skipna=True
+    ) not in {"string", "integer", "floating", "mixed-integer-float", "decimal", "empty"}:
+        # Cell by cell what the typed columns above refuse as a whole.
+        rejected_type = values.map(
+            lambda value: isinstance(
+                value, (bool, np.bool_, _dt.date, _dt.timedelta, np.datetime64, np.timedelta64)
+            )
+        ).astype(bool) & values.notna()
 
-    numeric = pd.to_numeric(values, errors="coerce")
+    numeric = pd.to_numeric(values.mask(rejected_type), errors="coerce")
     numeric = pd.Series(numeric, index=values.index, dtype="Float64")
+    # NaT would come through as the integer it is stored as.
+    numeric = numeric.mask(values.isna(), pd.NA)
     invalid = values.notna() & numeric.isna()
+    invalid |= text_values & numeric.isin([np.inf, -np.inf]).fillna(False)
     if not allow_text:
         invalid |= text_values
     invalid |= rejected_type
@@ -138,21 +157,25 @@ def _boolean_operand(
     *,
     error_message: str,
 ) -> tuple[pd.Series, pd.Series]:
-    """Return nullable booleans with deterministic whole-column typing."""
+    """Return nullable booleans with deterministic whole-column typing.
+
+    An empty cell is neither an error nor true: it stays empty, and a condition
+    that comes out empty counts as not met.
+    """
 
     values = operand.values
     inferred = pd.api.types.infer_dtype(values, skipna=True)
     is_boolean = pd.api.types.is_bool_dtype(values.dtype) or inferred == "boolean"
     if is_boolean:
         boolean_values = values.astype("boolean")
-        invalid = values.isna()
+        invalid = pd.Series(False, index=values.index, dtype=bool)
     else:
         boolean_values = pd.Series(
             pd.NA,
             index=values.index,
             dtype="boolean",
         )
-        invalid = pd.Series(True, index=values.index, dtype=bool)
+        invalid = values.notna()
 
     errors = operand.errors.copy()
     errors = errors.mask(invalid & errors.isna(), error_message)
@@ -683,6 +706,44 @@ def _sequence(items, flags: int, groups: dict) -> _Part:
     return _seq(tuple(parts))
 
 
+def _single_steps(part: _Part) -> tuple[tuple[frozenset, ...], bool] | None:
+    """The class of each character ``part`` matches, and whether it looks around.
+
+    None when it is not a plain run of single characters.
+    """
+
+    if part.single is not None:
+        return (part.single,), False
+    if part.kind == "look":
+        return (), True
+    if part.kind in {"seq", "group"}:
+        steps: tuple[frozenset, ...] = ()
+        looks = False
+        for child in part.children:
+            found = _single_steps(child)
+            if found is None:
+                return None
+            steps, looks = steps + found[0], looks or found[1]
+        return steps, looks
+    return None
+
+
+def _branches_meet(left: _Part, right: _Part) -> str | None:
+    """A text two alternatives of the same length both match, or None."""
+
+    first, second = _single_steps(left), _single_steps(right)
+    if first is None or second is None or (first[1] and second[1]):
+        # Two lookarounds may exclude each other: not certain, so not refused.
+        return None
+    if not first[0] and not second[0]:
+        # ``a(?=b)|a``: whatever the lookaround lets through, the other takes too.
+        return "" if first[1] or second[1] else None
+    if len(first[0]) != len(second[0]):
+        return None
+    shared = [_common_char(a, b) for a, b in zip(first[0], second[0])]
+    return None if None in shared else "".join(shared)
+
+
 def _branch_hazard(alternation: _Part, prefix: str) -> _RegexHazard | None:
     """Two alternatives that certainly can match the same text."""
 
@@ -690,8 +751,8 @@ def _branch_hazard(alternation: _Part, prefix: str) -> _RegexHazard | None:
     for first in range(len(branches)):
         for second in range(first + 1, len(branches)):
             left, right = branches[first], branches[second]
-            char = "" if left.shape == right.shape else _common_char(left.single, right.single)
-            if char is not None and (char or left.shape == right.shape):
+            char = "" if left.shape == right.shape else _branches_meet(left, right)
+            if char is not None:
                 return _RegexHazard("branches", "", prefix + left.text, prefix + right.text, char)
     return None
 
@@ -822,7 +883,14 @@ def _shown_char(char: str) -> str:
     return char.encode("unicode_escape").decode("ascii")
 
 
-def _regex_hazard_message(name: str, pattern_text: str, hazard: _RegexHazard) -> str:
+def regex_backtracking_detail(pattern_text: str, flags: int = 0) -> str:
+    """Why matching a pattern could take for ever, or ""."""
+
+    hazard = _regex_backtracking_hazard("REGEX", pattern_text, flags)
+    return "" if hazard is None else _regex_hazard_detail(hazard)
+
+
+def _regex_hazard_detail(hazard: _RegexHazard) -> str:
     if hazard.kind == "loop":
         detail = (
             f"可无限重复的部分“{hazard.unit}”的结尾与下一轮的开头能匹配同样的字符"
@@ -838,6 +906,11 @@ def _regex_hazard_message(name: str, pattern_text: str, hazard: _RegexHazard) ->
             f"可无限重复的部分“{hazard.unit}”里有两个分支能匹配同样的文本："
             f"“{hazard.left}”与“{hazard.right}”"
         )
+    return detail
+
+
+def _regex_hazard_message(name: str, pattern_text: str, hazard: _RegexHazard) -> str:
+    detail = _regex_hazard_detail(hazard)
     return (
         f"函数 {name} 的正则表达式“{pattern_text}”可能让程序长时间卡住，已拒绝执行：{detail}。"
         f"请改写这个正则后再试，例如把重复的字符合并进一个字符类（如把“(a+)+”写成“a+”）、"
@@ -1393,12 +1466,19 @@ class FormulaEngine:
                     # a filter keep theirs): it was made position by position,
                     # so it is taken that way and no label can be misplaced.
                     cells = raw.to_numpy(dtype=object, na_value=None)
-            elif isinstance(raw, (list, tuple, np.ndarray, pd.api.extensions.ExtensionArray)):
+            elif isinstance(
+                raw, (list, tuple, np.ndarray, pd.Index, pd.api.extensions.ExtensionArray)
+            ):
                 if len(raw) != len(index):
                     raise FormulaValidationError(
                         f"自定义函数 {function.name} 返回了 {len(raw)} 个值，表格有 {len(index)} 行"
                     )
-                cells = np.asarray(raw, dtype=object)
+                # Through a series: numpy turns dates into bare nanoseconds.
+                cells = (
+                    pd.Series(raw).to_numpy(dtype=object, na_value=None)
+                    if getattr(getattr(raw, "dtype", None), "kind", "") in {"M", "m"}
+                    else np.asarray(raw, dtype=object)
+                )
             else:
                 cells = np.full(len(index), raw, dtype=object)
             normalized = np.empty(len(index), dtype=object)
@@ -1524,6 +1604,10 @@ class FormulaEngine:
                 "ROUND",
                 "digits",
             )
+            if not -MAX_ROUND_DIGITS <= digits <= MAX_ROUND_DIGITS:
+                raise FormulaValidationError(
+                    f"函数 ROUND 的参数 digits 必须在 -{MAX_ROUND_DIGITS} 到 {MAX_ROUND_DIGITS} 之间"
+                )
             errors = _combine_errors(errors, args[1].errors)
             result = values.round(digits)
         return FormulaEvaluation(result.mask(errors.notna(), pd.NA), errors)
@@ -1624,7 +1708,7 @@ class FormulaEngine:
                 return segments[position]
             return missing
 
-        selected = values.str.split(delimiter).map(_pick)
+        selected = values.str.split(delimiter, regex=False).map(_pick)
         out_of_range = selected.map(lambda item: item is missing)
         errors = errors.mask(
             out_of_range & errors.isna(),
@@ -1729,7 +1813,7 @@ class FormulaEngine:
             )
             result = result.mask(normalized.isna(), pd.NA)
         else:
-            if path_name.empty:
+            if path_name.isna().all():  # rpartition then makes one column, not three
                 return FormulaEvaluation(path_name.copy(), errors)
             parts = path_name.str.rpartition(".")
             has_suffix = (

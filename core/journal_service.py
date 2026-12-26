@@ -337,7 +337,7 @@ class JournalService:
             content = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return []
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             raise JournalError(f"无法读取工作日志 {path}: {exc}") from exc
         if not content.strip():
             return []
@@ -1199,7 +1199,10 @@ class JournalService:
         with self._writer_lock(project):
             raw = self._read_raw(project)
             result = change(raw)
-            FileUtils.atomic_write(self.path(project), _serialize(raw))
+            try:
+                FileUtils.atomic_write(self.path(project), _serialize(raw))
+            except OSError as exc:
+                raise JournalError(f"无法写入工作日志 {self.path(project)}: {exc}") from exc
         return result
 
     @contextmanager

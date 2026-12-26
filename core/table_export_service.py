@@ -177,6 +177,9 @@ class TableExportService:
             raise TableExportError("保存位置的文件夹不存在")
         if output_path.exists() and not output_path.is_file():
             raise TableExportError("保存位置是一个文件夹，请填文件名")
+        if output_path.exists() and (output_path.parent / "easyqc_all.csv").exists():
+            # The list with part of its rows and columns could not be read again.
+            raise TableExportError("不能覆盖项目自己的表格文件，请换一个文件名或文件夹")
         token = cancel_event if cancel_event is not None else Event()
         if not callable(getattr(token, "is_set", None)):
             raise TableExportError("cancel_event must provide is_set()")

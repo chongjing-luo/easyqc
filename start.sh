@@ -1,6 +1,6 @@
 #!/bin/bash
 # EasyQC 启动脚本
-# 自动生成于 Thu Jun  4 15:28:14 CST 2026
+# 由 setup.sh 生成
 # 自动定位当前 easyqc/ 主线目录；easyqc_back/ 仅作旧版参照，不作为启动目标。
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

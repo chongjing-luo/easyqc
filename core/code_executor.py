@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -62,6 +63,8 @@ class TaskkillRefusedError(ProcessTreeStopError):
 
 
 _VIEWER_STARTUP_TIMEOUT = 0.35
+# Seconds viewers get to end by themselves before they are killed.
+VIEWER_EXIT_TIMEOUT = 3.0
 
 
 # A command started without waiting is left to ``confirm_pending_startup``
@@ -197,6 +200,12 @@ def _script_problem(script: ScriptCommand) -> str:
     if not script.program:
         return "没有填写用来运行脚本的程序"
     return "" if script.body.strip() else "脚本是空的"
+
+
+def is_multicmd(command: str) -> bool:
+    """Whether ``command`` stands for several commands (the MULTICMD form)."""
+
+    return split_multicmd_template(command) is not None
 
 
 def split_multicmd_template(template: str) -> tuple[str, str] | None:
@@ -1006,6 +1015,10 @@ class CodeExecutor:
             if stderr_path is not None
             else ""
         )
+        # Checked a moment later, when the window may show another item.
+        context = self._process_contexts.get(process.pid)
+        if context is not None and context.easyqcid:
+            command_label = f"{context.easyqcid} · {command_label}"
         message = f"查看器启动后立即退出: {command_label} (exit={returncode})"
         return f"{message}: {detail}" if detail else message
 
@@ -1505,6 +1518,13 @@ class CodeExecutor:
             self._finalize_process_output(process, returncode)
             self._forget_process(process)
 
+    def has_running_commands(self) -> bool:
+        """Whether any command runs; cheap enough to ask several times a second."""
+
+        self._require_open()
+        self._reconcile_finished_processes()
+        return bool(self.current_processes)
+
     def running_commands(self) -> tuple[RunningCommand, ...]:
         """Commands EasyQC still tracks, in start order (ended ones dropped)."""
 
@@ -1522,7 +1542,7 @@ class CodeExecutor:
             for process in self.current_processes
         )
 
-    def stop_commands(self, execution_ids, timeout: float = 5) -> int:
+    def stop_commands(self, execution_ids, timeout: float = VIEWER_EXIT_TIMEOUT) -> int:
         """Stop the tracked commands with these ids; return how many stopped.
 
         Ids that are no longer tracked (the command ended meanwhile) are
@@ -1537,16 +1557,33 @@ class CodeExecutor:
             for process in self.current_processes
             if self._process_execution_ids.get(process.pid) in wanted
         ]
-        for process in targets:
-            self._stop_process(process, timeout)
+        self._stop_together(targets, timeout)
         return len(targets)
 
-    def close_current_processes(self, timeout: float = 5) -> None:
-        remaining: list[subprocess.Popen] = []
-        for process in tuple(self.current_processes):
+    def close_current_processes(self, timeout: float = VIEWER_EXIT_TIMEOUT) -> None:
+        self.current_processes = self._stop_together(self.current_processes, timeout)
+
+    def _stop_together(self, processes, timeout: float) -> list[subprocess.Popen]:
+        """Stop these commands; return those that must be kept.
+
+        All are told to end before any is waited for, and the waiting is
+        ``timeout`` in all: the interface stands still meanwhile.
+        """
+
+        processes = tuple(processes)
+        if self.system != "Windows" and len(processes) > 1:
+            for process in processes:
+                if process.poll() is None:
+                    self._mark_stop_requested(process)
+                    with suppress(ProcessLookupError, PermissionError):
+                        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+        kept = []
+        deadline = time.monotonic() + timeout
+        for process in processes:
             if not self._stop_process(process, timeout):
-                remaining.append(process)
-        self.current_processes = remaining
+                kept.append(process)
+            timeout = max(0.05, deadline - time.monotonic())
+        return kept
 
     def _signal_group_until_gone(self, pgid: int, timeout: float) -> None:
         """POSIX: SIGTERM the group, then SIGKILL whatever is left at timeout."""

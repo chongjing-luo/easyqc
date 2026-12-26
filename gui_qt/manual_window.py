@@ -11,7 +11,7 @@ not part of the manual, open in the system browser.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, QSettings, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -153,7 +153,7 @@ class ManualBrowser(QTextBrowser):
             return
         if path:
             url = QUrl(f"{REPOSITORY_URL}/blob/main/{path}")
-        elif url.isLocalFile():
+        elif url.scheme() not in {"http", "https", "mailto"}:
             return
         QDesktopServices.openUrl(url)
 
@@ -199,7 +199,10 @@ class ManualBrowser(QTextBrowser):
         if self._loaded:
             self._loaded = False
             self.section = ""
-            self._style_document()
+            # Unseen by the browser, which loads a changed page anew for every
+            # jump within it.
+            with QSignalBlocker(self), QSignalBlocker(self.document()):
+                self._style_document()
         slug = url.fragment(QUrl.ComponentFormattingOption.FullyDecoded)
         if slug:
             # The heading only received its name just now.

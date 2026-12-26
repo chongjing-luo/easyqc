@@ -50,6 +50,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -302,11 +303,20 @@ def parse_variables(data: bytes) -> dict[str, str]:
     return variables
 
 
+_FOLDER_PREFIX = "easyqc-environment-"
+
+
 class _Folder:
     """A private folder one shell writes its results to."""
 
     def __init__(self) -> None:
-        self.path = Path(tempfile.mkdtemp(prefix="easyqc-environment-"))
+        # EasyQC closed during a read leaves its folder, which holds the
+        # variables of the shell. A read never takes as long as an hour.
+        for old in Path(tempfile.gettempdir()).glob(f"{_FOLDER_PREFIX}*"):
+            with suppress(OSError):
+                if time.time() - old.stat().st_mtime > 3600:
+                    shutil.rmtree(old, ignore_errors=True)
+        self.path = Path(tempfile.mkdtemp(prefix=_FOLDER_PREFIX))
 
     def __enter__(self) -> "_Folder":
         return self
@@ -704,6 +714,7 @@ class TerminalEnvironment:
         self.system = system or platform.system()
         self._lock = threading.Lock()
         self._finished = threading.Event()
+        self._started_at = 0.0
         self._finished.set()
         self._generation = 0
         self._state = TerminalEnvironmentState()
@@ -746,6 +757,7 @@ class TerminalEnvironment:
                 options=options,
             )
             self._finished.clear()
+            self._started_at = time.monotonic()
         threading.Thread(
             target=self._read,
             args=(generation, environ, options),
@@ -785,9 +797,14 @@ class TerminalEnvironment:
             log_warning(f"Environment {result.custom_stage} not applied: {result.custom_reason}")
 
     def wait(self, timeout: float) -> bool:
-        """Wait for a running read; whether none is running any more."""
+        """Wait until a read has run for ``timeout``; whether none runs any more.
 
-        return self._finished.wait(timeout)
+        Counted from its start, so that a read which hangs holds up the first
+        command only, not each one after it.
+        """
+
+        left = self._started_at + timeout - time.monotonic()
+        return self._finished.wait(max(0.0, left))
 
     def apply(self, environ: Mapping[str, str]) -> dict[str, str]:
         """``environ`` as an external command gets it."""

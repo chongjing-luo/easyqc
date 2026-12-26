@@ -215,6 +215,7 @@ class QtMainWindow(QMainWindow):
         # project task is running, or a QC window is opening its viewer): it is
         # run when it can, instead of leaving the pages on stale content.
         self._facts_refresh_owed = False
+        self._rating_refresh_owed = False
         self._facts_refresh_retry = QTimer(self)
         self._facts_refresh_retry.setSingleShot(True)
         self._facts_refresh_retry.setInterval(200)
@@ -1335,6 +1336,8 @@ class QtMainWindow(QMainWindow):
             # Everything is read anew: a refresh a project event asked for is
             # no longer owed.
             self._facts_refresh_owed = False
+        # Every one of these tasks reads the ratings.
+        self._rating_refresh_owed = False
         self._context_revision += 1
         self._pending_context = (self._context_revision, operation, preserve_qc)
         self._set_error("")
@@ -1546,7 +1549,7 @@ class QtMainWindow(QMainWindow):
         self._update_context_controls()
         if _busy or self._pending_context is not None:
             return
-        if self._facts_refresh_owed and self._run_owed_facts_refresh():
+        if self._run_owed_facts_refresh():
             # It reads what changed; the QC start waits for that.
             return
         # The refreshed context is applied and the controller is idle again:
@@ -2493,14 +2496,19 @@ class QtMainWindow(QMainWindow):
             self._set_error(self.language.tr("debug.save.unknown_module", name=module_name))
             return None
         try:
+            failed = ""
             identities = tuple(self.context_service.resolve_module_queue(snapshot, module_name))
-        except Exception:
+        except Exception as exc:
             identities = None
+            failed = self.language.translate_source(str(exc).strip() or type(exc).__name__)
         master = tuple(str(value) for value in snapshot.subjects.get("easyqcid", ()))
         reason = ""
         if identities is None or identities == master:
             identities = None
-            reason = self.language.tr("debug.source.module_same")
+            reason = (
+                self.language.tr("debug.source.module_failed", reason=failed)
+                if failed else self.language.tr("debug.source.module_same")
+            )
         dialog = QtCommandDebugDialog(
             self.language,
             groups=[
@@ -2883,7 +2891,9 @@ class QtMainWindow(QMainWindow):
         self._run_owed_facts_refresh()
 
     def _run_owed_facts_refresh(self) -> bool:
-        """Run the refresh a project event asked for, when nothing is in its way.
+        """Run the refresh an event asked for, when nothing is in its way.
+
+        A saved rating asks for one too; a refresh of the project covers it.
 
         A QC window with an unsaved draft keeps the draft and what it was
         opened on; the other pages are refreshed around it (the completion
@@ -2892,12 +2902,19 @@ class QtMainWindow(QMainWindow):
         Returns True when it was submitted.
         """
 
-        if not self._facts_refresh_owed or self._closing or self._injected_preview:
+        owed = self._facts_refresh_owed or self._rating_refresh_owed
+        if not owed or self._closing or self._injected_preview:
             return False
         if self.context_task_controller.busy or self._launching_qc_viewer():
             if not self._facts_refresh_retry.isActive():
                 self._facts_refresh_retry.start()
             return False
+        if not self._facts_refresh_owed:
+            return self._submit_context(
+                "rating_refresh",
+                self.context_service.prepare_initial,
+                preserve_qc=True,
+            )
         submitted = self._submit_context(
             "facts_refresh",
             self.context_service.prepare_initial,
@@ -2917,11 +2934,23 @@ class QtMainWindow(QMainWindow):
                 controller.workspace.rating_saved_elsewhere(str(data["easyqcid"]))
         if data.get("context_revision") != self.current_context.context_revision:
             return
-        self._submit_context(
-            "rating_refresh",
-            self.context_service.prepare_initial,
-            preserve_qc=True,
-        )
+        self._rating_refresh_owed = True
+        self._run_owed_facts_refresh()
+
+    def _running_task(self) -> str:
+        """A task whose outcome would be lost with the window, or ""."""
+
+        if self.config_workspace.io_task_controller.busy:
+            return "项目或模块文件正在读写，请稍候"
+        for workspace in (self.table_workspace, self.results_page.table_workspace):
+            if workspace.export_task_controller.busy:
+                return "表格正在导出，请稍候，或先取消导出"
+            dialog = workspace.derived_column_dialog
+            if dialog is not None and dialog.task_controller.busy:
+                return "新增列正在保存，请稍候"
+        if self.results_page.column_tasks.busy:
+            return "新增列正在保存，请稍候"
+        return ""
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.row_command_controller.busy or (
@@ -2956,29 +2985,31 @@ class QtMainWindow(QMainWindow):
             subjects_tab.set_error(message)
             event.ignore()
             return
-        if self._any_qc_dirty():
-            answer = QMessageBox.question(
-                self,
-                translate_ui_text("尚未保存"),
-                translate_ui_text("放弃当前未保存的质控修改并关闭 EasyQC？"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer != QMessageBox.Yes:
+        message = self._running_task()
+        if message:
+            self._set_error(message)
+            # Also said here: the error line is on a page that may not be shown.
+            QMessageBox.information(self, "EasyQC", translate_ui_text(message))
+            event.ignore()
+            return
+        for controller in tuple(self.qc_controllers):
+            if not controller.confirm_leaving_draft():
                 event.ignore()
                 return
-        if self.config_workspace.has_unsaved_module_edits():
-            # The edits asked about, and the reason if they cannot be saved.
-            self.navigation.setCurrentRow(self.modules_page_index)
-            if not self.config_workspace.confirm_leaving_module_edits():
-                event.ignore()
-                return
+        # First, while its page may be the one on screen: showing another page
+        # would ask about it as well.
         page = self.cross_project_settings_page
         if page.has_unsaved_module_template_edits():
             if not page.confirm_leaving_module_template_edits():
                 event.ignore()
                 return
             page.discard_module_template_edits()
+        if self.config_workspace.has_unsaved_module_edits():
+            # The edits asked about, and the reason if they cannot be saved.
+            self.navigation.setCurrentRow(self.modules_page_index)
+            if not self.config_workspace.confirm_leaving_module_edits():
+                event.ignore()
+                return
         functions = getattr(self.cross_project_settings_page, "custom_functions", None)
         if functions is not None and functions.has_unsaved_changes():
             self._open_cross_project_settings()

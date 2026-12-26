@@ -50,6 +50,7 @@ from core.python_table_session import (
     MAX_OUTPUT_CHARS,
     run_python_namespace,
 )
+from core.table_type_metadata import require_header_for_every_column
 from utils.logger import log_error
 
 LANGUAGES = ("python", "shell")
@@ -268,7 +269,7 @@ def shell_environment(
 def parse_shell_output(text: str, single_column: str) -> tuple[pd.DataFrame, str]:
     """Read Shell output as CSV/TSV (header on the first line) or one value per line."""
 
-    lines = [line for line in text.splitlines() if line.strip()]
+    lines = [line for line in text.lstrip("\ufeff").splitlines() if line.strip()]
     if not lines:
         raise ListGeneratorError("命令没有输出任何内容")
     first = lines[0]
@@ -280,6 +281,7 @@ def parse_shell_output(text: str, single_column: str) -> tuple[pd.DataFrame, str
                 sep=separator,
                 converters={IDENTITY_COLUMN: lambda value: value},
             )
+            require_header_for_every_column(frame)
         except Exception as exc:  # noqa: BLE001 - malformed table text
             raise ListGeneratorError(f"无法按表格读取命令输出: {exc}") from exc
         return frame, "tsv" if separator == "\t" else "csv"

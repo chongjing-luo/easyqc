@@ -19,6 +19,7 @@ from core.rating_identity import (
     RatingIdentity,
     RatingIdentityError,
     build_rating_filename,
+    rating_path_fits,
     validate_easyqcid,
     validate_module_name,
     validate_rater,
@@ -44,6 +45,7 @@ from utils.logger import log_warning
 # Joins the checked tag labels of a queue item (as stored labels, not
 # translated) in ``queue_summary``.
 QUEUE_TAG_SEPARATOR = "、"
+PATH_TOO_LONG_REASON = "Rating file path is too long"
 
 
 class QcSessionError(RuntimeError):
@@ -297,6 +299,9 @@ class QcWorkflowService:
         self._seen_rating: SeenRating | None = None
         self._saved_judgement: tuple | None = None
         self._saved_evidence: tuple | None = None
+        # What the item showed when it was read or saved last; edits that end
+        # up there again are no unsaved changes.
+        self._clean_state: tuple = ()
         self._records_visits = False
         self._visits = VisitLog(self._store_visits)
 
@@ -649,8 +654,21 @@ class QcWorkflowService:
         self._seen_rating = seen
         self._case_read_only_reasons = case_reasons
         self._dirty = False
+        self._clean_state = self._edited_state()
+        if (
+            rating_payload is None and seen is not None
+            and not rating_path_fits(self._rating_path())
+        ):
+            # Said now, not after the item has been rated.
+            case_reasons.append(PATH_TOO_LONG_REASON)
         if rating_payload is not None:
             self._note_queue_status(self.current_easyqcid, module)
+
+    def _edited_state(self) -> tuple:
+        return _judgement(self._working_module), self._working_module.notes or ""
+
+    def _note_edit(self) -> None:
+        self._dirty = self._edited_state() != self._clean_state
 
     def _rating_path(self, easyqcid: str | None = None) -> Path:
         """Where the rating of one item (the current one) is kept."""
@@ -817,7 +835,7 @@ class QcWorkflowService:
         normalized = None if value is None else str(value)
         if score.value != normalized:
             score.value = normalized
-            self._dirty = True
+            self._note_edit()
 
     def set_tag(self, key: str, value: bool) -> None:
         self._require_writable()
@@ -826,14 +844,14 @@ class QcWorkflowService:
         normalized = bool(value)
         if self._working_module.tags[key].value != normalized:
             self._working_module.tags[key].value = normalized
-            self._dirty = True
+            self._note_edit()
 
     def set_notes(self, notes: str) -> None:
         self._require_writable()
         normalized = str(notes)
         if (self._working_module.notes or "") != normalized:
             self._working_module.notes = normalized
-            self._dirty = True
+            self._note_edit()
 
     def viewer_plan(self) -> ViewerPlan:
         require_viewer_template(self._working_module)
@@ -1118,6 +1136,10 @@ class QcWorkflowService:
         self._require_active()
         return self._code_executor.command_output_since(after_sequence)
 
+    def has_running_commands(self) -> bool:
+        self._require_active()
+        return bool(self._code_executor.has_running_commands())
+
     def running_commands(self) -> tuple[Any, ...]:
         """Viewer commands of this session that EasyQC still tracks."""
 
@@ -1146,6 +1168,9 @@ class QcWorkflowService:
         What changed goes into the file's history (:mod:`core.rating_history`).
         ``leaving``: the caller moves to another item next, so the visit ends
         with this save and needs no write of its own.
+
+        An item with nothing scored, ticked or noted is refused unless it has
+        a rating to clear: the file would count as a rating that nobody made.
         """
 
         self._require_writable()
@@ -1158,6 +1183,11 @@ class QcWorkflowService:
         )
         if not rater:
             raise QcReadOnlyError("没有填写质控员，质控窗口是只读的")
+        if (
+            Rating.from_module(self._working_module).is_unrated
+            and not self._rating_path().exists()
+        ):
+            raise QcSessionError("这一条还没有评分，没有保存。要跳过这一条，请点“下一个”")
         previous_time = self._working_module.time
         self._working_module.time = datetime.now()
         rating = Rating.from_module(self._working_module)
@@ -1193,6 +1223,7 @@ class QcWorkflowService:
         self._saved_judgement, self._saved_evidence = judgement, evidence
         self._note_queue_status(self.current_easyqcid, self._working_module)
         self._dirty = False
+        self._clean_state = self._edited_state()
         if self._event_bus is not None:
             data = {
                 **self._event_context,
@@ -1241,7 +1272,7 @@ class QcWorkflowService:
 
         previous_index = self._current_index
         previous_module = self._working_module
-        previous_dirty = self._dirty
+        previous_dirty, previous_clean = self._dirty, self._clean_state
         previous_case_reasons = self._case_read_only_reasons
         # Closing managed viewers on case switch is the module-level launch
         # policy behind the "close viewers before relaunching" checkbox.
@@ -1256,7 +1287,7 @@ class QcWorkflowService:
         except Exception:
             self._current_index = previous_index
             self._working_module = previous_module
-            self._dirty = previous_dirty
+            self._dirty, self._clean_state = previous_dirty, previous_clean
             self._case_read_only_reasons = previous_case_reasons
             self._visits.stay()
             raise
@@ -1288,6 +1319,7 @@ class QcWorkflowService:
 
 
 __all__ = [
+    "PATH_TOO_LONG_REASON",
     "QUEUE_TAG_SEPARATOR",
     "QcEmptyValueError",
     "QcIdentityError",

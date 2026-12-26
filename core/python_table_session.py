@@ -32,7 +32,7 @@ import time
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import numpy as np
 import pandas as pd
@@ -279,16 +279,17 @@ def _execute(
     started = time.perf_counter()
     try:
         module = ast.parse(source, filename=SOURCE_NAME, mode="exec")
-    except SyntaxError:
+        tail: ast.Expression | None = None
+        if module.body and isinstance(module.body[-1], ast.Expr):
+            tail = ast.Expression(module.body.pop().value)
+        # Some errors (a "return" outside a function) only show up here.
+        body_code = compile(module, SOURCE_NAME, "exec")
+        tail_code = compile(tail, SOURCE_NAME, "eval") if tail is not None else None
+    except (SyntaxError, ValueError):
         return PythonRunOutcome(
             code, "", "", traceback.format_exc(limit=0).rstrip(), False,
             time.perf_counter() - started,
         )
-    tail: ast.Expression | None = None
-    if module.body and isinstance(module.body[-1], ast.Expr):
-        tail = ast.Expression(module.body.pop().value)
-    body_code = compile(module, SOURCE_NAME, "exec")
-    tail_code = compile(tail, SOURCE_NAME, "eval") if tail is not None else None
     buffer = _BoundedBuffer(MAX_OUTPUT_CHARS)
     value = ""
     error = ""
@@ -425,6 +426,26 @@ def _align_rows(original: pd.DataFrame, frame: pd.DataFrame) -> pd.DataFrame:
             f"（原有 {len(baseline)} 行，df 现在 {len(identities)} 行）"
         )
     return frame.set_axis(identities, axis=0).loc[baseline].reset_index(drop=True)
+
+
+def run_with_time_limit(function: Callable[[], Any], seconds: float) -> Any:
+    """Call ``function``; code of a script or custom function that still runs
+    after ``seconds`` ends with :class:`PythonRunCancelled`.
+
+    A call into a library is not interrupted, only the lines after it.
+    """
+
+    expired = threading.Event()
+    timer = threading.Timer(seconds, expired.set)
+    timer.daemon = True
+    previous = sys.gettrace()
+    timer.start()
+    sys.settrace(_cancel_tracer(expired))
+    try:
+        return function()
+    finally:
+        sys.settrace(previous)
+        timer.cancel()
 
 
 def _cancel_tracer(cancel_event: threading.Event | None):

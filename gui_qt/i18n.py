@@ -721,6 +721,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "en": "The name {name} does not match def {code} in the code",
     },
     "func.saved": {"zh_CN": "已保存 {name}，所有项目的高级公式都可以使用", "en": "Saved {name}; advanced formulas in every project can use it"},
+    "func.trial_stopped": {
+        "zh_CN": "{call} 运行超过 {seconds} 秒，已停止。检查函数里有没有停不下来的循环。",
+        "en": "{call} ran for more than {seconds} seconds and was stopped. Check the function for a loop that never ends.",
+    },
     "unsaved.title": {"zh_CN": "尚未保存", "en": "Not saved"},
     "unsaved.text": {"zh_CN": "{name} 的修改还没有保存。要保存吗？", "en": "Changes to {name} are not saved yet. Save them?"},
     "unsaved.save": {"zh_CN": "保存", "en": "Save"},
@@ -1138,6 +1142,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "debug.source.module_same": {
         "zh_CN": "本模块没有设质控名单筛选，质控名单就是总名单",
         "en": "This module has no QC-list filter, so its QC list is the master QC list",
+    },
+    "debug.source.module_failed": {
+        "zh_CN": "本模块的质控名单打不开，下面是总名单：{reason}",
+        "en": "The QC list of this module cannot be made, the master QC list is shown: {reason}",
     },
     "debug.source.module_unsaved": {
         "zh_CN": "模块还没有保存，没有质控名单筛选",
@@ -2530,6 +2538,10 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
         "zh_CN": "只读：正在查看历史评分记录，不能修改。",
         "en": "Read-only: this is a historical rating record and cannot be changed.",
     },
+    "qc.read_only.path_too_long": {
+        "zh_CN": "只读：评分文件的路径太长，这一条存不了评分。请把项目移到更浅的文件夹，或缩短模块名、质控员名。",
+        "en": "Read-only: the path of the rating file is too long to save this item. Move the project to a folder nearer the drive root, or shorten the module or rater name.",
+    },
     "qc.read_only.other": {"zh_CN": "只读：{reason}", "en": "Read-only: {reason}"},
     "qc.rater_missing.title": {"zh_CN": "未填写质控员", "en": "No rater"},
     "qc.rater_missing.text": {
@@ -3033,12 +3045,6 @@ SOURCE_TRANSLATIONS: Mapping[str, str] = {
     ),
     "使用已有列或固定值生成新列": (
         "Create a new column from an existing column or fixed value"
-    ),
-    "放弃当前未保存的质控修改并关闭 EasyQC？": (
-        "Discard the unsaved QC changes and close EasyQC?"
-    ),
-    "放弃当前未保存的质控修改并关闭？": (
-        "Discard the unsaved QC changes and close?"
     ),
     "请先保存或放弃当前质控修改，再打开其他名单": (
         "Save or discard the current QC changes before opening another list."
@@ -4546,7 +4552,7 @@ _SOURCE_PATTERNS = (
     ),
     (
         re.compile(r"^已增加 (?P<count>[\d,]+) 行导入草稿；尚未写入$"),
-        "Added {count} import-draft row; nothing has been written yet.",
+        "Added {count} import-draft rows; nothing has been written yet.",
     ),
     (
         re.compile(r"^已删除 (?P<count>[\d,]+) 行导入草稿；尚未写入$"),

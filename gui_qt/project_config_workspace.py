@@ -1728,11 +1728,13 @@ class QtProjectConfigWorkspace(QWidget):
 
     def has_unsaved_module_edits(self) -> bool:
         """True while the form differs from what it was loaded or started from:
-        a listed module edited since it was loaded, or a new module with input."""
+        a listed module edited since it was loaded, or a new module with input.
+        Edits in the debug window that are not applied yet count too: that
+        window closes with the module."""
 
-        return (
-            self._module_form_baseline is not None
-            and self._module_form_signature() != self._module_form_baseline
+        return self._module_form_baseline is not None and (
+            self._module_form_signature() != self._module_form_baseline
+            or self.command_editor.has_unapplied_debug_edits()
         )
 
     def _current_project_identity(self) -> tuple[str, str] | None:
@@ -2835,12 +2837,17 @@ class QtProjectConfigWorkspace(QWidget):
         if not self.has_unsaved_module_edits():
             return True
         choice = self._ask_unsaved_module()
-        return self._save_module_form() if choice == "save" else choice == "discard"
+        if choice == "save":
+            self.command_editor.apply_debug_edits()
+            return self._save_module_form()
+        return choice == "discard"
 
     def _leave_or_reselect_edited_module(self) -> None:
         """Save the edited module and show the one chosen; else stay on it."""
 
         target, self._module_after_save = self._module_after_save, None
+        if target is not None:
+            self.command_editor.apply_debug_edits()
         if target is not None and self._save_module_form():
             self.select_module(target)
         else:
@@ -2875,8 +2882,8 @@ class QtProjectConfigWorkspace(QWidget):
         for row, score in enumerate(module.scores.values()):
             label_item = QTableWidgetItem(score.label or "")
             label_item.setToolTip(score.label or "")
-            values_item = QTableWidgetItem(score.num_ or "")
-            values_item.setToolTip(score.num_ or "")
+            values_item = QTableWidgetItem(score.num_ or score.num or "")
+            values_item.setToolTip(score.num_ or score.num or "")
             self.score_table.setItem(row, 0, label_item)
             self.score_table.setItem(row, 1, values_item)
         sync_score_table_height(self.score_table)
@@ -2934,6 +2941,7 @@ class QtProjectConfigWorkspace(QWidget):
         self._module_form_baseline = self._module_form_signature()
 
     def _discard_module_form(self) -> None:
+        self.command_editor.close_debug_windows()
         if self._selected_module_name is None:
             self._prepare_new_module()
             self._set_error("")
@@ -3364,7 +3372,8 @@ class QtProjectConfigWorkspace(QWidget):
                     raise TypeError("项目加载任务返回了无效快照")
                 if operation != "refresh":
                     self.configuration.publish_project_changed()
-                self._selected_module_name = None
+                if operation != "refresh":
+                    self._selected_module_name = None
                 self.refresh(result)
             elif operation == "clone_project":
                 snapshot, new_name, open_after = result
@@ -3378,7 +3387,7 @@ class QtProjectConfigWorkspace(QWidget):
                 if not isinstance(result, tuple):
                     raise TypeError("模块导入任务返回了无效模块列表")
                 self.configuration.publish_modules_changed()
-                self._refresh_modules(modules=result)
+                self._refresh_modules(self._selected_module_name, modules=result)
             elif operation not in {"export_module", "save_module_template"}:
                 raise ValueError(f"Unsupported background operation: {operation}")
         except Exception as exc:

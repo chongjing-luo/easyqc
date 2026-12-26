@@ -426,7 +426,9 @@ def ignores_unmatched(options: ImportMatchOptions, mode: str) -> bool:
     return mode == "merge_columns" and (options.unmatched == "ignore" or options.joins_columns)
 
 
-def _same(left: object, right: object) -> bool:
+def same_value(left: object, right: object) -> bool:
+    """Whether an import leaves a cell as it is: ``10`` and ``"10"`` are the same."""
+
     left_missing = _missing(left)
     right_missing = _missing(right)
     if left_missing or right_missing:
@@ -465,7 +467,7 @@ def import_changes(current: pd.DataFrame, candidate: pd.DataFrame) -> ImportChan
             continue
         changed: list[tuple[str, object, object]] = []
         for identity, old, new in zip(ids, old_frame[column].tolist(), new_frame[column].tolist()):
-            if not _same(old, new):
+            if not same_value(old, new):
                 changed.append((str(identity), old, new))
         if changed:
             columns.append(

@@ -202,6 +202,7 @@ def test_the_order_is_kept_with_a_rating_but_is_no_result_column(tmp_path) -> No
     workflow = context.create_qc_workflow(
         context.load_project("P"), module_name="Anat", initial_easyqcid="s1", rater_override="r1"
     )
+    workflow.set_notes("seen")
     workflow.save()
     stored = json.loads(next((tmp_path / "work").rglob("RatingFiles/**/*.json")).read_text("utf-8"))
     assert stored["qc_order"]["seed"] == 5

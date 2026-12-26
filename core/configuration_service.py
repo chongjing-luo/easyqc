@@ -13,6 +13,7 @@ import re
 import threading
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from core.assignment import assign_rater_column, check_rater_names, count_assigned
@@ -63,10 +64,12 @@ from core.table_service import (
     TableStateConflictError,
 )
 from core.table_transform import TableTransformEngine, TableTransformError
+from core.formula_engine import regex_backtracking_detail
 from core.table_type_metadata import (
     decode_table_text,
     keep_integers_with_gaps,
     leading_zero_text_columns,
+    require_header_for_every_column,
     table_text_encoding,
 )
 from core.subject_import import (
@@ -76,6 +79,7 @@ from core.subject_import import (
     ignores_unmatched,
     import_changes,
     prepare_import,
+    same_value,
 )
 from core.table_view_service import TableViewError
 from models.derived_formula import DerivedColumnFormula
@@ -158,6 +162,12 @@ class SubjectImportSummary:
     ignored_rows: int = 0
     # The data columns written when only some were chosen; None means all.
     written_columns: tuple[str, ...] | None = None
+
+
+def _whole_number_as_integer(value: object) -> object:
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        return int(value)
+    return value
 
 
 def _file_text_encoding(path: Path) -> str:
@@ -297,6 +307,11 @@ class ConfigurationService:
                 compiled_regex = re.compile(request.pattern)
             except re.error as exc:
                 raise ConfigurationError(f"正则表达式无效: {exc}") from exc
+            detail = regex_backtracking_detail(request.pattern, compiled_regex.flags)
+            if detail:
+                raise ConfigurationError(
+                    f"正则表达式“{request.pattern}”可能让程序长时间卡住，已拒绝执行：{detail}"
+                )
 
         def name_matches(name: str) -> bool:
             if request.match_kind == "starts_with":
@@ -410,6 +425,7 @@ class ConfigurationService:
                     # a position relative to its chunk, or 0.
                     decode_table_text(source.read_bytes())
                     raise
+                require_header_for_every_column(frame)
             elif suffix in {".xlsx", ".xls"}:
                 frame = pd.read_excel(
                     source,
@@ -1529,7 +1545,22 @@ class ConfigurationService:
                             if identity in current_id_set
                         ]
                         updates = incoming_by_id.loc[matching, column]
-                        accepted = updates.map(self._incoming_value_is_present)
+                        old = current_by_id.loc[matching, column]
+                        if pd.api.types.is_integer_dtype(old.dtype):
+                            # 5.0 read beside a blank cell is the integer 5.
+                            updates = updates.map(_whole_number_as_integer)
+                        # A value that is the same but for its type stays as
+                        # the list has it, as the preview says.
+                        accepted = updates.map(
+                            self._incoming_value_is_present
+                        ).to_numpy(dtype=bool) & np.fromiter(
+                            (
+                                not same_value(before, after)
+                                for before, after in zip(old.tolist(), updates.tolist())
+                            ),
+                            dtype=bool,
+                            count=len(updates),
+                        )
                         accepted_ids = updates.index[accepted].tolist()
                         if accepted_ids:
                             values.loc[accepted_ids] = updates.loc[

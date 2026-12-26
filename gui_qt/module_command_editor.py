@@ -527,6 +527,18 @@ class ModuleCommandGroupsEditor(QWidget):
         self._debug_dialog = None
         dialog.discard()
 
+    def has_unapplied_debug_edits(self) -> bool:
+        """Whether the debug window has edits that the rows do not have yet."""
+
+        return self._debug_dialog is not None and self._debug_dialog.is_dirty()
+
+    def apply_debug_edits(self) -> None:
+        """Take the edits of the debug window over into the rows."""
+
+        if self.has_unapplied_debug_edits():
+            self._apply_debug_groups(self._debug_dialog.group_values())
+            self.close_debug_windows()
+
     # ---- internals --------------------------------------------------
 
     def _row_groups(self) -> list[tuple[int, str, str]]:
@@ -636,6 +648,10 @@ class ModuleCommandGroupsEditor(QWidget):
         if index is None:
             return
         if not self._confirm_remove(card, index + 1):
+            return
+        # The rows may have been rebuilt while the question was up.
+        index = self._card_index(card)
+        if index is None:
             return
         self.cards.pop(index)
         self.cards_layout.removeWidget(card)

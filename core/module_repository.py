@@ -24,6 +24,15 @@ MODULE_FILE_SCHEMA_VERSION = 1
 ModuleScope = Literal["template", "project"]
 
 
+def _contents(records: tuple[ModuleRecord, ...]) -> list[tuple]:
+    """What the files of these records say, to compare two catalogs."""
+
+    return [
+        (record.module_id, record.display_order, record.module.to_legacy_dict())
+        for record in records
+    ]
+
+
 class ModuleRepositoryError(ValueError):
     """Raised when a module catalog or record violates its file contract."""
 
@@ -49,7 +58,7 @@ class _InvalidModuleContentError(ModuleRepositoryError):
         return f"模块文件 {path} 内容不合法：{self.reason}"
 
 
-_SYSTEM_STRAY_FILE_NAMES = frozenset({".DS_Store", "Thumbs.db"})
+_SYSTEM_STRAY_FILE_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini"})
 _SYSTEM_STRAY_FILE_PREFIXES = ("~$", "._")
 
 
@@ -377,7 +386,13 @@ class ModuleRepository:
         self,
         modules: Mapping[str, Mapping[str, Any]],
     ) -> tuple[ModuleRecord, ...]:
-        records = self._records_from_settings(modules)
+        records = tuple(self._records_from_settings(modules))
+        if self.root.is_dir() and not self.root.is_symlink():
+            current = self._strict_records()
+            if _contents(current) == _contents(records):
+                # Most saves change something else (a constant, a filter of the
+                # page): the module files stay as they are.
+                return current
         self._replace_records(records)
         return self._strict_records()
 

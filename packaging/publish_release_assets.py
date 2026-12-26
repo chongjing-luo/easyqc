@@ -18,6 +18,7 @@ or ``GITHUB_TOKEN``, as GitHub Actions sets them.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from dataclasses import dataclass
 import hashlib
 import json
@@ -272,7 +273,11 @@ def _failed(action: str | None, status: int, answer: object) -> str:
 
 
 def find_or_create_release(github: GitHub, tag: str, notes: str) -> int:
-    """The id of the release of ``tag``, created (published, not a draft) when the tag has none."""
+    """The id of the release of ``tag``; a draft is made when the tag has none.
+
+    A draft is seen by nobody until :func:`publish_release`: a release whose
+    files are still being uploaded is not offered for download.
+    """
 
     version = tag_version(tag)
     repository = github.repository
@@ -281,10 +286,17 @@ def find_or_create_release(github: GitHub, tag: str, notes: str) -> int:
         return found["id"]
     if status != 404:
         raise PublishError(f"fetching the release of {tag}: {_failed(None, status, found)}")
+    # A draft an interrupted run left behind is not found by its tag.
+    status, listed = github.json_request("GET", f"/repos/{repository}/releases?per_page=100", None)
+    if status != 200 or not isinstance(listed, list):
+        raise PublishError(_failed("listing the releases", status, listed))
+    for item in listed:
+        if isinstance(item, dict) and item.get("draft") and item.get("tag_name") == tag:
+            return item["id"]
     status, created = github.json_request(
         "POST",
         f"/repos/{repository}/releases",
-        {"tag_name": tag, "name": f"EasyQC {version}", "body": notes, "draft": False, "prerelease": False},
+        {"tag_name": tag, "name": f"EasyQC {version}", "body": notes, "draft": True, "prerelease": False},
     )
     if status != 201 or not isinstance(created, dict) or not isinstance(created.get("id"), int):
         raise PublishError(_failed("creating the release", status, created))
@@ -292,7 +304,11 @@ def find_or_create_release(github: GitHub, tag: str, notes: str) -> int:
 
 
 def replace_assets(github: GitHub, release_id: int, assets: tuple[Asset, ...]) -> None:
-    """Upload ``assets``; an asset of the same name is deleted first.  Others are left alone."""
+    """Upload ``assets``, each replacing the asset of its name.  Others are left alone.
+
+    An old one goes right before its successor is sent, so an interrupted run
+    lacks one file at most.
+    """
 
     repository = github.repository
     status, listed = github.json_request(
@@ -306,14 +322,24 @@ def replace_assets(github: GitHub, release_id: int, assets: tuple[Asset, ...]) -
         for item in listed
         if isinstance(item, dict) and item.get("name") in wanted and isinstance(item.get("id"), int)
     }
-    for name in sorted(existing):
-        status, answer = github.json_request(
-            "DELETE", f"/repos/{github.repository}/releases/assets/{existing[name]}", None
-        )
-        if status != 204:
-            raise PublishError(_failed(f"removing the old {name}", status, answer))
     for asset in assets:
+        if asset.name in existing:
+            status, answer = github.json_request(
+                "DELETE", f"/repos/{repository}/releases/assets/{existing[asset.name]}", None
+            )
+            if status != 204:
+                raise PublishError(_failed(f"removing the old {asset.name}", status, answer))
         github.upload(release_id, asset)
+
+
+def publish_release(github: GitHub, release_id: int) -> None:
+    """Make the release visible; one that is visible already stays as it is."""
+
+    status, answer = github.json_request(
+        "PATCH", f"/repos/{github.repository}/releases/{release_id}", {"draft": False}
+    )
+    if status != 200:
+        raise PublishError(_failed("publishing the release", status, answer))
 
 
 def publish(directory: Path, tag: str, github: GitHub) -> list[str]:
@@ -328,6 +354,7 @@ def publish(directory: Path, tag: str, github: GitHub) -> list[str]:
     ordered = (*installers, Asset(CHECKSUMS_NAME, checksums_path, len(payload), _sha256(payload)), *manifests)
     release_id = find_or_create_release(github, tag, release_notes(version, installers))
     replace_assets(github, release_id, ordered)
+    publish_release(github, release_id)
     return [asset.name for asset in ordered]
 
 

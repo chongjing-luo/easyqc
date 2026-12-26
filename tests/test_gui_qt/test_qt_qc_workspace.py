@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHeaderView,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -571,7 +570,7 @@ def test_initial_history_read_only_can_be_cleared_then_edited_and_saved(
 def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
     qtbot,
     tmp_path,
-    monkeypatch,
+    qc_draft_question,
 ) -> None:
     executor = _FakeExecutor()
     controller = _controller_class()(_workflow(tmp_path, executor=executor))
@@ -583,11 +582,7 @@ def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
         controller.workspace.score_buttons["1"]["Good"],
         Qt.LeftButton,
     )
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: QMessageBox.No,
-    )
+    qc_draft_question.answer = "cancel"
 
     assert not controller.close()
     assert controller.isVisible()
@@ -595,11 +590,7 @@ def test_dirty_controller_close_rejects_without_cleanup_then_accepts_once(
     assert executor.close_calls == 0
     assert panel_timer.isActive()
 
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: QMessageBox.Yes,
-    )
+    qc_draft_question.answer = "discard"
     assert controller.close()
     assert not panel_timer.isActive()
     assert not isValid(controller) or not controller.isVisible()
@@ -760,7 +751,7 @@ def test_qt_watch_mode_disables_edits_and_save_but_keeps_viewer(qtbot, tmp_path)
     assert not workspace.save_button.isEnabled()
     assert workspace.read_only_box.isChecked()
     assert not workspace.read_only_box.isEnabled()
-    assert "rater" in workspace.read_only_box.toolTip().lower()
+    assert "未填写质控员" in workspace.read_only_box.toolTip()
 
     workspace.queue_table.doubleClicked.emit(workspace.queue_model.index(0, 1))
     assert executor.started
@@ -1020,7 +1011,7 @@ def test_qt_module_watch_survives_schema_case_navigation(qtbot, tmp_path) -> Non
 
     legacy_button = workspace._legacy_score_buttons["1"]
     assert legacy_button.isVisible()
-    assert "watch mode" in workspace.read_only_box.toolTip().lower()
+    assert "仅查看" in workspace.read_only_box.toolTip()
     assert "schema" in workspace.read_only_box.toolTip().lower()
 
     qtbot.mouseClick(workspace.next_button, Qt.LeftButton)
@@ -1028,7 +1019,7 @@ def test_qt_module_watch_survives_schema_case_navigation(qtbot, tmp_path) -> Non
     assert workspace._legacy_score_buttons["1"] is legacy_button
     assert legacy_button.isHidden()
     assert workspace.score_buttons["1"][None].isChecked()
-    assert "watch mode" in workspace.read_only_box.toolTip().lower()
+    assert "仅查看" in workspace.read_only_box.toolTip()
     assert "schema" not in workspace.read_only_box.toolTip().lower()
     assert not workspace.score_buttons["1"]["Good"].isEnabled()
     assert not workspace.tag_boxes["1"].isEnabled()

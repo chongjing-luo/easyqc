@@ -2255,7 +2255,7 @@ def test_unfiltered_module_launch_builds_workflow_off_thread_and_controller_on_g
 def test_dirty_qc_keeps_shell_alive_and_close_still_requires_confirmation(
     qtbot,
     tmp_path,
-    monkeypatch,
+    qc_draft_question,
 ) -> None:
     window, _services = _window(qtbot, tmp_path)
     _start_module_qc(window, qtbot)
@@ -2267,7 +2267,7 @@ def test_dirty_qc_keeps_shell_alive_and_close_still_requires_confirmation(
     assert window.project_combo.isEnabled()
     assert window.module_combo.isEnabled()
     assert window.config_workspace.isEnabled()
-    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: QMessageBox.No)
+    qc_draft_question.answer = "cancel"
     assert not window.close()
     assert window.isVisible()
 
@@ -2282,6 +2282,7 @@ def test_main_close_accepts_dirty_draft_once_and_closes_controller_resources(
     qtbot,
     tmp_path,
     monkeypatch,
+    qc_draft_question,
 ) -> None:
     window, services = _window(qtbot, tmp_path)
     controller = _start_module_qc(window, qtbot)
@@ -2292,16 +2293,10 @@ def test_main_close_accepts_dirty_draft_once_and_closes_controller_resources(
         lambda: close_calls.append(True),
     )
     qtbot.mouseClick(window.qc_workspace.score_buttons["1"]["Good"], Qt.LeftButton)
-    questions = []
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *args, **kwargs: questions.append((args, kwargs)) or QMessageBox.Yes,
-    )
 
     assert window.close()
 
-    assert len(questions) == 1
+    assert qc_draft_question.asked == ["SUB001"]
     assert close_calls == [True]
     assert not isValid(controller) or not controller.isVisible()
 

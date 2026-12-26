@@ -193,7 +193,9 @@ def test_coalesce_does_not_treat_row_errors_as_blanks() -> None:
 def test_logical_input_type_errors_remain_row_aligned() -> None:
     result = FormulaEngine().evaluate(_frame(), '[raw] AND TRUE')
 
-    assert result.errors.notna().all()
+    # Text is no condition; the row whose cell is empty has none to refuse.
+    blank = _frame()["raw"].isna()
+    assert result.errors.notna().tolist() == (~blank).tolist()
     assert set(result.errors.dropna()) == {"AND 需要布尔值"}
 
 

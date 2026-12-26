@@ -253,6 +253,13 @@ def _utf16_code_units(value: str) -> int:
     return len(value.encode("utf-16-le")) // 2
 
 
+def rating_path_fits(path: str | os.PathLike[str]) -> bool:
+    """Whether a rating can be saved at ``path`` (see the budget above)."""
+
+    absolute = str(_absolute_path_without_io(Path(path)))
+    return _utf16_code_units(absolute) <= PORTABLE_PATH_MAX_UTF16_UNITS
+
+
 def canonical_rating_path(
     rating_root: str | os.PathLike[str],
     identity: RatingIdentity,
@@ -298,6 +305,7 @@ def canonical_rating_path(
 
 
 __all__ = [
+    "rating_path_fits",
     "EASYQCID_MAX_LENGTH",
     "MODULE_NAME_MAX_LENGTH",
     "PORTABLE_FILENAME_MAX_UTF8_BYTES",

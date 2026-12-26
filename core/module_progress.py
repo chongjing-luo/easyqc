@@ -39,6 +39,8 @@ def module_progress(
 
     rated: dict[str, dict[str, set[str]]] = {}
     for rating in ratings:
+        if rating.is_unrated:  # saved by versions that allowed an empty rating
+            continue
         raters = rated.setdefault(str(rating.module_name).strip(), {})
         raters.setdefault(str(rating.rater).strip(), set()).add(
             str(rating.easyqcid).strip()

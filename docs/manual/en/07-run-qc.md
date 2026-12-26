@@ -38,7 +38,8 @@ After “Next” you can rate at once, without waiting for the program to open. 
 
 ## 7.3 How ratings are saved
 
-- When you go to another item, unsaved changes are **saved automatically**. If saving fails, the window stays at the item and your changes are kept. When you close the window with unsaved changes, you are asked first.
+- When you go to another item, unsaved changes are **saved automatically**. If saving fails, the window stays at the item and your changes are kept. When you close the window with unsaved changes, you are asked whether to save them, not to save them, or to keep editing.
+- **An item that nobody rated cannot be saved.** With no score, no tag and no note, “Save” tells you that the item is not rated yet. To skip it, click “Next”. A module that has tags but no rating items is different: no tag means “no problem”, and you can save it as it is.
 - **There is one rating per item, module and rater.** Saving again replaces it. What it was before and when it changed is in the rating history of the file, described below.
 - Every save writes all of this into the rating file: scores, tags, notes, the time, the settings of the module at that moment, the command that really ran, the software versions and the version of EasyQC. Months later you can still find out with which command and version you looked at the image.
 
@@ -90,8 +91,8 @@ If the same rater rates the same item in two places, EasyQC never overwrites any
 ## 7.4 Read only
 
 - Check “Read only” at the top to look without changing anything, for a demonstration or when someone else looks at the ratings.
-- The window is also read-only when the module has no rater or when you opened an earlier record; a line at the top gives the reason and how to end it.
-- If the options of a rating item were changed later, old scores that are no longer among them appear as gray buttons that you can see but not choose. Old records whose rating items differ too much open read-only. To change such a record, open it as it was, from “Existing QC records”.
+- The window is also read-only when the module has no rater, when you opened an earlier record, or when the path of the rating file is too long (more than 240 characters); a line at the top gives the reason and how to end it.
+- After the options, the text or the number of the rating items or tags has changed, old ratings open read-only, and scores that are no longer among the options appear as gray buttons. To change such a record, open it as it was, from “Existing QC records”.
 
 ## 7.5 Review: from the tables back to the images
 

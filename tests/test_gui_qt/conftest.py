@@ -104,3 +104,22 @@ def unsaved_question(monkeypatch) -> UnsavedQuestion:
     question = UnsavedQuestion()
     monkeypatch.setattr(QMessageBox, "exec", lambda box: question.exec(box))
     return question
+
+
+@pytest.fixture(autouse=True)
+def qc_draft_question(monkeypatch) -> UnsavedQuestion:
+    """The question a QC window asks about an unsaved rating.
+
+    Answered in every test ("discard" unless told otherwise): pytest-qt closes
+    windows that still have a draft, and a real dialog would wait forever.
+    """
+
+    question = UnsavedQuestion()
+    question.answer = "discard"
+
+    def ask(_parent, _language, name: str) -> str:
+        question.asked.append(name)
+        return question.answer
+
+    monkeypatch.setattr("gui_qt.qc_workspace.ask_unsaved", ask)
+    return question

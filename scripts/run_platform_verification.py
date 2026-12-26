@@ -428,6 +428,8 @@ def run_automated_request(
         diagnostic_artifacts.extend(check_diagnostics)
         if limitation:
             limitations.append(limitation)
+    # A PASS of this run says nothing about speed or memory.
+    limitations.append("Performance was not measured: query time, peak memory and event-loop delay are empty.")
     completed_at = _utc_now()
     passed = all(test.status == "PASS" for test in tests)
     raw = RawVerificationResultV1(

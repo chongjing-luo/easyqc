@@ -80,8 +80,11 @@ def _park_module_catalog(monkeypatch: pytest.MonkeyPatch, service: ProjectServic
     # 只拦这一次发布；离开 with 之后 os.replace 已经复原。
     with monkeypatch.context() as patch:
         patch.setattr(os, "replace", die_before_publication)
+        # The repository itself: saving settings whose modules are unchanged
+        # does not publish them.
+        repository = service._module_repository(project)
         with pytest.raises(_ProcessDied):
-            service.save()
+            repository.replace_records(repository.snapshot().records)
     appeared = set(project.path.iterdir()) - entries_before
     assert len(appeared) == 1
     parked = appeared.pop()

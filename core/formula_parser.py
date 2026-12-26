@@ -80,11 +80,11 @@ function_call: NAME LPAR [arguments] RPAR
 arguments: expression (COMMA expression)*
 column_reference: COLUMN
 
-OR.3: /OR/i
-AND.3: /AND/i
-NOT.3: /NOT/i
-TRUE.3: /TRUE/i
-FALSE.3: /FALSE/i
+OR.3: /OR(?![A-Za-z0-9_])/i
+AND.3: /AND(?![A-Za-z0-9_])/i
+NOT.3: /NOT(?![A-Za-z0-9_])/i
+TRUE.3: /TRUE(?![A-Za-z0-9_])/i
+FALSE.3: /FALSE(?![A-Za-z0-9_])/i
 NAME.1: /[A-Za-z_][A-Za-z0-9_]*/
 COLUMN: /\[(?:[^\]\r\n]|\]\])+\]/
 STRING: /"(?:[^"\r\n]|"")*"/
@@ -152,8 +152,9 @@ class _FormulaAstBuilder(Transformer):
             float(text) if any(char in text for char in ".eE") else int(text)
         )
         # ``float("1e999")`` is ``inf`` rather than an error; an infinity that
-        # comes out of column values does not pass through here.
-        if isinstance(value, float) and not math.isfinite(value):
+        # comes out of column values does not pass through here. An integer
+        # too long for a float would only fail once it is computed with.
+        if not math.isfinite(float(text)):
             raise FormulaSyntaxError(f"数字太大：{text}")
         return FormulaNode("literal", value, line=line, column=column)
 
@@ -280,8 +281,14 @@ class FormulaParser:
             tree = self._parser.parse(normalized)
             root = _FormulaAstBuilder().transform(tree)
         except UnexpectedInput as exc:
+            # Counted in the text as typed, with its leading blanks.
+            before = expression[: len(expression) - len(expression.lstrip())]
+            line, column = exc.line, exc.column
+            if line == 1:
+                column += len(before) - (before.rfind("\n") + 1)
+            line += before.count("\n")
             raise FormulaSyntaxError(
-                f"公式语法错误（第 {exc.line} 行，第 {exc.column} 列）"
+                f"公式语法错误（第 {line} 行，第 {column} 列）"
             ) from exc
         except FormulaError:
             raise

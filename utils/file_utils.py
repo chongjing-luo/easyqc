@@ -232,7 +232,8 @@ class FileUtils:
         # does not say which settings, rating, module or project list is
         # broken. Both stay ``ValueError``, which the callers catch.
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
+            # Some editors on Windows put a byte order mark first.
+            with open(file_path, 'r', encoding='utf-8-sig') as f:
                 return json.load(f)
         except json.JSONDecodeError as exc:
             raise UnparsableJsonFileError(file_path, exc) from exc
