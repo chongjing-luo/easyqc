@@ -4250,6 +4250,14 @@ _SOURCE_PATTERNS = (
         "Unknown function: {value}",
     ),
     (
+        re.compile(r"^(?P<value>AND|OR) 写在两个条件中间，例如：(?P<name>.*)$"),
+        "{value} goes between two conditions, for example: {name}",
+    ),
+    (
+        re.compile(r"^(?P<name>.*) 已经存在，没有覆盖；要覆盖它，请写出完整的文件名$"),
+        "{name} already exists and was not overwritten; to overwrite it, enter its full name",
+    ),
+    (
         re.compile(r"^未知快捷模板: (?P<value>.*)$"),
         "Unknown quick template: {value}",
     ),

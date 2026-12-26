@@ -36,7 +36,7 @@ A formula may begin with `=`, as in Excel: `=LEFT([easyqcid], 6)` and `LEFT([eas
 | Comparison | `=` `<>` `<` `<=` `>` `>=` (`<>` means not equal) | `[site] <> "test"` |
 | Logic | `AND` `OR` `NOT` | `([age] >= 18) AND ([site] <> "test")` |
 
-Use parentheses to set the order. Comparisons of text distinguish upper and lower case: `"Rest"` and `"rest"` are not equal.
+`AND` and `OR` go between two conditions, not in front as in Excel’s `OR(…, …)`. Use parentheses to set the order. Comparisons of text distinguish upper and lower case: `"Rest"` and `"rest"` are not equal.
 
 ### Functions
 

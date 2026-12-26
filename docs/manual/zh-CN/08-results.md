@@ -223,9 +223,9 @@ freeview -v "${subjects_dir}/${anat_fsrecon_dir}/mri/orig/001.mgz" \
 
 ## 8.6 导出
 
-“导出…”（Ctrl+E）把当前的表存成 CSV：筛选出的行、当前的排序、显示的列。所以先切到要的表、设好筛选和列，再导出。文件名建议带日期，例如 `ISYB_qc_20261223.csv`。
+“导出…”（Ctrl+E）把当前的表存成 CSV：筛选出的行、当前的排序、显示的列。所以先切到要的表、设好筛选和列，再导出。文件名建议带日期，例如 `ISYB_qc_20261223.csv`；没写 `.csv` 时自动补上。
 
-在 Excel 里打开中文乱码时，用“数据 › 从文本/CSV”导入并选 UTF-8。读进 R 或 Python 时，把编号列指定为文字，避免 `001` 变成 `1`。R：
+用 Excel 时不要直接双击打开：`001` 会变成 `1`，中文可能乱码。用“数据 › 从文本/CSV”导入，选 UTF-8，把编号列设成文本。读进 R 或 Python 时，把编号列指定为文字，避免 `001` 变成 `1`。R：
 
 ```r
 qc <- read.csv("ISYB_qc_20261223.csv", colClasses = c(easyqcid = "character", sub = "character"))

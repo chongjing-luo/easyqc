@@ -561,6 +561,33 @@ def test_narrow_toolbar_actions_are_keyboard_reachable(qtbot):
     assert opened == []
 
 
+def test_export_name_gets_its_ending_and_never_replaces_another_file(
+    qtbot, tmp_path, monkeypatch
+):
+    workspace = QtTableWorkspace(_source())
+    qtbot.addWidget(workspace)
+    typed = tmp_path / "qc.xlsx"
+    suggested = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda _parent, _title, name, _filter: (suggested.append(name) or str(typed), ""),
+    )
+    workspace._choose_export_destination()
+    qtbot.waitUntil(lambda: workspace.last_export_receipt is not None, timeout=3000)
+    written = tmp_path / "qc.xlsx.csv"
+    assert suggested == ["master_qc_list.csv"]
+    assert workspace.last_export_receipt.destination == written
+    assert not typed.exists()
+
+    # The file window asked about qc.xlsx, not about this file.
+    written.write_text("kept", encoding="utf-8")
+    workspace._choose_export_destination()
+    assert not workspace.export_task_controller.busy
+    assert written.read_text(encoding="utf-8") == "kept"
+    assert "qc.xlsx.csv 已经存在" in workspace.error_text
+
+
 def test_export_action_runs_complete_result_in_background_and_reports_receipt(
     qtbot,
     tmp_path,
