@@ -468,19 +468,11 @@ class QtQcWorkspace(QWidget):
         self._fitting_columns = False
         self._identity_min_width = 0
         header.sectionResized.connect(self._queue_section_resized)
+        header.installEventFilter(self)
         self.queue_table.viewport().installEventFilter(self)
         self.apply_queue_column_widths()
         queue_row_height = self.queue_table.verticalHeader().defaultSectionSize()
-        queue_header_height = header.sizeHint().height()
-        horizontal_scroll_height = (
-            self.queue_table.horizontalScrollBar().sizeHint().height()
-        )
-        self.queue_table.setMinimumHeight(
-            queue_header_height
-            + DEFAULT_VISIBLE_QUEUE_ROWS * queue_row_height
-            + horizontal_scroll_height
-            + 2 * self.queue_table.frameWidth()
-        )
+        self._reserve_queue_rows()
         self.queue_table.setSizePolicy(
             QSizePolicy.Expanding,
             QSizePolicy.Expanding,
@@ -961,7 +953,28 @@ class QtQcWorkspace(QWidget):
             return
         self.fit_identity_column()
 
+    def _reserve_queue_rows(self, header_height: int | None = None) -> None:
+        """Keep ``DEFAULT_VISIBLE_QUEUE_ROWS`` rows of the queue visible.
+
+        Qt gives a horizontal header the height of its tallest section as soon
+        as it has a model, as a fixed height: that is ``minimumHeight``. Its
+        ``sizeHint`` is a smaller default that ignores the sections.
+        """
+
+        header = self.queue_table.horizontalHeader()
+        if header_height is None:
+            header_height = header.minimumHeight() or header.sizeHint().height()
+        self.queue_table.setMinimumHeight(
+            header_height
+            + DEFAULT_VISIBLE_QUEUE_ROWS
+            * self.queue_table.verticalHeader().defaultSectionSize()
+            + self.queue_table.horizontalScrollBar().sizeHint().height()
+            + 2 * self.queue_table.frameWidth()
+        )
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Resize and watched is self.queue_table.horizontalHeader():
+            self._reserve_queue_rows(watched.height())
         if (
             event.type() == QEvent.Resize
             and watched is self.queue_table.viewport()

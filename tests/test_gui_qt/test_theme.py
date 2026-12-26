@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent
-from PySide6.QtGui import QFont, QFontInfo
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QComboBox, QPushButton, QVBoxLayout, QWidget
 
 from gui_qt import theme as theme_module
@@ -357,16 +357,25 @@ def test_headings_stay_larger_than_text_whatever_size_the_desktop_uses(qapp, pix
         qapp.setFont(font)
         apply_easyqc_theme(qapp)
 
-        text = QFontInfo(qapp.font()).pixelSize()
+        # Measured as the theme measures it: Windows reports a font asked for
+        # in pixels as one in points.
+        text = theme_module.font_pixels(qapp.font())
         assert text == max(pixels, MINIMUM_TEXT_PIXELS)
         assert _theme_pixels("QLabel#journalHeading") > _theme_pixels("QLabel#journalTitle")
         assert _theme_pixels("QLabel#journalTitle") > text
         assert _theme_pixels('QLabel[role="cardTitle"]') > text
         assert _theme_pixels("QLabel#startupMeta") < text
-        assert QFontInfo(code_font()).pixelSize() >= text
+        assert theme_module.font_pixels(code_font()) >= text
     finally:
         qapp.setFont(original)
         apply_easyqc_theme(qapp)
+
+
+@pytest.mark.parametrize("pixels", [10, 20])
+def test_a_font_asked_for_in_pixels_is_measured_in_pixels(qapp, pixels):
+    font = QFont(qapp.font())
+    font.setPixelSize(pixels)
+    assert theme_module.font_pixels(font) == pixels
 
 
 def test_a_message_line_takes_no_space_while_empty(qtbot):

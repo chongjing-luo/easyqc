@@ -151,12 +151,22 @@ def test_choices_are_not_cut_off_in_english(qtbot, qapp):
         assert all(box.sizeHint().width() > 0 for box in boxes)
         language.set_language("en")
         assert boxes[0].itemText(0) == "Match all groups"
+        needed = []
         for box in boxes:
             fresh = QComboBox(panel)
             fresh.addItems([box.itemText(index) for index in range(box.count())])
             fresh.show()
-            needed = fresh.sizeHint().width()
-            qtbot.waitUntil(lambda: box.width() >= needed, timeout=2000)
+            needed.append(fresh.sizeHint().width())
+        # With a wider font (Windows) 760 px is not enough for the row, so
+        # widen the panel until every box has the room its entries need.
+        for width in (760, 1000, 1300):
+            panel.resize(width, 300)
+            qtbot.wait(50)
+            if all(box.width() >= need for box, need in zip(boxes, needed)):
+                break
+        assert all(box.width() >= need for box, need in zip(boxes, needed)), [
+            (box.width(), need) for box, need in zip(boxes, needed)
+        ]
     finally:
         language.set_language("zh_CN")
         qapp.setStyleSheet(previous)

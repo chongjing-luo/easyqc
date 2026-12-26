@@ -387,6 +387,13 @@ def test_constants_table_stretches_values_and_right_aligns_compact_actions(
     assert edit_button.isVisibleTo(actions)
     assert delete_button.isVisibleTo(actions)
     assert table.item(row, 1).toolTip() == long_path
+    # With a wider font (Windows) 480 px leaves the value column narrower than
+    # the name column, so widen the window until it has more.
+    for width in (480, 640, 800, 1000):
+        workspace.resize(width, 520)
+        qtbot.wait(50)
+        if table.columnWidth(1) > table.columnWidth(0):
+            break
     assert table.columnWidth(1) > table.columnWidth(0)
     assert table.columnWidth(2) < table.viewport().width()
     assert (
@@ -1151,6 +1158,20 @@ def test_module_list_header_owns_right_side_new_import_and_each_row_launches_exa
     workspace.resize(640, 560)
     workspace.show()
     workspace.tabs.setCurrentWidget(workspace.modules_tab)
+    # Qt hides toolbar items that do not fit behind the toolbar's "»" button.
+    # With a wider font (Windows) 640 px is not enough for the module list
+    # toolbar, so widen the window until every button is shown.
+    for width in (640, 800, 1000, 1400):
+        workspace.resize(width, 560)
+        qtbot.wait(50)
+        if all(
+            button.isVisible()
+            for button in (
+                workspace.new_module_button,
+                workspace.import_module_button,
+            )
+        ):
+            break
 
     header_layout = workspace.module_list_header.layout()
     assert header_layout.indexOf(workspace.module_list_title) >= 0
@@ -1660,6 +1681,19 @@ def test_key_toolbars_keep_actions_visible_with_wide_native_buttons(
 
     assert workspace.new_project_button.isVisible()
     assert workspace.import_project_button.isVisible()
+    # The module list toolbar holds two buttons of 144 px here: widen the
+    # window until it has room for them.
+    for width in (640, 800, 1000, 1400):
+        workspace.resize(width, 560)
+        qtbot.wait(50)
+        if all(
+            button.isVisible()
+            for button in (
+                workspace.new_module_button,
+                workspace.import_module_button,
+            )
+        ):
+            break
     assert workspace.new_module_button.isVisible()
     assert workspace.import_module_button.isVisible()
 

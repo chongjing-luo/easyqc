@@ -1515,13 +1515,30 @@ def theme_asset_paths() -> dict[str, str]:
     return paths
 
 
+def font_pixels(font: QFont) -> int:
+    """The pixel size of ``font``, as it is drawn.
+
+    Windows matches a font asked for in pixels as one in points, so there
+    ``QFontInfo.pixelSize()`` is -1: the pixels are in its points.
+    """
+
+    info = QFontInfo(font)
+    pixels = info.pixelSize()
+    if pixels > 0:
+        return pixels
+    points = info.pointSizeF()
+    if points > 0:
+        return round(points * font.dpi() / 72)
+    return font.pixelSize()
+
+
 def text_pixels(app: QApplication | None = None) -> int:
     """The pixel size of ordinary text (13 without an application)."""
 
     app = app or QApplication.instance()
     if not isinstance(app, QGuiApplication):
         return MINIMUM_TEXT_PIXELS
-    return max(MINIMUM_TEXT_PIXELS, QFontInfo(app.font()).pixelSize())
+    return max(MINIMUM_TEXT_PIXELS, font_pixels(app.font()))
 
 
 def code_font() -> QFont:
@@ -1529,7 +1546,7 @@ def code_font() -> QFont:
 
     font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
     text = QApplication.font()
-    if QFontInfo(font).pixelSize() < QFontInfo(text).pixelSize():
+    if font_pixels(font) < font_pixels(text):
         if text.pointSizeF() > 0:
             font.setPointSizeF(text.pointSizeF())
         else:
@@ -1541,7 +1558,7 @@ def _use_readable_text(app: QApplication) -> None:
     """Raise a desktop font that is too small for Chinese; keep its family."""
 
     font = app.font()
-    pixels = QFontInfo(font).pixelSize()
+    pixels = font_pixels(font)
     if not 0 < pixels < MINIMUM_TEXT_PIXELS:
         return
     if font.pointSizeF() > 0:
