@@ -8,6 +8,7 @@ import pytest
 import pandas as pd
 from PySide6.QtCore import QLocale, QSettings, Qt
 from PySide6.QtGui import QKeySequence
+from shiboken6 import delete
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -410,6 +411,25 @@ def test_column_item_accessible_text_switches_with_visible_pinned_label(
         pinned_item.data(Qt.ItemDataRole.AccessibleTextRole)
         == "easyqcid   · pinned"
     )
+
+
+def test_language_switches_after_a_window_was_destroyed(qtbot, tmp_path) -> None:
+    """Qt destroys a closed QC window while Python may still hold its wrapper."""
+
+    controller = LanguageController(
+        settings=QSettings(str(tmp_path / "language.ini"), QSettings.Format.IniFormat)
+    )
+    controller.set_language("zh_CN")
+    gone, kept = QWidget(), QWidget()
+    qtbot.addWidget(kept)
+    label = QLabel("项目管理", kept)
+    controller.register_root(gone)
+    controller.register_root(kept)
+    delete(gone)
+
+    controller.set_language("en")
+
+    assert label.text() == "Project management"
 
 
 def test_column_bulk_visibility_buttons_switch_language_immediately(

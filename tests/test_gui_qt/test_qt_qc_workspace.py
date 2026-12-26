@@ -1472,3 +1472,20 @@ def test_current_queue_row_is_shown_with_the_rows_around_it(qtbot, tmp_path) -> 
         workspace.next_button.click()
         current = workspace.queue_model.current_visible_row()
         assert fully_visible(current) and fully_visible(current + 1)
+
+
+def test_ctrl_enter_marks_only_the_item_it_moved_to(qtbot, tmp_path) -> None:
+    """Ctrl is still down when the queue marks the next item."""
+
+    window = QtQcWorkspace(_workflow(tmp_path))
+    qtbot.addWidget(window)
+    window.show()
+    window._choose_score_from_key("1", "Good")
+
+    qtbot.keyPress(window, Qt.Key.Key_Control, Qt.KeyboardModifier.ControlModifier)
+    window.save_next_action.trigger()
+    qtbot.keyRelease(window, Qt.Key.Key_Control)
+
+    assert window.workflow.current_easyqcid == "SUB002"
+    selected = {index.row() for index in window.queue_table.selectedIndexes()}
+    assert selected == {1}

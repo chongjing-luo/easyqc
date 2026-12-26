@@ -9,6 +9,7 @@ from collections.abc import Callable
 from PySide6.QtCore import (
     QAbstractTableModel,
     QEvent,
+    QItemSelectionModel,
     QModelIndex,
     QObject,
     QPoint,
@@ -1049,7 +1050,11 @@ class QtQcWorkspace(QWidget):
                 self.queue_table.clearSelection()
             else:
                 current = self.queue_model.index(current_row, 1)
-                self.queue_table.setCurrentIndex(current)
+                # Not setCurrentIndex(): with Ctrl still down from Ctrl+Enter
+                # it adds this row to the selection and leaves the last one lit.
+                self.queue_table.selectionModel().setCurrentIndex(
+                    current, QItemSelectionModel.ClearAndSelect
+                )
                 self._keep_current_row_in_context()
             self.refresh_status_banners()
         finally:
@@ -1428,6 +1433,11 @@ class QtQcWorkspace(QWidget):
         self.active_row_context_menu = menu
         self._set_error("")
         menu.popup(self.queue_table.viewport().mapToGlobal(point))
+
+    def open_current_viewer(self) -> None:
+        """Open the current item's viewer, as a double click on it does."""
+
+        self._open_identity(self.workflow.current_easyqcid)
 
     def _open_identity(self, identity: str) -> None:
         if self._filter_busy:

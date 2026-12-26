@@ -19,7 +19,7 @@ from core.terminal_environment import terminal_environment
 from gui_qt.error_hooks import install_error_hooks
 from gui_qt.main_window import QtMainWindow
 from gui_qt.i18n import get_or_create_language_controller, translate_ui_text
-from gui_qt.qc_preferences import environment_options
+from gui_qt.qc_preferences import auto_open_viewer_on_start, environment_options
 from gui_qt.qc_workspace import QtQcControllerWindow
 from gui_qt.startup_screen import QtStartupScreen
 from gui_qt.theme import apply_easyqc_theme, configure_application_identity
@@ -207,6 +207,11 @@ def run_qt_qc(
         window,
         get_logging_status().warning_message,
     )
+    # The command line is one way to start QC, so the same setting decides.
+    if workflow.has_viewer_command and auto_open_viewer_on_start(
+        QSettings(SETTINGS_ORGANIZATION, SETTINGS_APPLICATION)
+    ):
+        QTimer.singleShot(0, window.workspace.open_current_viewer)
     if exit_after_ms is not None:
         QTimer.singleShot(max(0, int(exit_after_ms)), app.quit)
     try:

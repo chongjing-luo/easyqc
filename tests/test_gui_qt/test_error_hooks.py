@@ -208,7 +208,9 @@ def test_loop_runners_called_directly_install_no_hooks(monkeypatch):
     services = SimpleNamespace(
         project_context_service=SimpleNamespace(
             load_project=lambda project: object(),
-            create_qc_workflow=lambda snapshot, **options: object(),
+            create_qc_workflow=lambda snapshot, **options: SimpleNamespace(
+                has_viewer_command=False
+            ),
         ),
         code_executor=SimpleNamespace(close=nothing),
     )

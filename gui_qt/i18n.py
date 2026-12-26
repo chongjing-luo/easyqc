@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QTreeWidgetItem,
     QWidget,
 )
+from shiboken6 import isValid
 
 from gui_qt import i18n_sources
 from models.formula_function import FORMULA_FUNCTION_CATALOG
@@ -5204,7 +5205,7 @@ class LanguageController(QObject):
 
                 def localize_shown_root() -> None:
                     root = reference()
-                    if root is not None:
+                    if root is not None and isValid(root):
                         self.localize_widget_tree(root)
 
                 QTimer.singleShot(0, localize_shown_root)
@@ -5227,7 +5228,9 @@ class LanguageController(QObject):
         live: list[weakref.ReferenceType[QWidget]] = []
         for reference in self._roots:
             root = reference()
-            if root is None:
+            # A closed window is destroyed by Qt while Python may still hold
+            # its wrapper: there is nothing left to translate.
+            if root is None or not isValid(root):
                 continue
             live.append(reference)
             self.localize_widget_tree(root)
