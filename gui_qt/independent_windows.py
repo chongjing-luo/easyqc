@@ -25,6 +25,10 @@ from gui_qt.theme import size_window_to_screen
 
 INDEPENDENT_PROPERTY = "easyqcIndependentWindow"
 
+# All flags of such a window, set as a whole. Do not take single flags away
+# with ``& ~flag``: on Windows, from Python 3.11 on, ``~`` of a window flag
+# drops the high bits, WindowCloseButtonHint among them, and the close button
+# is gray.
 _WINDOW_FLAGS = (
     Qt.WindowType.Window
     | Qt.WindowType.WindowTitleHint
@@ -74,10 +78,7 @@ def make_independent(window: QWidget) -> QWidget:
     if isinstance(window, QDialog):
         window.setModal(False)
     window.setWindowModality(Qt.WindowModality.NonModal)
-    flags = window.windowFlags() & ~Qt.WindowType.WindowType_Mask
-    flags |= _WINDOW_FLAGS
-    flags &= ~Qt.WindowType.WindowContextHelpButtonHint
-    window.setWindowFlags(flags)
+    window.setWindowFlags(_WINDOW_FLAGS)
     window.installEventFilter(_transient_filter())
     window.setProperty(INDEPENDENT_PROPERTY, True)
     return window
