@@ -126,9 +126,12 @@ def test_real_programs_get_the_values_unchanged(language, program, body) -> None
     text = ScriptCommand(f'"{program}"', body, language).text
     _shown, commands = executor.render_command_plan(text, values, data={"v", "n"})
     done = executor.run_command(commands[0])
-    # R takes a backslash for a separator only where the system does, as on Windows.
-    root = os.path.basename("a\\new")
-    assert done.stdout.strip() == f"{AWKWARD}|38.5|{root}", done.stderr
+    # R takes a backslash for a separator only where the system does, as on
+    # Windows; Python prints the root as it is written.
+    root = "a\\new"
+    expected_root = os.path.basename(root) if language == "r" else root
+    # ascii(): the code points show whether the é arrived whole.
+    assert done.stdout.strip() == f"{AWKWARD}|38.5|{expected_root}", ascii(done.stdout)
 
     stop = {"r": "stop('no file')", "matlab": "error('no file')", "python": "raise OSError('no file')"}
     failed = executor.run_command(ScriptCommand(f'"{program}"', stop[language], language).text)

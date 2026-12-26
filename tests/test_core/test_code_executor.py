@@ -940,7 +940,7 @@ def test_commands_are_stopped_on_a_host_without_process_groups(monkeypatch) -> N
     """A project that says Linux, opened on Windows, has no process groups:
     its commands are still stopped, one launcher after the other."""
 
-    monkeypatch.setattr("core.code_executor._PROCESS_GROUPS", False)
+    monkeypatch.setattr("core.code_executor._process_groups", lambda: False)
     executor = CodeExecutor(system="Linux")
     try:
         processes = executor.start_commands(

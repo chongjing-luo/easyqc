@@ -86,9 +86,15 @@ _GROUP_NEARBY_PIDS = 32
 # Shell convention for "command could not be executed / not found".
 _SPAWN_FAILURE_RETURNCODE = 127
 
-# Process groups are a facility of the host, whatever system the project is
-# for: a project that says Linux, opened on Windows, has none.
-_PROCESS_GROUPS = hasattr(os, "killpg") and hasattr(os, "getpgid")
+def _process_groups() -> bool:
+    """Whether this host can signal process groups.
+
+    A facility of the host, whatever system the project is for: a project
+    that says Linux, opened on Windows, has none. Asked each time, so that a
+    test can stand in for the host.
+    """
+
+    return hasattr(os, "killpg") and hasattr(os, "getpgid")
 
 
 def group_has_live_members(pgid: int) -> bool:
@@ -100,7 +106,7 @@ def group_has_live_members(pgid: int) -> bool:
     in a container whose init does not reap) is not a running viewer.
     """
 
-    if not _PROCESS_GROUPS:
+    if not _process_groups():
         return False
     try:
         os.killpg(pgid, 0)
@@ -1503,7 +1509,7 @@ class CodeExecutor:
         then stays listed until it is stopped or cleaned up by hand.
         """
 
-        if self.system == "Windows" or not _PROCESS_GROUPS:
+        if self.system == "Windows":
             return None
         now = time.monotonic()
         checked_at = self._group_checked_at.get(process.pid)
@@ -1592,7 +1598,7 @@ class CodeExecutor:
         """
 
         processes = tuple(processes)
-        if self.system != "Windows" and _PROCESS_GROUPS and len(processes) > 1:
+        if self.system != "Windows" and _process_groups() and len(processes) > 1:
             for process in processes:
                 if process.poll() is None:
                     self._mark_stop_requested(process)
@@ -1609,7 +1615,7 @@ class CodeExecutor:
     def _signal_group_until_gone(self, pgid: int, timeout: float) -> None:
         """POSIX: SIGTERM the group, then SIGKILL whatever is left at timeout."""
 
-        if not _PROCESS_GROUPS:
+        if not _process_groups():
             return
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
@@ -1690,7 +1696,7 @@ class CodeExecutor:
             tree_stop_error: ProcessTreeStopError | None = None
             if self.system == "Windows":
                 tree_stop_error = self._stop_tree(process, force=False)
-            elif _PROCESS_GROUPS:
+            elif _process_groups():
                 os.killpg(os.getpgid(process.pid), signal.SIGTERM)
             else:
                 # A POSIX-style system named on a host without process groups:
@@ -1706,7 +1712,7 @@ class CodeExecutor:
             except subprocess.TimeoutExpired:
                 if self.system == "Windows":
                     tree_stop_error = self._stop_tree(process, force=True)
-                elif _PROCESS_GROUPS:
+                elif _process_groups():
                     os.killpg(os.getpgid(process.pid), signal.SIGKILL)
                 else:
                     process.kill()
