@@ -313,6 +313,7 @@ wb_view -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \
 | 直接列出文件 | 打开这些体数据、皮层面、CIFTI 文件 |
 | `-no-recent-files-dialog` | 不弹出“最近打开的文件” |
 | `-window-size 宽 高`、`-window-pos 左 上` | **窗口大小和位置** |
+| `-style Fusion` | 换一种界面风格。Windows 上 Workbench 2.2.1 出窗口要七八秒，加上后两三秒 |
 
 文件都载入了，可是要自己切到体数据视图、勾选图层、画出轮廓、调颜色，而且**颜色、透明度和图层没有对应的命令行参数**。只看几条可以，看几十条就该用场景。
 
@@ -588,10 +589,10 @@ gl.scriptformvisible(0)
 
 ### DSI Studio
 
-**第 1 步：打开一个文件。** 图像、`.fz`、`.fib.gz`、纤维都这样打开：
+**第 1 步：打开一个文件。** 图像、`.fz`、`.fib.gz` 都这样打开：
 
 ```text
-${dsi_studio} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
+${dsi_studio} --action=vis --stay_open=1 --source="${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
 **第 2 步：以图像为底，载入纤维。** 自己的扩散数据把 `--source` 换成重建结果 `.fz` 或 `.fib.gz`：
@@ -617,7 +618,7 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | `open_tract,文件` | 载入纤维 |
 | `set_view,1` | 观看方向：0 矢状，1 冠状，2 轴位 |
 | `set_zoom,1` | 放大倍数 |
-| `--stay_open=1` | 执行完以后窗口留着。不写就会马上退出 |
+| `--stay_open=1` | 执行完以后窗口留着。不写就会马上退出。“运行输出”里说不认识它，不用管 |
 
 第一次启动会显示许可协议，自己打开一次、处理完，再从 EasyQC 启动。
 
@@ -631,7 +632,7 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | macOS | `open "路径"` |
 | Windows | `explorer "路径"`，路径用 `\` |
 
-这几个命令把文件交给别的程序后自己就退出，**打开的窗口 EasyQC 关不掉**，要手动关。条目多时，图片和网页改用下面第二种写法。Windows 的 `explorer` 打开成功后也常返回非零退出码，质控窗口底部会显示失败，不影响使用。
+这几个命令把文件交给别的程序后自己就退出，**打开的窗口 EasyQC 关不掉**，要手动关。条目多时，图片和网页改用下面第二种写法。
 
 ### 文件夹：处理有没有跑完
 

@@ -313,6 +313,7 @@ wb_view -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \
 | The files | Volumes, surfaces and CIFTI files to open |
 | `-no-recent-files-dialog` | Skips the dialog with recent files |
 | `-window-size width height`, `-window-pos left top` | **Size and position of the window** |
+| `-style Fusion` | Another look. On Windows, Workbench 2.2.1 needs seven or eight seconds to show its window, and two or three with this option |
 
 All files are loaded, but you still have to switch to the volume view, choose layers, draw outlines and set colors, and **there are no command-line options for colors, opacity and layers**. This is fine for a few items. For dozens of them use a scene.
 
@@ -588,10 +589,10 @@ gl.scriptformvisible(0)
 
 ### DSI Studio
 
-**Step 1: open a file.** Images, `.fz`, `.fib.gz` and bundles all open this way:
+**Step 1: open a file.** Images, `.fz` and `.fib.gz` all open this way:
 
 ```text
-${dsi_studio} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
+${dsi_studio} --action=vis --stay_open=1 --source="${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
 **Step 2: load a bundle on top of an image.** For your own diffusion data, `--source` is the reconstruction, `.fz` or `.fib.gz`:
@@ -617,7 +618,7 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | `open_tract,file` | Loads a bundle |
 | `set_view,1` | The view: 0 sagittal, 1 coronal, 2 axial |
 | `set_zoom,1` | The zoom |
-| `--stay_open=1` | Keeps the window open afterwards; without it the program ends at once |
+| `--stay_open=1` | Keeps the window open afterwards; without it the program ends at once. Ignore the message in Run output that it is not recognized |
 
 DSI Studio shows a license agreement at its first start. Open it once by yourself and deal with it before you start it from EasyQC.
 
@@ -631,7 +632,7 @@ Not every check needs an image viewer. For the following ones the programs of yo
 | macOS | `open "path"` |
 | Windows | `explorer "path"`, with `\` in the path |
 
-These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for pictures and web pages. On Windows, `explorer` often returns an exit code other than zero although it worked. The QC window then reports a failure at the bottom, which you can ignore.
+These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for pictures and web pages.
 
 ### Folders: did the processing finish?
 

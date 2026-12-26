@@ -274,7 +274,7 @@ MRIcroGL 在 Windows 上不把脚本的报错交给 EasyQC，“运行输出”�
 
 | 软件 | 只写完整路径行吗 | 还需要 |
 |---|---|---|
-| MRIcroGL、wb_view、wb_command、ITK-SNAP、mrview、Surf Ice、DSI Studio | 可以 | — |
+| MRIcroGL、wb_view、wb_command、ITK-SNAP、mrview、Surf Ice、DSI Studio | 可以 | Windows 上的 mrview 要有 `HOME`（[常见问题](12-faq.md)） |
 | FSLeyes、装在 conda 环境里的 Python 程序 | 可以 | — |
 | **Freeview** | **不行** | `FREESURFER_HOME`，并把 `$FREESURFER_HOME/bin` 加进 `PATH`。6.0 的 `freeview` 是个脚本，会再去找同目录的 `freeview.bin` |
 | FreeSurfer 的处理工具（`mri_convert` 等） | 不行 | `FREESURFER_HOME`，再执行 `SetUpFreeSurfer.sh` |

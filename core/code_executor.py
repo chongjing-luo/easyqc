@@ -339,6 +339,10 @@ def default_command_mode(system: str | None = None) -> str:
 _EXPLORER = re.compile(r"""\s*(?:"[^"]*\bexplorer(?:\.exe)?"|(?:\S*[\\/])?explorer(?:\.exe)?)(?=\s)""", re.I)
 
 
+def _is_explorer(program: str) -> bool:
+    return re.split(r"[\\/]", program)[-1].lower() in {"explorer", "explorer.exe"}
+
+
 def _explorer_argument(argument: str) -> str:
     """An argument for the Windows Explorer, which opens no path with ``/``.
 
@@ -751,7 +755,7 @@ class CodeExecutor:
 
         if self.system == "Windows":
             parts = self._split_windows_command_line(command)
-            if parts and re.split(r"[\\/]", parts[0])[-1].lower() in {"explorer", "explorer.exe"}:
+            if parts and _is_explorer(parts[0]):
                 parts[1:] = map(_explorer_argument, parts[1:])
             return parts
         return shlex.split(command, posix=True)
@@ -1060,9 +1064,21 @@ class CodeExecutor:
         if execution_id is None or process.pid in self._finalized_process_ids:
             return ()
         journal = self._output_journal()
-        events = journal.finalize(execution_id, returncode)
+        events = journal.finalize(execution_id, self._exit_code(process, returncode))
         self._finalized_process_ids.add(process.pid)
         return events
+
+    def _exit_code(self, process: subprocess.Popen, returncode: int) -> int:
+        """The exit code, or 0 for the Windows Explorer's meaningless 1.
+
+        It hands the file to a running Explorer and ends with 1 whether that
+        worked or not, so 1 must not be shown as a failure.
+        """
+
+        explorer = self.system == "Windows" and _is_explorer(
+            self._process_labels.get(process.pid, "")
+        )
+        return 0 if explorer and returncode == 1 else returncode
 
     def _mark_stop_requested(self, process: subprocess.Popen) -> None:
         """Flag an EasyQC-initiated stop; never blocks the termination itself."""
@@ -1133,7 +1149,7 @@ class CodeExecutor:
         effective_shell = shell_enabled and not script_carrier
         command_label = self._command_label(command if effective_shell else args)
         temp_files = self._consume_pending_temp_files()
-        options = {"creationflags": CREATION_FLAGS} if effective_shell and self.system == "Windows" else {}
+        options = {"creationflags": CREATION_FLAGS} if self.system == "Windows" else {}
         try:
             return subprocess.run(
                 args,
@@ -1247,10 +1263,10 @@ class CodeExecutor:
         }
 
         if self.system == "Windows":
-            popen_kwargs["creationflags"] = (
-                CREATION_FLAGS if effective_shell
-                else getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            )
+            # Without a console window for any of them. EasyQC itself has no
+            # console when installed, so Windows would open one for every
+            # viewer that is a console program: wb_view, mrview, wsl.exe.
+            popen_kwargs["creationflags"] = CREATION_FLAGS
         else:
             popen_kwargs["start_new_session"] = True
 
@@ -1319,7 +1335,7 @@ class CodeExecutor:
                 )
             except subprocess.TimeoutExpired:
                 continue
-            if returncode == 0:
+            if self._exit_code(process, returncode) == 0:
                 # Keep a successful short-lived wrapper tracked until normal
                 # cleanup. A Shell wrapper may have delegated to a background
                 # GUI process that still needs any command temp files for a
