@@ -29,7 +29,7 @@ packaging/
 
 ## 正式构建
 
-由 GitHub Actions 的 **Native installers** 工作流在各自的系统上完成：手动运行，或推送 `v*` 标签。流程是：安装依赖锁 → 打包测试 → `build.py` 冻结 → `build_native_installer.py` 打包 → 打压缩包 → 安装或解压后启动验证 → 发布：
+由 GitHub Actions 的 **Native installers** 工作流在各自的系统上完成：手动运行，或推送 `v*` 标签。流程是：安装依赖锁 → 打包测试 → `build.py` 冻结 → `build_native_installer.py` 打包 → 打压缩包 → 测试包（只在 Ubuntu 22.04 那一行）→ 安装或解压后启动验证 → 发布：
 
 - 推送 `vX.Y.Z` 标签：挂到这个版本的 Release。新的 Release 先是草稿，文件全部传完才公开。
 - 手动运行：挂到固定的预发布 Release `latest-build`，每次覆盖。版本号可以留空，取 `easyqc.py` 里的。
@@ -38,7 +38,9 @@ packaging/
 
 每个平台的产物都带 `artifact-manifest.json` 和 `SHA256SUMS`。安装包没有代码签名，清单里 `signed` 为 `false`；哈希只说明下载完整，不代表签名。
 
-工作流通过，说明能安装、能启动、能卸载。字体、高 DPI、窗口布局和真实的看图软件仍要在目标电脑上人工看一次。
+同一次运行还产出 `EasyQC-<版本>-test-kit.zip`（给测试者），由 `release_test/build_kit.py` 生成。它和程序出自同一个提交，所以版本总是对得上。示例项目不在这里，随示例数据 [easyqc-isyb](https://github.com/chongjing-luo/easyqc-isyb) 发布。
+
+工作流通过，说明能安装、能启动、能卸载。字体、高 DPI、窗口布局和真实的看图软件，要拿测试包在三个系统的真实电脑上测，见 [release_test/README.md](../release_test/README.md)。
 
 ## 在本机构建
 

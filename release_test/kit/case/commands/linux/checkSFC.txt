@@ -1,0 +1,1 @@
+wb_view -no-recent-files-dialog $surfmodalL $surfmodalR $sfc_dir/$easyqcid/wholemaps.dscalar.nii

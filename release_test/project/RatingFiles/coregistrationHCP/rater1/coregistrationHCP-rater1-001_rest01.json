@@ -1,0 +1,94 @@
+{
+    "name": "coregistrationHCP",
+    "label": "coregistrationHCP",
+    "rater": "rater1",
+    "easyqcid": "001_rest01",
+    "watch_mode": false,
+    "tags": {
+        "1": {
+            "label": "needreview",
+            "value": false
+        },
+        "2": {
+            "label": "prepfailed",
+            "value": false
+        }
+    },
+    "scores": {
+        "1": {
+            "label": "coregistrationHCP",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "3"
+        }
+    },
+    "code": "TEMP_SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"; sed \"s/001/${sub}/g; s/rest/${moddir}/g\" \"${TEMPLATE_SCENE}\" > \"$TEMP_SCENE\" &&\n  wb_view -scene-load-hd \"$TEMP_SCENE\" 1",
+    "interper": "shell",
+    "control": false,
+    "select_filter": null,
+    "qc_filter": {
+        "schema_version": 1,
+        "group_join": "all",
+        "groups": [
+            {
+                "group_id": "group-2",
+                "join": "all",
+                "conditions": [
+                    {
+                        "column": "mod",
+                        "operator": "==",
+                        "value": "func",
+                        "condition_id": "filter-2",
+                        "enabled": true
+                    }
+                ]
+            }
+        ]
+    },
+    "showing": true,
+    "code_exe": null,
+    "time": "2026-12-24 21:16:51",
+    "notes": null,
+    "button": {},
+    "easyqc_version": "1.4.0",
+    "schema_version": 3,
+    "history": [
+        {
+            "id": "a565ad66",
+            "enter": "2026-12-24 21:09:32",
+            "leave": "2026-12-24 21:09:36",
+            "saves": [
+                {
+                    "time": "2026-12-24 21:09:35",
+                    "changes": [
+                        {
+                            "field": "scores.1",
+                            "label": "coregistrationHCP",
+                            "from": null,
+                            "to": "3"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "aae56684",
+            "enter": "2026-12-24 21:13:48",
+            "leave": "2026-12-24 21:13:50"
+        },
+        {
+            "id": "6a4c7cc1",
+            "enter": "2026-12-24 21:15:59",
+            "leave": "2026-12-24 21:16:51",
+            "saves": [
+                {
+                    "time": "2026-12-24 21:16:51",
+                    "changes": [],
+                    "before": {
+                        "time": "2026-12-24 21:09:35"
+                    }
+                }
+            ]
+        }
+    ]
+}

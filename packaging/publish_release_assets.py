@@ -128,6 +128,8 @@ ROWS: tuple[Row, ...] = (
 ARCHIVE_ROWS: tuple[Row, ...] = tuple(row for row in ROWS if row.archive_label is not None)
 INSTALLER_ROWS: tuple[Row, ...] = tuple(row for row in ROWS if row.installer_label is not None)
 TARGETS: tuple[str, ...] = tuple(dict.fromkeys(row.target for row in INSTALLER_ROWS))
+# The row that also makes the test kit (release_test/build_kit.py).
+KIT_ROW = "linux-x86_64-ubuntu-22.04"
 CHECKSUMS_NAME = "SHA256SUMS"
 LATEST_TAG = "latest-build"
 NOTES_START = "<!-- easyqc:assets:start -->"
@@ -160,8 +162,13 @@ class Collected:
 
     archives: tuple[Asset, ...]
     installers: tuple[Asset, ...]
+    test_kit: Asset
     manifests: tuple[Asset, ...]  # the manifests, each under a name of its own
-    checksums: str  # the combined SHA256SUMS: the archives, then the installers
+    checksums: str  # the combined SHA256SUMS: archives, installers, test kit
+
+
+def kit_name(version: str) -> str:
+    return f"EasyQC-{version}-test-kit.zip"
 
 
 def installer_name(version: str, target: str) -> str:
@@ -192,10 +199,8 @@ def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _checked_file(
-    key: str, name: str, below: Path, manifest_name: str, expected: dict[str, object]
-) -> tuple[Asset, Path]:
-    """The one ``name`` below ``below``, matching the checksum and the manifest built with it."""
+def _file_with_checksum(key: str, name: str, below: Path) -> Asset:
+    """The one ``name`` below ``below``, matching the checksum built with it."""
 
     found = sorted(below.rglob(name)) if below.is_dir() else []
     if len(found) != 1:
@@ -209,7 +214,16 @@ def _checked_file(
         raise PublishError(
             f"{key}: {name} does not match its {CHECKSUMS_NAME} ({digest[:12]}…)"
         )
-    manifest_path = path.parent / manifest_name
+    return Asset(name, path, len(payload), digest)
+
+
+def _checked_file(
+    key: str, name: str, below: Path, manifest_name: str, expected: dict[str, object]
+) -> tuple[Asset, Path]:
+    """``_file_with_checksum`` that also matches the manifest built with it."""
+
+    asset = _file_with_checksum(key, name, below)
+    manifest_path = asset.path.parent / manifest_name
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -218,13 +232,13 @@ def _checked_file(
         ) from exc
     if not isinstance(manifest, dict):
         raise PublishError(f"{key}: {manifest_name} is not a JSON object")
-    wanted = dict(expected, artifact=name, sha256=digest, size_bytes=len(payload))
+    wanted = dict(expected, artifact=name, sha256=asset.sha256, size_bytes=asset.size)
     wrong = sorted(field for field, value in wanted.items() if manifest.get(field) != value)
     if wrong:
         raise PublishError(
             f"{key}: {manifest_name} disagrees with {name} on {', '.join(wrong)}"
         )
-    return Asset(name, path, len(payload), digest), manifest_path
+    return asset, manifest_path
 
 
 def _manifest_asset(upload_name: str, manifest_path: Path) -> Asset:
@@ -238,7 +252,8 @@ def collect_assets(directory: Path, version: str) -> Collected:
     Each file must be there exactly once, must match the ``SHA256SUMS`` built
     with it, and its manifest must describe that very file.  The manifests
     share their file names, so each is given one of its own.  The combined
-    checksums list the archives, then the installers.
+    checksums list the archives, the installers, then the example projects and
+    the test kit, which have a checksum but no manifest.
     """
 
     directory = Path(directory)
@@ -272,7 +287,11 @@ def collect_assets(directory: Path, version: str) -> Collected:
             )
             installers.append((row, asset, manifest_path))
 
-    lines = [f"{asset.sha256}  {asset.name}" for _row, asset, _path in (*archives, *installers)]
+    test_kit = _file_with_checksum(KIT_ROW, kit_name(version), directory / KIT_ROW)
+    lines = [
+        f"{asset.sha256}  {asset.name}"
+        for asset in (*(asset for _row, asset, _path in (*archives, *installers)), test_kit)
+    ]
     manifests = [
         _manifest_asset(f"EasyQC-{version}-{row.key}.portable-manifest.json", path)
         for row, _asset, path in archives
@@ -283,6 +302,7 @@ def collect_assets(directory: Path, version: str) -> Collected:
     return Collected(
         tuple(asset for _row, asset, _path in archives),
         tuple(asset for _row, asset, _path in installers),
+        test_kit,
         tuple(manifests),
         "\n".join(lines) + "\n",
     )
@@ -324,11 +344,13 @@ def release_notes(
     ]
     lines += [
         "",
+        f"**给测试者**：{collected.test_kit.name}，在真实的电脑上测试这个版本用。",
+        "",
         "核对下载是否完整：`sha256sum --check SHA256SUMS`"
         "（macOS 为 `shasum -a 256 -c SHA256SUMS`）；"
         "只下载了其中一个文件时，核对 `SHA256SUMS` 里对应的那一行。",
         "",
-        "每个文件的 `*.manifest.json` 记录它的校验和、大小和构建它的提交。",
+        "每个安装包和压缩包的 `*.manifest.json` 记录它的校验和、大小和构建它的提交。",
     ]
     return "\n".join([NOTES_START, *lines, NOTES_END]) + "\n"
 
@@ -592,6 +614,7 @@ def publish(
     ordered = (
         *collected.archives,
         *collected.installers,
+        collected.test_kit,
         Asset(CHECKSUMS_NAME, checksums_path, len(payload), _sha256(payload)),
         *collected.manifests,
     )

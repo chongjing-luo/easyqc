@@ -1,0 +1,2 @@
+TEMP_SCENE="${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene"; sed "s/001/${sub}/g; s/rest/${moddir}/g" "${TEMPLATE_SCENE}" > "$TEMP_SCENE" &&
+  wb_view -scene-load-hd "$TEMP_SCENE" 1

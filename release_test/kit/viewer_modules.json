@@ -1,0 +1,427 @@
+[
+ {
+  "name": "freeview_1_volume",
+  "label": "Freeview 1: one image",
+  "program": "freeview",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz",
+   "mac": "freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz",
+   "windows": "wsl.exe -- bash -lic \"freeview -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz\""
+  },
+  "should_show": "one T1 image"
+ },
+ {
+  "name": "freeview_2_surface",
+  "label": "Freeview 2: plus surfaces",
+  "program": "freeview",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz \\\n  -f ${subjects_dir}/${sub}/surf/lh.white \\\n     ${subjects_dir}/${sub}/surf/rh.white \\\n     ${subjects_dir}/${sub}/surf/lh.pial \\\n     ${subjects_dir}/${sub}/surf/rh.pial",
+   "mac": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz \\\n  -f ${subjects_dir}/${sub}/surf/lh.white \\\n     ${subjects_dir}/${sub}/surf/rh.white \\\n     ${subjects_dir}/${sub}/surf/lh.pial \\\n     ${subjects_dir}/${sub}/surf/rh.pial",
+   "windows": "wsl.exe -- bash -lic \"freeview \\\n  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz \\\n  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.pial \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.pial\""
+  },
+  "should_show": "T1 image; all surface outlines yellow"
+ },
+ {
+  "name": "freeview_3_annot",
+  "label": "Freeview 3: plus annot and colours",
+  "program": "freeview",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
+   "mac": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
+   "windows": "wsl.exe -- bash -lic \"freeview \\\n  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white:edgecolor=red \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white:edgecolor=red \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/lh.aparc.annot \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/rh.aparc.annot\""
+  },
+  "should_show": "white surface red, pial surface in the colours of the regions, fixed gray range"
+ },
+ {
+  "name": "freeview_4_window",
+  "label": "Freeview 4: plus mask and window",
+  "program": "freeview",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${subjects_dir}/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
+   "mac": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${subjects_dir}/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
+   "windows": "wsl.exe -- bash -lic \"freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \\\n  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white:edgecolor=red \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white:edgecolor=red \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/lh.aparc.annot \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/rh.aparc.annot\""
+  },
+  "should_show": "four panes, axial large; half-transparent yellow mask; only the cortex in the 3D pane"
+ },
+ {
+  "name": "freeview_5_registration",
+  "label": "Freeview 5: functional on structural image",
+  "program": "freeview",
+  "items": "func",
+  "mode": "direct",
+  "code": {
+   "linux": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red",
+   "mac": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red",
+   "windows": "wsl.exe -- bash -lic \"freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${wsl_data_dir}/CCS_DIR/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \\\n  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white:edgecolor=red \\\n     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white:edgecolor=red\""
+  },
+  "should_show": "functional image half-transparent on the T1 image, red outlines of the white surface"
+ },
+ {
+  "name": "mricrogl_1_image",
+  "label": "MRIcroGL 1: one image",
+  "program": "mricrogl",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${mricrogl_dir}\" \"${bids_dir}/${path2file}/${filename}\"",
+  "should_show": "one T1 image"
+ },
+ {
+  "name": "mricrogl_2_overlay",
+  "label": "MRIcroGL 2: plus mask",
+  "program": "mricrogl",
+  "items": "anat",
+  "mode": "direct",
+  "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.loadimage(\"{subjects_dir}/{sub}/mri/orig/001.mgz\")\ngl.overlayload(\"{subjects_dir}/{sub}/mri/mask.nii.gz\")\ngl.opacity(1, 30)",
+  "should_show": "T1 image with half-transparent mask"
+ },
+ {
+  "name": "mricrogl_3_window",
+  "label": "MRIcroGL 3: plus colours and window",
+  "program": "mricrogl",
+  "items": "anat",
+  "mode": "direct",
+  "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.windowposition(0, 0, 1400, 1000)\ngl.toolformvisible(0)\ngl.scriptformvisible(0)\ngl.loadimage(\"{subjects_dir}/{sub}/mri/orig/001.mgz\")\ngl.minmax(0, 0, 3500)\ngl.overlayload(\"{subjects_dir}/{sub}/mri/mask.nii.gz\")\ngl.colorname(1, \"1red\")\ngl.opacity(1, 30)\ngl.colorbarposition(0)\ngl.orthoviewmm(15, -10, 115)",
+  "should_show": "T1 image with red mask, no tool panel"
+ },
+ {
+  "name": "mricrogl_4_mosaic",
+  "label": "MRIcroGL 4: many slices at once",
+  "program": "mricrogl",
+  "items": "anat",
+  "mode": "direct",
+  "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.windowposition(0, 0, 1400, 1000)\ngl.toolformvisible(0)\ngl.scriptformvisible(0)\ngl.loadimage(\"{subjects_dir}/{sub}/mri/orig/001.mgz\")\ngl.minmax(0, 0, 3500)\ngl.overlayload(\"{subjects_dir}/{sub}/mri/mask.nii.gz\")\ngl.colorname(1, \"1red\")\ngl.opacity(1, 30)\ngl.colorbarposition(0)\ngl.mosaic(\"A 65 80 95 110; 125 140 155 170\")",
+  "should_show": "8 axial slices in two rows"
+ },
+ {
+  "name": "wbview_1_image",
+  "label": "wb_view 1: one image",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${wb_view}\" -style Fusion \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\"",
+  "should_show": "T1 image in standard space"
+ },
+ {
+  "name": "wbview_1_image_plain",
+  "label": "wb_view 1: one image, without -style Fusion",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${wb_view}\" \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\"",
+  "should_show": "T1 image in standard space",
+  "same_picture_as": "wbview_1_image",
+  "only_for_time": true
+ },
+ {
+  "name": "wbview_2_files",
+  "label": "wb_view 2: images and own surfaces, window",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${wb_view}\" -style Fusion -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \\\n  \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\" \\\n  \"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/${moddir}.nii.gz\" \\\n  \"${hcp_dir}/${sub}/MNINonLinear/${sub}.L.white.164k_fs_LR.surf.gii\" \\\n  \"${hcp_dir}/${sub}/MNINonLinear/${sub}.R.white.164k_fs_LR.surf.gii\" \\\n  \"${hcp_dir}/${sub}/MNINonLinear/${sub}.L.pial.164k_fs_LR.surf.gii\" \\\n  \"${hcp_dir}/${sub}/MNINonLinear/${sub}.R.pial.164k_fs_LR.surf.gii\"",
+  "should_show": "images and four surfaces are loaded, not arranged yet"
+ },
+ {
+  "name": "wbview_3_scene",
+  "label": "wb_view 3: saved scene for every entry",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "shell",
+  "code": {
+   "linux": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"\nsed \"s/001/${sub}/g; s/rest/${moddir}/g\" \"${TEMPLATE_SCENE}\" > \"$SCENE\" &&\n  \"${wb_view}\" -style Fusion -scene-load-hd \"$SCENE\" 1",
+   "mac": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"\nsed \"s/001/${sub}/g; s/rest/${moddir}/g\" \"${TEMPLATE_SCENE}\" > \"$SCENE\" &&\n  \"${wb_view}\" -style Fusion -scene-load-hd \"$SCENE\" 1",
+   "windows": "set \"SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"\npowershell -NoProfile -Command \"[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SCENE}') -creplace '001','${sub}' -creplace 'rest','${moddir}'))\" && ^\n\"${wb_view}\" -style Fusion -scene-load-hd \"%SCENE%\" 1"
+  },
+  "should_show": "coloured functional image with outlines of the surfaces",
+  "wait_for": "seconds to read Scene"
+ },
+ {
+  "name": "wbview_3_scene_plain",
+  "label": "wb_view 3: saved scene for every entry, without -style Fusion",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "shell",
+  "code": {
+   "linux": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"\nsed \"s/001/${sub}/g; s/rest/${moddir}/g\" \"${TEMPLATE_SCENE}\" > \"$SCENE\" &&\n  \"${wb_view}\" -scene-load-hd \"$SCENE\" 1",
+   "mac": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"\nsed \"s/001/${sub}/g; s/rest/${moddir}/g\" \"${TEMPLATE_SCENE}\" > \"$SCENE\" &&\n  \"${wb_view}\" -scene-load-hd \"$SCENE\" 1",
+   "windows": "set \"SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene\"\npowershell -NoProfile -Command \"[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SCENE}') -creplace '001','${sub}' -creplace 'rest','${moddir}'))\" && ^\n\"${wb_view}\" -scene-load-hd \"%SCENE%\" 1"
+  },
+  "should_show": "coloured functional image with outlines of the surfaces",
+  "same_picture_as": "wbview_3_scene",
+  "only_for_time": true,
+  "wait_for": "seconds to read Scene"
+ },
+ {
+  "name": "wbview_4_map_scene",
+  "label": "wb_view 4: scene for a surface map",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "shell",
+  "code": {
+   "linux": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene\"\nsed \"s/001_rest01/${easyqcid}/g\" \"${TEMPLATE_SFC}\" > \"$SCENE\" &&\n  \"${wb_view}\" -style Fusion -scene-load-hd \"$SCENE\" 1",
+   "mac": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene\"\nsed \"s/001_rest01/${easyqcid}/g\" \"${TEMPLATE_SFC}\" > \"$SCENE\" &&\n  \"${wb_view}\" -style Fusion -scene-load-hd \"$SCENE\" 1",
+   "windows": "set \"SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene\"\npowershell -NoProfile -Command \"[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SFC}') -creplace '001_rest01','${easyqcid}'))\" && ^\n\"${wb_view}\" -style Fusion -scene-load-hd \"%SCENE%\" 1"
+  },
+  "should_show": "connectivity map on the cortex from four sides",
+  "wait_for": "seconds to read Scene"
+ },
+ {
+  "name": "wbview_4_map_scene_plain",
+  "label": "wb_view 4: scene for a surface map, without -style Fusion",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "shell",
+  "code": {
+   "linux": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene\"\nsed \"s/001_rest01/${easyqcid}/g\" \"${TEMPLATE_SFC}\" > \"$SCENE\" &&\n  \"${wb_view}\" -scene-load-hd \"$SCENE\" 1",
+   "mac": "SCENE=\"${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene\"\nsed \"s/001_rest01/${easyqcid}/g\" \"${TEMPLATE_SFC}\" > \"$SCENE\" &&\n  \"${wb_view}\" -scene-load-hd \"$SCENE\" 1",
+   "windows": "set \"SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene\"\npowershell -NoProfile -Command \"[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SFC}') -creplace '001_rest01','${easyqcid}'))\" && ^\n\"${wb_view}\" -scene-load-hd \"%SCENE%\" 1"
+  },
+  "should_show": "connectivity map on the cortex from four sides",
+  "same_picture_as": "wbview_4_map_scene",
+  "only_for_time": true,
+  "wait_for": "seconds to read Scene"
+ },
+ {
+  "name": "wbview_5_map_files",
+  "label": "wb_view 5: map and standard surfaces, no scene",
+  "program": "wb_view",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${wb_view}\" -style Fusion -no-recent-files-dialog \\\n  \"${surfmodalL}\" \"${surfmodalR}\" \\\n  \"${sfc_dir}/${easyqcid}/wholemaps.dscalar.nii\"",
+  "should_show": "grey cortex; the map appears after On is ticked in the Overlay ToolBox"
+ },
+ {
+  "name": "fsleyes_1_image",
+  "label": "FSLeyes 1: one image",
+  "program": "fsleyes",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "\"${fsleyes}\" \"${bids_dir}/${path2file}/${filename}\"",
+   "mac": "\"${fsleyes}\" \"${bids_dir}/${path2file}/${filename}\"",
+   "windows": "wsl.exe -- bash -lic \"fsleyes ${wsl_data_dir}/BIDS/${path2file}/${filename}\""
+  },
+  "should_show": "one T1 image, rather dark"
+ },
+ {
+  "name": "fsleyes_2_overlay",
+  "label": "FSLeyes 2: plus mask",
+  "program": "fsleyes",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "\"${fsleyes}\" \"${subjects_dir}/${sub}/mri/orig/001.mgz\" \"${subjects_dir}/${sub}/mri/mask.nii.gz\" -cm red -a 30",
+   "mac": "\"${fsleyes}\" \"${subjects_dir}/${sub}/mri/orig/001.mgz\" \"${subjects_dir}/${sub}/mri/mask.nii.gz\" -cm red -a 30",
+   "windows": "wsl.exe -- bash -lic \"fsleyes ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/mask.nii.gz -cm red -a 30\""
+  },
+  "should_show": "T1 image with half-transparent red mask"
+ },
+ {
+  "name": "fsleyes_3_layout",
+  "label": "FSLeyes 3: plus range, outline and layout",
+  "program": "fsleyes",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "\"${fsleyes}\" -s ortho -lo horizontal -hc \\\n  \"${subjects_dir}/${sub}/mri/orig/001.mgz\" -dr 0 3500 \\\n  \"${subjects_dir}/${sub}/mri/mask.nii.gz\" -ot mask -mc 1 0 0 -o -w 3",
+   "mac": "\"${fsleyes}\" -s ortho -lo horizontal -hc \\\n  \"${subjects_dir}/${sub}/mri/orig/001.mgz\" -dr 0 3500 \\\n  \"${subjects_dir}/${sub}/mri/mask.nii.gz\" -ot mask -mc 1 0 0 -o -w 3",
+   "windows": "wsl.exe -- bash -lic \"fsleyes \\\n  ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz -dr 0 3500 \\\n  ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/mask.nii.gz -ot mask -mc 1 0 0 -o -w 3\""
+  },
+  "should_show": "outline of the mask in red, T1 image of normal brightness; Linux and macOS: three slices side by side, no toolbars"
+ },
+ {
+  "name": "itksnap_1_image",
+  "label": "ITK-SNAP 1: one image",
+  "program": "itksnap",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${itksnap}\" -g \"${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz\"",
+  "should_show": "mean functional image"
+ },
+ {
+  "name": "itksnap_2_segmentation",
+  "label": "ITK-SNAP 2: plus segmentation",
+  "program": "itksnap",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${itksnap}\" -g \"${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz\" -s \"${subjects_dir}/${sub}/mri/mask.nii.gz\"",
+  "should_show": "mean functional image with the brain mask as segmentation"
+ },
+ {
+  "name": "itksnap_3_window",
+  "label": "ITK-SNAP 3: plus window and zoom",
+  "program": "itksnap",
+  "items": "func",
+  "mode": "direct",
+  "code": "\"${itksnap}\" --geometry 1400x950+0+0 -z 2 \\\n  -g \"${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz\" \\\n  -s \"${subjects_dir}/${sub}/mri/mask.nii.gz\"",
+  "should_show": "the same, larger"
+ },
+ {
+  "name": "mrview_1_image",
+  "label": "mrview 1: one image",
+  "program": "mrview",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${mrview}\" \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\"",
+  "should_show": "T1 image in standard space"
+ },
+ {
+  "name": "mrview_2_tracts",
+  "label": "mrview 2: plus streamlines",
+  "program": "mrview",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${mrview}\" \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\" \\\n  -tractography.load \"${tracts_dir}/CST.tck\"",
+  "should_show": "T1 slice with cut points of the corticospinal tract"
+ },
+ {
+  "name": "mrview_3_window",
+  "label": "mrview 3: plus views, range and window",
+  "program": "mrview",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${mrview}\" \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\" \\\n  -mode 2 -size 1200,900 -position 0,0 -intensity_range 0,200 -focus 24,-20,20 \\\n  -tractography.load \"${tracts_dir}/CST.tck\" -tractography.slab 10 -tractography.thickness 0.2 \\\n  -tractography.load \"${tracts_dir}/CC.tck\" -tractography.slab 10",
+  "should_show": "three slices; two tracts coloured by direction"
+ },
+ {
+  "name": "surfice_1_surface",
+  "label": "Surf Ice 1: one surface",
+  "program": "surfice",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${surfice}\" \"${hcp_dir}/${sub}/MNINonLinear/${sub}.L.pial.164k_fs_LR.surf.gii\"",
+  "should_show": "left pial surface"
+ },
+ {
+  "name": "surfice_2_tracts",
+  "label": "Surf Ice 2: plus streamlines",
+  "program": "surfice",
+  "items": "anat",
+  "mode": "direct",
+  "code": "SCRIPT {surfice}\nimport gl\ngl.meshload(\"{hcp_dir}/{sub}/MNINonLinear/{sub}.L.pial.164k_fs_LR.surf.gii\")\ngl.trackload(\"{tracts_dir}/AF_left.tck\")\ngl.shaderxray(0.7, 0.6)",
+  "should_show": "arcuate fasciculus seen through the cortex"
+ },
+ {
+  "name": "surfice_3_view",
+  "label": "Surf Ice 3: plus direction and colours",
+  "program": "surfice",
+  "items": "anat",
+  "mode": "direct",
+  "code": "SCRIPT {surfice}\nimport gl\ngl.meshload(\"{hcp_dir}/{sub}/MNINonLinear/{sub}.L.pial.164k_fs_LR.surf.gii\")\ngl.meshcolor(190, 190, 190)\ngl.trackload(\"{tracts_dir}/AF_left.tck\")\ngl.trackprefs(20, 3, 0.5)\ngl.shaderxray(0.5, 0.7)\ngl.azimuthelevation(270, 10)\ngl.backcolor(255, 255, 255)\ngl.orientcubevisible(0)\ngl.scriptformvisible(0)",
+  "should_show": "left side, white background, thicker tract"
+ },
+ {
+  "name": "dsistudio_1_image",
+  "label": "DSI Studio 1: one image",
+  "program": "dsi_studio",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${dsi_studio}\" \"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\"",
+  "should_show": "one T1 image"
+ },
+ {
+  "name": "dsistudio_2_tracts",
+  "label": "DSI Studio 2: image and streamlines",
+  "program": "dsi_studio",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${dsi_studio}\" --action=vis --stay_open=1 \\\n  --source=\"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\" \\\n  --cmd=\"open_tract,${tracts_dir}/CST.tck\"",
+  "should_show": "T1 image with corticospinal tract"
+ },
+ {
+  "name": "dsistudio_3_view",
+  "label": "DSI Studio 3: plus direction and zoom",
+  "program": "dsi_studio",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${dsi_studio}\" --action=vis --stay_open=1 \\\n  --source=\"${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz\" \\\n  --cmd=\"open_tract,${tracts_dir}/CST.tck+set_view,1+set_zoom,1\"",
+  "should_show": "the same with direction and zoom"
+ },
+ {
+  "name": "folder_open",
+  "label": "Open the entry's folder",
+  "program": "opener",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "xdg-open \"${subjects_dir}/${sub}\"",
+   "mac": "open \"${subjects_dir}/${sub}\"",
+   "windows": "explorer \"${subjects_dir}/${sub}\""
+  },
+  "should_show": "the FreeSurfer folder of this participant",
+  "handed_over": true
+ },
+ {
+  "name": "picture_open",
+  "label": "Open a picture",
+  "program": "opener",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "xdg-open \"${pictures_dir}/${easyqcid}.png\"",
+   "mac": "open \"${pictures_dir}/${easyqcid}.png\"",
+   "windows": "explorer \"${pictures_dir}/${easyqcid}.png\""
+  },
+  "should_show": "picture of 10 axial slices",
+  "handed_over": true
+ },
+ {
+  "name": "webpage_1_open",
+  "label": "Web page 1: default browser",
+  "program": "opener",
+  "items": "anat",
+  "mode": "direct",
+  "code": {
+   "linux": "xdg-open \"${reports_dir}/${easyqcid}.html\"",
+   "mac": "open \"${reports_dir}/${easyqcid}.html\"",
+   "windows": "explorer \"${reports_dir}/${easyqcid}.html\""
+  },
+  "should_show": "the report page of this item",
+  "handed_over": true
+ },
+ {
+  "name": "webpage_2_window",
+  "label": "Web page 2: a window of its own",
+  "program": "browser",
+  "items": "anat",
+  "mode": "direct",
+  "code": "\"${browser}\" --new-window \"${reports_dir}/${easyqcid}.html\"",
+  "should_show": "the same in a browser window of its own",
+  "handed_over": true
+ },
+ {
+  "name": "plot_python",
+  "label": "Own code: Python",
+  "program": "python",
+  "items": "func",
+  "mode": "direct",
+  "code": "SCRIPT {python}\nimport matplotlib.pyplot as plt\nimport numpy as np\n\nmc = np.loadtxt(\"${ccs_dir}/${sub}/${moddir}/rest_mc.1D\")\nfig, (top, bottom) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)\ntop.plot(mc[:, :3])\ntop.set(title=\"${easyqcid}\", ylabel=\"rotation (deg)\")\ntop.legend([\"roll\", \"pitch\", \"yaw\"])\nbottom.plot(mc[:, 3:])\nbottom.set(xlabel=\"volume\", ylabel=\"shift (mm)\")\nbottom.legend([\"superior\", \"left\", \"posterior\"])\nplt.show()",
+  "should_show": "head motion curves, rotation above, shift below"
+ },
+ {
+  "name": "plot_matlab",
+  "label": "Own code: MATLAB",
+  "program": "matlab",
+  "items": "func",
+  "mode": "direct",
+  "code": "SCRIPT:matlab matlab\nmc = load('-ascii', '${ccs_dir}/${sub}/${moddir}/rest_mc.1D');\nfigure('Position', [100 100 1000 600]);\nsubplot(2, 1, 1); plot(mc(:, 1:3)); ylabel('rotation (deg)');\ntitle('${easyqcid}', 'Interpreter', 'none'); legend('roll', 'pitch', 'yaw');\nsubplot(2, 1, 2); plot(mc(:, 4:6)); ylabel('shift (mm)'); xlabel('volume');\nlegend('superior', 'left', 'posterior');",
+  "should_show": "the same, drawn with MATLAB"
+ },
+ {
+  "name": "plot_r",
+  "label": "Own code: R",
+  "program": "rscript",
+  "items": "func",
+  "mode": "direct",
+  "code": "SCRIPT:r Rscript\nmc <- as.matrix(read.table(\"${ccs_dir}/${sub}/${moddir}/rest_mc.1D\"))\npar(mfrow = c(2, 1), mar = c(4, 4, 2, 1))\nmatplot(mc[, 1:3], type = \"l\", lty = 1, main = \"${easyqcid}\", xlab = \"\", ylab = \"rotation (deg)\")\nlegend(\"bottomleft\", c(\"roll\", \"pitch\", \"yaw\"), col = 1:3, lty = 1, bty = \"n\")\nmatplot(mc[, 4:6], type = \"l\", lty = 1, xlab = \"volume\", ylab = \"shift (mm)\")\nlegend(\"bottomleft\", c(\"superior\", \"left\", \"posterior\"), col = 1:3, lty = 1, bty = \"n\")",
+  "should_show": "the same, drawn with R"
+ }
+]

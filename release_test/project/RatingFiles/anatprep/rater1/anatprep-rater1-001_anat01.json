@@ -1,0 +1,114 @@
+{
+    "name": "anatprep",
+    "label": "anatprep",
+    "rater": "rater1",
+    "easyqcid": "001_anat01",
+    "watch_mode": false,
+    "tags": {
+        "1": {
+            "label": "needreview",
+            "value": false
+        },
+        "2": {
+            "label": "prepfailed",
+            "value": false
+        }
+    },
+    "scores": {
+        "1": {
+            "label": "headmotion",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "3"
+        },
+        "2": {
+            "label": "skullstrip",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "3"
+        },
+        "3": {
+            "label": "fsrecon",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "3"
+        }
+    },
+    "code": null,
+    "interper": "direct",
+    "control": true,
+    "select_filter": null,
+    "qc_filter": {
+        "schema_version": 1,
+        "group_join": "all",
+        "groups": [
+            {
+                "group_id": "group-2",
+                "join": "all",
+                "conditions": [
+                    {
+                        "column": "moddir",
+                        "operator": "startswith",
+                        "value": "anat",
+                        "condition_id": "filter-2",
+                        "enabled": true
+                    }
+                ]
+            }
+        ]
+    },
+    "showing": true,
+    "code_exe": null,
+    "time": "2026-12-24 21:06:45",
+    "notes": null,
+    "button": {},
+    "commands": {
+        "1": {
+            "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.windowposition(0,0,1400,1000)\ngl.loadimage(\"{bids_dir}/${path2file}/${filename}\")\ngl.opacity(1,30)",
+            "interper": "direct"
+        },
+        "2": {
+            "code": "freeview --layout 4 --viewsize 900 800 \\\n  -viewport axial \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:opacity=1:grayscale=0,3500  \\\n   {subjects_dir}/{sub}/mri/mask.nii.gz:colormap=jet:opacity=0.3 \\\n  -zoom 1.5 \\\n  -f ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red:annot=${subjects_dir}/${sub}/label/rh.aparc.annot \\\n  --hide-3d-slices",
+            "interper": "shell"
+        }
+    },
+    "easyqc_version": "1.4.0",
+    "schema_version": 3,
+    "history": [
+        {
+            "id": "67748320",
+            "enter": "2026-12-24 21:06:35",
+            "leave": "2026-12-24 21:06:50",
+            "saves": [
+                {
+                    "time": "2026-12-24 21:06:45",
+                    "changes": [
+                        {
+                            "field": "scores.1",
+                            "label": "headmotion",
+                            "from": null,
+                            "to": "3"
+                        },
+                        {
+                            "field": "scores.2",
+                            "label": "skullstrip",
+                            "from": null,
+                            "to": "3"
+                        },
+                        {
+                            "field": "scores.3",
+                            "label": "fsrecon",
+                            "from": null,
+                            "to": "3"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "cea9175b",
+            "enter": "2026-12-24 21:13:08",
+            "leave": "2026-12-24 21:13:10"
+        }
+    ]
+}

@@ -1,0 +1,10 @@
+freeview --layout 4 --viewsize 900 800 \
+  -viewport axial \
+  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:opacity=1:grayscale=0,3500  \
+   {subjects_dir}/{sub}/mri/mask.nii.gz:colormap=jet:opacity=0.3 \
+  -zoom 1.5 \
+  -f ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \
+     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot \
+     ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \
+     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red:annot=${subjects_dir}/${sub}/label/rh.aparc.annot \
+  --hide-3d-slices

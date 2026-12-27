@@ -1,0 +1,11 @@
+easyqcid,sub,task,suffix,ext,mod,path2file,filename,subses,ses,moddir,run,fsrecon_dir,relpath2ccs
+001_anat01,001,,T1w,nii.gz,anat,sub-001/anat,sub-001_T1w.nii.gz,001,01,anat,01,001,001/anat/T1.nii.gz
+001_rest01,001,rest,bold,nii.gz,func,sub-001/func,sub-001_task-rest_bold.nii.gz,001,01,rest,01,,001/rest/rest.nii.gz
+002_anat01,002,,T1w,nii.gz,anat,sub-002/anat,sub-002_T1w.nii.gz,002,01,anat,01,002,002/anat/T1.nii.gz
+002_rest01,002,rest,bold,nii.gz,func,sub-002/func,sub-002_task-rest_bold.nii.gz,002,01,rest,01,,002/rest/rest.nii.gz
+003_anat01,003,,T1w,nii.gz,anat,sub-003/anat,sub-003_T1w.nii.gz,003,01,anat,01,003,003/anat/T1.nii.gz
+003_rest01,003,rest,bold,nii.gz,func,sub-003/func,sub-003_task-rest_bold.nii.gz,003,01,rest,01,,003/rest/rest.nii.gz
+004_anat01,004,,T1w,nii.gz,anat,sub-004/anat,sub-004_T1w.nii.gz,004,01,anat,01,004,004/anat/T1.nii.gz
+004_rest01,004,rest,bold,nii.gz,func,sub-004/func,sub-004_task-rest_bold.nii.gz,004,01,rest,01,,004/rest/rest.nii.gz
+005_anat01,005,,T1w,nii.gz,anat,sub-005/anat,sub-005_T1w.nii.gz,005,01,anat,01,005,005/anat/T1.nii.gz
+005_rest01,005,rest,bold,nii.gz,func,sub-005/func,sub-005_task-rest_bold.nii.gz,005,01,rest,01,,005/rest/rest.nii.gz

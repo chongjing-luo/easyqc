@@ -38,7 +38,10 @@ MANIFEST_NAMES = (
     [f"EasyQC-{VERSION}-{row.key}.portable-manifest.json" for row in publisher.ARCHIVE_ROWS]
     + [f"EasyQC-{VERSION}-{row.key}.manifest.json" for row in publisher.INSTALLER_ROWS]
 )
-EVERYTHING = [*PORTABLE_NAMES.values(), *NAMES.values(), "SHA256SUMS", *MANIFEST_NAMES]
+KIT_NAME = f"EasyQC-{VERSION}-test-kit.zip"
+EVERYTHING = [
+    *PORTABLE_NAMES.values(), *NAMES.values(), KIT_NAME, "SHA256SUMS", *MANIFEST_NAMES,
+]
 
 
 def _payload(key: str) -> bytes:
@@ -110,6 +113,12 @@ def _write_release_tree(
                 "target": row.target, "version": version,
             },
         )
+    # One row also makes the test kit.
+    kit = root / "release" / publisher.KIT_ROW / f"EasyQC-{version}-{publisher.KIT_ROW}-1" / "kit"
+    kit.mkdir(parents=True, exist_ok=True)
+    (kit / KIT_NAME).write_bytes(_payload(KIT_NAME))
+    digest = hashlib.sha256(_payload(KIT_NAME)).hexdigest()
+    (kit / "SHA256SUMS").write_text(f"{digest}  {KIT_NAME}\n", encoding="utf-8")
     return root / "release"
 
 
@@ -371,7 +380,8 @@ def test_every_file_is_checked_against_the_checksum_and_manifest_built_with_it(t
 
     assert [asset.name for asset in collected.archives] == list(PORTABLE_NAMES.values())
     assert [asset.name for asset in collected.installers] == list(NAMES.values())
-    built = (*collected.archives, *collected.installers)
+    assert collected.test_kit.name == KIT_NAME
+    built = (*collected.archives, *collected.installers, collected.test_kit)
     assert collected.checksums == "".join(f"{asset.sha256}  {asset.name}\n" for asset in built)
     for asset in built:
         assert hashlib.sha256(asset.path.read_bytes()).hexdigest() == asset.sha256
@@ -401,6 +411,17 @@ def test_a_download_that_no_longer_matches_its_checksum_stops_the_publish(tmp_pa
     directory = _write_release_tree(tmp_path, corrupt="linux-x86_64-ubuntu-22.04")
 
     with pytest.raises(publisher.PublishError, match=r"linux-x86_64-ubuntu-22\.04.*\.zip.*SHA256SUMS"):
+        publisher.collect_assets(directory, VERSION)
+
+
+def test_a_test_kit_that_is_missing_or_damaged_stops_the_publish(tmp_path: Path) -> None:
+    directory = _write_release_tree(tmp_path)
+    kit = next(directory.rglob(KIT_NAME))
+    kit.write_bytes(b"damaged")
+    with pytest.raises(publisher.PublishError, match="test-kit.*SHA256SUMS"):
+        publisher.collect_assets(directory, VERSION)
+    kit.unlink()
+    with pytest.raises(publisher.PublishError, match="expected one .*test-kit"):
         publisher.collect_assets(directory, VERSION)
 
 

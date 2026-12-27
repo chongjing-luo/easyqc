@@ -1,0 +1,16 @@
+module,easyqcid,scores,tag,note
+anatprep,001_anat01,3 3 3,,
+anatprep,002_anat01,2 3 2,,
+anatprep,003_anat01,1 2 2,needreview,Ringing in the frontal lobe
+anatprep,004_anat01,3 1 3,needreview,
+anatprep,005_anat01,2 2 2,,
+coregistrationHCP,001_rest01,3,,
+coregistrationHCP,002_rest01,3,,
+coregistrationHCP,003_rest01,2,needreview,Slight offset near the temporal pole
+coregistrationHCP,004_rest01,2,,
+coregistrationHCP,005_rest01,1,needreview,
+checkSFC,001_rest01,3,,
+checkSFC,002_rest01,2,,
+checkSFC,003_rest01,3,needreview,Interrupted in the precuneus
+checkSFC,004_rest01,2,,
+checkSFC,005_rest01,2,,

@@ -1,6 +1,6 @@
 # 开发
 
-提交、分支和发布的规则在 [CONTRIBUTING.md](../.github/CONTRIBUTING.md)，打包在 [packaging/README.md](../packaging/README.md)。
+提交、分支和发布的规则在 [CONTRIBUTING.md](../.github/CONTRIBUTING.md)，打包在 [packaging/README.md](../packaging/README.md)，发布前在三个系统的真实电脑上测试在 [release_test/README.md](../release_test/README.md)。
 
 ## 源码布局
 
@@ -14,6 +14,7 @@ easyqc/
 ├── utils/              文件、校验、日志等工具
 ├── docs/manual/        用户手册，也是软件里“说明文档”窗口的内容
 ├── packaging/          打包
+├── release_test/       发布测试：测试包、结果对照，和生成示例项目的脚本
 ├── scripts/            维护用的小工具
 ├── tests/              pytest
 └── userdata/           运行后才有：项目列表、模板和设置，git 忽略
@@ -33,6 +34,14 @@ python scripts/run_test_matrix.py          # 完整测试：不依赖界面的�
 python -m pytest tests/test_core/          # 只跑一部分
 ```
 
+测试分三层，越往下越慢，也越接近用户：
+
+| 层 | 在哪里跑 | 测什么 | 什么时候 |
+|---|---|---|---|
+| `tests/` | 本机，和 Pull Request 上的四个平台 | 逻辑、界面、打包脚本；没有看图软件 | 每次提交 |
+| 安装包工作流 | GitHub，三个系统 | 能构建、安装、启动、卸载 | 发布前；改了打包时 |
+| `release_test/` | 真实的 Linux、Mac、Windows 电脑 | 用发布包走完文章的案例，打开说明书的每条命令，记时间、截图 | 发布前 |
+
 ## 几个约定
 
 - **数据**：只用 JSON 和 CSV，先写临时文件再替换。评分文件是事实，结果表每次重建。文件格式见用户手册 [9.5、9.6 节](manual/zh-CN/09-mechanisms.md)。
@@ -49,6 +58,8 @@ python -m pytest tests/test_core/          # 只跑一部分
 - 一种语言一个文件夹：`docs/manual/en/`、`docs/manual/zh-CN/`，同一章的文件名相同。文件夹里的 `README.md` 是目录，也是窗口左侧的导航：每个二级标题一组，以链接开头的列表项是一页。
 - 第 1 章就是根目录的 README：英文 `README.md`（GitHub 首页），中文 `README.zh-CN.md`。
 - EasyQC 自己的截图两种语言各一份，放在各自的 `images/`，文件名相同；看图软件的截图共用 `docs/manual/images/`。
+- **看图软件的命令先改 `release_test/kit/viewer_modules.json`**，再放进两种语言的第 6 章；测试逐字比较。这样说明书、示例项目和发布测试用的总是同一条。
+- 看图软件的截图每种打开方式一张，不按系统重复。
 - **先改中文，再改英文。** 测试会核对两种语言的章节编号、图片和命令是否一致；界面上的名称照抄软件英文界面的原文。
 - 部分用“一、二、三”编号，章从 1 起连续，节是“章.节”，文件名以两位章号开头。根目录的 README 不编号，窗口给它补上第 1 章的编号。测试会检查断号和失效的链接。
 - 加一章：两个文件夹里各写一份，在两个目录里各加一行。

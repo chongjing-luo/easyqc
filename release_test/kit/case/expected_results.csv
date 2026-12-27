@@ -1,0 +1,11 @@
+easyqcid,sub,mod,moddir,anatprep.rater1.score1,anatprep.rater1.score2,anatprep.rater1.score3,coregistrationHCP.rater1.score1,checkSFC.rater1.score1,headmotion,skullstrip,fsrecon,passQC
+001_anat01,001,anat,anat,3,3,3,,,,,,
+001_rest01,001,func,rest,,,,3,3,3,3,3,True
+002_anat01,002,anat,anat,2,3,2,,,,,,
+002_rest01,002,func,rest,,,,3,2,2,3,2,True
+003_anat01,003,anat,anat,1,2,2,,,,,,
+003_rest01,003,func,rest,,,,2,3,1,2,2,False
+004_anat01,004,anat,anat,3,1,3,,,,,,
+004_rest01,004,func,rest,,,,2,2,3,1,3,False
+005_anat01,005,anat,anat,2,2,2,,,,,,
+005_rest01,005,func,rest,,,,1,2,2,2,2,False
