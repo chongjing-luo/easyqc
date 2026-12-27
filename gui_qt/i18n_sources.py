@@ -401,8 +401,6 @@ EXACT: dict[str, str] = {
     '质控模块菜单包含重复模块': 'The QC module menu has duplicate modules',
     # models/qc_row_context.py
     '质控记录菜单包含重复记录': 'The QC record menu has duplicate records',
-    # models/subject_table.py
-    "受试者表的 'easyqcid' 列为空,无法用作 join key": "The 'easyqcid' column of the subject table is empty and cannot be used as a join key",
     # gui_qt/command_output_panel.py
     '运行中 0': 'Running 0',
     # gui_qt/command_output_panel.py
@@ -615,10 +613,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('列名不能包含点号「.」（与评分结果列 模块.评分者.字段 命名冲突）: {new_name}', 'Column names cannot contain a dot "." (it clashes with rating result columns named module.rater.field): {new_name}'),
     # core/configuration_service.py
     ('列名不能包含点号「.」（与评分结果列 模块.评分者.字段 命名冲突）: {column}', 'Column names cannot contain a dot "." (it clashes with rating result columns named module.rater.field): {column}'),
-    # core/shorthand_filter.py
-    ("derive 表达式必须含 '='(格式: 新列名 = 表达式): {der}", "A derive expression must contain '=' (format: new_column = expression): {der}"),
-    # core/shorthand_filter.py
-    ("rename 表达式必须含 '->'(格式: 旧名 -> 新名): {pair}", "A rename expression must contain '->' (format: old_name -> new_name): {pair}"),
     # gui_qt/qc_list_import_page.py
     ('将从当前导入草稿删除 {count} 个列：{names_list}。\n现有评分记录不会被删除。是否继续？', 'Delete {count} columns from the current import draft: {names_list}.\nExisting rating records will be retained. Continue?'),
     # core/journal_service.py
@@ -635,8 +629,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('质控名单包含 case-only easyqcid 冲突: {sorted}', 'The QC list has easyqcid values that differ only in letter case: {sorted}'),
     # core/rating_service.py
     ('Master QC list 包含重复 easyqcid: {offenders}', 'The master QC list has duplicate easyqcid values: {offenders}'),
-    # models/subject_table.py
-    ('受试者表包含 case-only easyqcid 冲突: {sorted}', 'The subject table has easyqcid values that differ only in letter case: {sorted}'),
     # core/project_service.py
     ('项目目录必须包含唯一的 settings_*.json: {output_dir}', 'The project folder must contain exactly one settings_*.json: {output_dir}'),
     # core/configuration_service.py
@@ -651,10 +643,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('项目设置必须使用 schema_version 3: {settings_path}', 'Project settings must use schema_version 3: {settings_path}'),
     # core/journal_service.py
     ('工作日志文件已损坏，未做任何修改: {path}（第 {lineno} 行: {detail}）', 'The journal file is damaged and was not changed: {path} (line {lineno}: {detail})'),
-    # models/subject_table.py
-    ("受试者表缺少必需列 'easyqcid';现有列: {list}", "The subject table has no required column 'easyqcid'; existing columns: {list}"),
-    # models/subject_table.py
-    ('受试者表第 {row} 行 easyqcid 必须是字符串: {value}', 'Row {row} of the subject table: easyqcid must be a string: {value}'),
     # gui_qt/qc_list_import_page.py
     ('将使用导入草稿替换现有质控总名单（{count} 行 → {count2} 行）。', 'The import draft will replace the current master QC list ({count} rows → {count2} rows).'),
     # core/formula_engine.py
@@ -671,8 +659,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('Master QC list 包含重复列名: {duplicates}', 'The master QC list has duplicate column names: {duplicates}'),
     # core/table_view_service.py
     ("列 '{name}' 需要 true/false，收到: {value}", "Column '{name}' needs true/false, got: {value}"),
-    # models/subject_table.py
-    ('受试者表第 {row} 行 easyqcid 不合法: {value}', 'Row {row} of the subject table: invalid easyqcid: {value}'),
     # gui_qt/derived_column_dialog.py
     ('列已存在: {name}(勾选“覆盖同名列”可重新计算)', 'Column already exists: {name} (tick "Overwrite column of the same name" to recalculate it)'),
     # core/configuration_service.py
@@ -745,8 +731,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ("列 '{column}' ({value}) 不支持筛选操作符 '{operator}'", "Column '{column}' ({value}) does not support the filter operator '{operator}'"),
     # core/template_service.py
     ('代码中的函数名是 {name}，与保存的名称不一致', 'The function name in the code is {name}, which differs from the saved name'),
-    # models/subject_table.py
-    ('受试者表包含重复 easyqcid: {duplicates}', 'The subject table has duplicate easyqcid values: {duplicates}'),
     # core/journal_service.py
     ('工作日志{msg_label}的 module 必须是文本', 'The module of journal {msg_label} must be text'),
     ('工作日志{msg_label}的 easyqc 必须是文本', 'The easyqc field of journal {msg_label} must be text'),
@@ -801,10 +785,6 @@ PATTERNS: tuple[tuple[str, str], ...] = (
     ('工作日志{msg_label}的 time 无效: {values}', 'Journal {msg_label} has an invalid time: {values}'),
     # core/rating_service.py
     ('{msg_source} easyqcid 必须是标量', '{msg_source}: easyqcid must be a single value'),
-    # core/shorthand_filter.py
-    ('derive 表达式不完整: {der}', 'Incomplete derive expression: {der}'),
-    # core/shorthand_filter.py
-    ('rename 表达式不完整: {pair}', 'Incomplete rename expression: {pair}'),
     # core/table_view_service.py
     ("筛选列 '{name}' 的值列表不能为空", "The value list of filter column '{name}' cannot be empty"),
     # core/code_executor.py
