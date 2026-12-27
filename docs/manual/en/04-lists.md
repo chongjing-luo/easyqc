@@ -100,7 +100,7 @@ echo easyqcid,sub
 ls {ccs_dir} | while read s; do echo "${s}_anat01,$s"; done
 ```
 
-On Windows this language is called **Batch (cmd)**. You write it like a `.bat` file, with as many lines as you need: `%ccs_dir%` for environment variables, `for %%i` for loops:
+On Windows this language is called **Batch (cmd)**. You write it like a `.bat` file, with as many lines as you need: `{ccs_dir}` or `${ccs_dir}` for constants, `%ccs_dir%` for environment variables, `for %%i` for loops:
 
 ```bat
 echo easyqcid,sub

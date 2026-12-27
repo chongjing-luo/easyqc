@@ -82,7 +82,7 @@ Install your [image viewers](docs/manual/en/11-install.md#111-programs-for-viewi
 
 The whole manual uses one example: T1 and resting-state images of five subjects from the ISYB dataset, with the [results](docs/manual/en/10-worked-example.md#101-what-is-in-the-example-data) of FreeSurfer, CCS and the HCP pipelines and a [finished project](docs/manual/en/10-worked-example.md#1010-compare-with-the-finished-project-isyb).
 
-**Download:** [EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest) (about 870 MB). Unpack it, choose “Import project” in EasyQC and select the folder `easyqc_ISYB_linux`; no path has to be changed. You need EasyQC 1.5.0 or later. The project has four modules:
+**Download:** [EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest) (about 870 MB). Unpack it, choose “Import project” in EasyQC and select the folder for your system: `easyqc_ISYB_linux`, `easyqc_ISYB_mac` or `easyqc_ISYB_windows`. The paths of the data need no change. You need EasyQC 1.5.0 or later. The project has four modules:
 
 | Module | What is checked | Viewed in |
 |---|---|---|

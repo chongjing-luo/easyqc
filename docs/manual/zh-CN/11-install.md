@@ -154,4 +154,4 @@ easyqc ISYB anatprep rater1 001_anat01        # 安装包
 
 **卸载**：Ubuntu 用 `sudo apt remove easyqc`；Windows 在“设置 › 应用 › 已安装的应用”中卸载；macOS 把 `EasyQC.app` 移到废纸篓；压缩包删掉解压出来的文件夹。项目文件夹都会保留。
 
-> 安装、启动和卸载在 Ubuntu 22.04、Windows Server 2022 和 macOS 15 的自动构建中逐版检查。Windows 和 macOS 上的数据目录位置按 Qt 的规则写出，未在实机上核对。
+> 安装、启动和卸载在 Ubuntu 22.04、Windows Server 2022 和 macOS 15 的自动构建中逐版检查。1.5.0 另在 Windows 10 22H2 和 macOS 15.5 的真实电脑上，从新建项目到导出结果完整测过。Windows 和 macOS 上的数据目录位置按 Qt 的规则写出，未在实机上核对。

@@ -60,6 +60,9 @@ Look for what you see, and find the reason and what to do.
 | A batch file opens a folder, but a failure is reported | `explorer` always returns 1, and the batch file passes it on | Choose “Direct” instead |
 | wb_view needs seven or eight seconds to show its window | The style that comes with Workbench is slow (seen with 2.2.1) | Add `-style Fusion` to the command ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)) |
 | mrview ends at once, and Run output says `HOME environment variable is not set` | Windows has no variable `HOME` | Under “Settings › Environment variables”, write `set "HOME=%USERPROFILE%"` as code; if mrview was installed with MSYS2, add the line `set "PATH=C:\msys64\ucrt64\bin;%PATH%"` with your own folder |
+| `explorer` asks which program to use for a picture or web page | This kind of file has no default program yet | Double-click such a file in its folder, choose the program and always use it ([section 6.9](06-viewers.md#69-folders-pictures-and-web-pages)) |
+| The window of FSLeyes in WSL is black | FSLeyes 1.20.2 does this with `-s ortho` | Leave out `-s ortho -lo horizontal -hc` ([section 6.6](06-viewers.md#66-fsleyes)) |
+| Chinese or other non-English text in a temporary MATLAB script is garbled, or a path with such text is not found | R2019b and earlier read code in the encoding of the system | Use R2020a or newer, or a path in English letters |
 | The window of Surf Ice is black | Some integrated graphics chips cannot draw it, mostly on computers with two graphics cards | Add `surfice.exe` under “Graphics settings” of Windows and choose “High performance” |
 
 ### On macOS
@@ -71,6 +74,8 @@ Look for what you see, and find the reason and what to do.
 | The rating buttons are gray | The module has no rater, or “Read only” is checked |
 | More and more MRIcroGL windows as you go on | Write the program inside the `.app` instead of `open -a` |
 | Freeview does not open and its icon keeps bouncing in the Dock | It crashed because the pointer was on the second screen when it started ([section 6.2](06-viewers.md#62-freeview)). Move the pointer to the main screen and double-click the item again. The icon that is left goes away after a while; if it does not, log out once |
+| wb_view opens a scene and shows only a small window named Scenes | It is reading the scene. Wait 9 to 12 seconds; the small window closes by itself ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)) |
+| mrview sometimes shows no window although it counts as running | It waits for an old lock that was left in the system; EasyQC has no part in it. Restart the computer |
 | The number beside “Running” stays the same after you close a window | On macOS, closing a window does not end the program; click that number and end it there |
 | `DYLD_LIBRARY_PATH` has no effect | The system removes it from what programs such as `/bin/sh` receive; set it in the script that starts the program |
 

@@ -154,4 +154,4 @@ Installers and archives use a separate folder `native-<version>` for every versi
 
 **Uninstall**: on Ubuntu run `sudo apt remove easyqc`; on Windows use “Settings › Apps › Installed apps”; on macOS move `EasyQC.app` to the Trash; for an archive, delete the unpacked folder. Your project folders stay in every case.
 
-> Installing, starting and uninstalling are checked for every version in automatic builds on Ubuntu 22.04, Windows Server 2022 and macOS 15. The data folders on Windows and macOS follow the rules of Qt and were not checked on real computers.
+> Installing, starting and uninstalling are checked for every version in automatic builds on Ubuntu 22.04, Windows Server 2022 and macOS 15. Version 1.5.0 was also tested on real computers with Windows 10 22H2 and macOS 15.5, from a new project to the exported results. The data folders on Windows and macOS follow the rules of Qt and were not checked on real computers.

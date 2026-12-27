@@ -82,7 +82,7 @@ cd easyqc
 
 手册全书用同一份示例：ISYB 数据集中五名被试的 T1 像和静息态功能像，带着 FreeSurfer、CCS 和 HCP 流程的[处理结果](docs/manual/zh-CN/10-worked-example.md#101-示例数据里有什么)，还有用它[配好的项目](docs/manual/zh-CN/10-worked-example.md#1010-对照配好的项目-isyb)。
 
-**下载**：[EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)（约 870 MB）。解压后在 EasyQC 里点“导入项目”，选其中的 `easyqc_ISYB_linux`，路径不用改。需要 EasyQC 1.5.0 或更新的版本。项目里有四个模块：
+**下载**：[EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest)（约 870 MB）。解压后在 EasyQC 里点“导入项目”，选自己系统的文件夹：`easyqc_ISYB_linux`、`easyqc_ISYB_mac` 或 `easyqc_ISYB_windows`，数据的路径不用改。需要 EasyQC 1.5.0 或更新的版本。项目里有四个模块：
 
 | 模块 | 检查什么 | 用什么看 |
 |---|---|---|

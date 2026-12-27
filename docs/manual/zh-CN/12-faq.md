@@ -60,6 +60,9 @@
 | 用批处理打开文件夹，成功了却显示失败 | `explorer` 不论成败都返回 1，批处理照原样交回 | 执行方式改成“直接执行” |
 | wb_view 每次都要七八秒才出窗口 | Workbench 自带的界面风格很慢（2.2.1 上见过） | 命令里加 `-style Fusion`（[6.5 节](06-viewers.md#65-connectome-workbenchwb_view)） |
 | mrview 一打开就退出，“运行输出”写着 `HOME environment variable is not set` | Windows 没有 `HOME` 这个变量 | 在“设置 › 环境变量”的代码里写 `set "HOME=%USERPROFILE%"`；mrview 是用 MSYS2 装的，再写一行 `set "PATH=C:\msys64\ucrt64\bin;%PATH%"`，换成你的位置 |
+| 用 `explorer` 打开图片或网页，弹出“你要如何打开这个文件？” | 这种文件还没有默认程序 | 在文件夹里双击一个，选好程序，勾选“始终使用”（[6.9 节](06-viewers.md#69-文件夹图片和网页)） |
+| WSL 里的 FSLeyes 窗口是黑的 | FSLeyes 1.20.2 加了 `-s ortho` 时会这样 | 去掉 `-s ortho -lo horizontal -hc`（[6.6 节](06-viewers.md#66-fsleyes)） |
+| MATLAB 临时脚本里的中文变成乱码，或找不到中文路径 | R2019b 及更早的版本按系统编码读代码 | 换 R2020a 或更新的版本，或把路径改成英文 |
 | Surf Ice 的窗口全黑 | 有的核显画不出来；电脑有两块显卡时多见 | 在 Windows 的“图形设置”里添加 `surfice.exe`，选“高性能” |
 
 ### macOS 上
@@ -71,6 +74,8 @@
 | 评分按钮是灰的 | 模块没有质控员，或勾选了“只读” |
 | 换条目后 MRIcroGL 的窗口越来越多 | 命令写 `.app` 里面的程序，不要用 `open -a` |
 | Freeview 打不开，程序坞里的图标一直跳 | 它启动时鼠标在副屏上，自己崩溃了（[6.2 节](06-viewers.md#62-freeview)）。把鼠标移到主屏，再双击这一条；留下的图标过一阵会消失，一直不消失就注销一次 |
+| wb_view 打开场景时，先只有一个 Scenes 小窗口 | 正在读场景，等 9–12 秒，它会自己关掉（[6.5 节](06-viewers.md#65-connectome-workbenchwb_view)） |
+| mrview 有时不出窗口，“运行中”里却一直有它 | 它在等系统里留下的一个旧的锁，和 EasyQC 无关。重启电脑就好 |
 | 关掉软件窗口后“运行中”的数字不减 | macOS 上关窗口不等于退出程序；点“运行中 N”结束它 |
 | 设置了 `DYLD_LIBRARY_PATH` 但不起作用 | 系统会把它从传给 `/bin/sh` 等程序的变量里删掉；在启动软件的脚本里设置 |
 

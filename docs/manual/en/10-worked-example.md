@@ -2,7 +2,7 @@
 
 This chapter goes through the whole process with the ISYB example data. It starts from the images and processing results of five subjects, checks structural images, registration and functional connectivity, and ends with a table that says which data can be used. Every step tells you what to enter, what you should see and why. With your own data the steps are the same.
 
-You will create a new project called `demo`. The finished project `easyqc_ISYB_linux` uses the same data and the same modules, so you can compare them at the end ([section 10.10](#1010-compare-with-the-finished-project-isyb)).
+You will create a new project called `demo`. The finished project `ISYB` in the data uses the same data and the same modules, so you can compare them at the end ([section 10.10](#1010-compare-with-the-finished-project-isyb)).
 
 ## 10.1 What is in the example data
 
@@ -10,7 +10,9 @@ Five subjects (`001`–`005`) with one scan each: a T1 image and a resting-state
 
 ```text
 /data/ISYB/
-├── easyqc_ISYB_linux/   the finished EasyQC project
+├── easyqc_ISYB_linux/ …_mac/ …_windows/          the finished EasyQC project, one for each system
+├── easyqc_viewers_linux/ …_mac/ …_windows/       every command of chapter 6 as a module
+├── viewer_examples/     streamlines, pictures and web pages for chapter 6
 ├── BIDS/                raw data
 │   └── sub-001/
 │       ├── anat/sub-001_T1w.nii.gz
@@ -47,7 +49,7 @@ sha256sum --check EasyQC-ISYB.zip.sha256    # OK means complete; on macOS: shasu
 unzip EasyQC-ISYB.zip                       # gives /data/ISYB
 ```
 
-The [repository of the data](https://github.com/chongjing-luo/easyqc-isyb) holds only the description, the project and the code; the images are in the zip file. The data has its own version numbers, which are not those of EasyQC, and the download page says what changed in each version. When you write a paper, note which version you used.
+The [repository of the data](https://github.com/chongjing-luo/easyqc-isyb) holds only the description, the projects and the code; the images are in the zip file. The data has its own version numbers, which are not those of EasyQC, and the download page says what changed in each version. When you write a paper, note which version you used. This documentation needs version 1.1.0 or later of the data; 1.0.0 has only the project for Linux, and neither `easyqc_viewers_…` nor `viewer_examples`.
 
 In the following, the data is in `/data/ISYB`. If yours is elsewhere, create the project there as well; nothing else changes.
 
@@ -67,6 +69,7 @@ Without these programs you can still do every step, only without seeing the imag
 |---|---|---|
 | Images and results | Five subjects of the public dataset [ISYB](https://doi.org/10.11922/sciencedb.00740); faces removed, subjects renumbered | Follow the terms of ISYB and cite the paper below |
 | `surfmodels/` | S1200 group-average surfaces of the Human Connectome Project (HCP) | Follow the HCP open access terms; papers must acknowledge the HCP |
+| `viewer_examples/tracts/` | Streamlines of the [HCP1065 atlas](https://doi.org/10.1038/s41467-022-32595-4), in another format | CC BY-SA 4.0: name the source, pass them on under the same licence |
 | `scripts/` | Partly from [CCS](https://github.com/zuoxinian/CCS), modified | GPL version 2; EasyQC does not need this code |
 
 > Gao, P., Dong, H.-M., Liu, S.-M., et al. (2022). A Chinese multi-modal neuroimaging data release for increasing diversity of human brain mapping. *Scientific Data*, 9, 286. https://doi.org/10.1038/s41597-022-01413-3
@@ -303,14 +306,17 @@ With many items, divide them at random among several people with “New column �
 
 ## 10.10 Compare with the finished project ISYB
 
-The finished project comes with the example data, in the folder `easyqc_ISYB_linux`. It is the same for Linux and macOS and needs EasyQC 1.5.0 or later. On the page “Project management” choose “Import project”, select this folder, and choose “Open project”.
+The example data has a finished project for each system: `easyqc_ISYB_linux`, `easyqc_ISYB_mac` and `easyqc_ISYB_windows`. The list, the modules and the rating items are the same; only the commands and the locations of the programs differ.
+
+Next to them, also one for each system, is `easyqc_viewers_…`, in which every command of [chapter 6](06-viewers.md) is a module that you can try.
+
+On the page “Project management” choose “Import project”, select the folder for your system, and choose “Open project”.
 
 - The paths of the data start from the folder of the project, so nothing has to be changed. Keep the project beside the data.
-- MRIcroGL is expected at `/opt/MRIcroGL/MRIcroGL`. If it is elsewhere, change the constant `mricrogl_dir`, on macOS to `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`.
-- `freeview` and `wb_view` must run in a terminal; if they do not, see [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment).
+- On the Constants page, check where the programs are ([section 6.1](06-viewers.md#set-the-constants-first)): `mricrogl_dir`, and on Windows also `wb_view` and `wsl_data_dir`.
+- On Linux and macOS, `freeview` and `wb_view` must run in a terminal; if they do not, see [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment). On Windows, Freeview runs in WSL ([how to prepare it](06-viewers.md#preparing-wsl-on-windows)).
 - `coregistrationHCP` writes scene files into `HCP_DIR`, so the folder of the data must be writable.
-- A few items already have a rating by `rater1`, as examples. Before you rate, change the rater of the modules to your own identifier.
-- The commands are written for Linux and macOS; on Windows you have to adapt them ([writing commands on Windows](05-modules.md#writing-commands-on-windows)).
+- In the project for Linux, a few items already have a rating by `rater1`, as examples. Before you rate, change the rater of the modules to your own identifier.
 
 Its modules and its association are much the same as in this chapter. The differences are:
 
@@ -332,4 +338,4 @@ Its modules and its association are much the same as in this chapter. The differ
 | Rating criteria | Rate and discuss about 20 items before you start, and leave the criteria alone afterwards |
 | Final rule | The column names and the cut-off in the formula |
 
-You can export modules from `demo` or `easyqc_ISYB_linux` and import them into your own project ([section 5.10](05-modules.md#510-save-and-reuse)) instead of setting them up again.
+You can export modules from `demo` or the finished `ISYB` and import them into your own project ([section 5.10](05-modules.md#510-save-and-reuse)) instead of setting them up again.

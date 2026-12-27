@@ -2,7 +2,7 @@
 
 这一章用 ISYB 示例数据把整个过程做一遍：从五名被试的影像和处理结果出发，检查结构像、功能像配准和功能连接，最后得到一张“哪些数据可以用”的表。每一步都写明填什么、应该看到什么、为什么这样做。换成自己的数据，步骤相同。
 
-跟着做会得到一个叫 `demo` 的新项目。已经配好的项目 `easyqc_ISYB_linux` 用的是同一份数据、同样的模块，做完可以对照（[10.10 节](#1010-对照配好的项目-isyb)）。
+跟着做会得到一个叫 `demo` 的新项目。数据里已经配好的项目 `ISYB` 用的是同一份数据、同样的模块，做完可以对照（[10.10 节](#1010-对照配好的项目-isyb)）。
 
 ## 10.1 示例数据里有什么
 
@@ -10,7 +10,9 @@
 
 ```text
 /data/ISYB/
-├── easyqc_ISYB_linux/   配好的 EasyQC 项目
+├── easyqc_ISYB_linux/ …_mac/ …_windows/          配好的 EasyQC 项目，三个系统各一个
+├── easyqc_viewers_linux/ …_mac/ …_windows/       第 6 章的每条命令，做成一个个模块
+├── viewer_examples/     纤维束、图片和网页，第 6 章用
 ├── BIDS/                原始数据
 │   └── sub-001/
 │       ├── anat/sub-001_T1w.nii.gz
@@ -47,7 +49,7 @@ sha256sum --check EasyQC-ISYB.zip.sha256    # 显示 OK 即完整；macOS 用 sh
 unzip EasyQC-ISYB.zip                       # 得到 /data/ISYB
 ```
 
-[数据的仓库](https://github.com/chongjing-luo/easyqc-isyb)里只有说明、项目和代码，影像都在压缩包里。数据有自己的版本号，和 EasyQC 的版本无关，每一版改了什么写在下载页上；写论文时请记下用的是哪一版。
+[数据的仓库](https://github.com/chongjing-luo/easyqc-isyb)里只有说明、项目和代码，影像都在压缩包里。数据有自己的版本号，和 EasyQC 的版本无关，每一版改了什么写在下载页上；写论文时请记下用的是哪一版。这份手册用 1.1.0 或更新的数据；1.0.0 里只有 Linux 的项目，没有 `easyqc_viewers_…` 和 `viewer_examples`。
 
 下面假设数据放在 `/data/ISYB`。放在别处时，项目也建在那里，其余不用改。
 
@@ -67,6 +69,7 @@ freeview -v /data/ISYB/BIDS/sub-001/anat/sub-001_T1w.nii.gz
 |---|---|---|
 | 影像和处理结果 | 公开数据集 [ISYB](https://doi.org/10.11922/sciencedb.00740) 中的五名被试，已去除面部、重新编号 | 遵守 ISYB 的条款，并引用下面的论文 |
 | `surfmodels/` | 人类连接组计划（HCP）的 S1200 组平均表面 | 遵守 HCP 开放数据条款，论文里要致谢 HCP |
+| `viewer_examples/tracts/` | [HCP1065 图谱](https://doi.org/10.1038/s41467-022-32595-4)的纤维束，格式有转换 | CC BY-SA 4.0，注明来源，按同样的许可转发 |
 | `scripts/` | 部分取自 [CCS](https://github.com/zuoxinian/CCS)，有修改 | GPL 第 2 版；用 EasyQC 时不需要这些代码 |
 
 > Gao, P., Dong, H.-M., Liu, S.-M., et al. (2022). A Chinese multi-modal neuroimaging data release for increasing diversity of human brain mapping. *Scientific Data*, 9, 286. https://doi.org/10.1038/s41597-022-01413-3
@@ -303,14 +306,17 @@ IF([mod] <> "func", BLANK(),
 
 ## 10.10 对照配好的项目 ISYB
 
-用同一份数据配好的项目在示例数据里，文件夹叫 `easyqc_ISYB_linux`，Linux 和 macOS 通用，要用 EasyQC 1.5.0 或更新的版本打开。在“项目管理”页点“导入项目”，选这个文件夹，再点“打开项目”。
+示例数据里有配好的项目，三个系统各一个：`easyqc_ISYB_linux`、`easyqc_ISYB_mac`、`easyqc_ISYB_windows`。名单、模块和评分项完全相同，只有命令和软件的位置不同。
+
+旁边还有 `easyqc_viewers_…`，也是一个系统一个：[第 6 章](06-viewers.md)的每条命令都做成了一个模块，可以直接试。
+
+在“项目管理”页点“导入项目”，选自己系统的那个文件夹，再点“打开项目”。
 
 - 数据路径从项目所在的位置算起，不用改。项目要和数据放在一起。
-- MRIcroGL 默认在 `/opt/MRIcroGL/MRIcroGL`。装在别处时改常量 `mricrogl_dir`，macOS 填 `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`。
-- `freeview` 和 `wb_view` 要能在终端里运行；不能时看 [5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)。
+- 在“常量设置”里核对软件的位置（[6.1 节](06-viewers.md#先设好常量)）：`mricrogl_dir`；Windows 上还有 `wb_view` 和 `wsl_data_dir`。
+- Linux、macOS 上 `freeview` 和 `wb_view` 要能在终端里运行；不能时看 [5.7 节](05-modules.md#57-程序怎样找到环境变量怎样传进去)。Windows 上 Freeview 在 WSL 里（[怎样准备](06-viewers.md#在-windows-上准备-wsl)）。
 - `coregistrationHCP` 会在 `HCP_DIR` 里写场景文件，所以数据文件夹要能写。
-- 少数条目已有 `rater1` 的评分，作为示例。自己评之前，把模块的质控员改成你的代号。
-- 命令是按 Linux 和 macOS 写的，在 Windows 上要自己改（[Windows 上怎样写命令](05-modules.md#在-windows-上写命令)）。
+- Linux 的项目里少数条目已有 `rater1` 的评分，作为示例。自己评之前，把模块的质控员改成你的代号。
 
 它的模块、关联和这一章做的大体相同，不同的有：
 
@@ -332,4 +338,4 @@ IF([mod] <> "func", BLANK(),
 | 评分标准 | 正式开始前，先用 20 条左右试评、讨论，定下来以后不再改 |
 | 最终规则 | 公式里的列名和阈值 |
 
-模块可以从 `demo` 或 `easyqc_ISYB_linux` 导出，再导入自己的项目（[5.10 节](05-modules.md#510-保存和复用)），不必重新配置。
+模块可以从 `demo` 或配好的 `ISYB` 导出，再导入自己的项目（[5.10 节](05-modules.md#510-保存和复用)），不必重新配置。
