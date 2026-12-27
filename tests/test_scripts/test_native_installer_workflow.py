@@ -316,3 +316,15 @@ def test_the_intel_mac_lock_is_the_macos_lock() -> None:
     assert intel == (locks / "macos-arm64" / "build.txt").read_text(encoding="utf-8")
     assert intel.startswith("--index-url https://pypi.org/simple\n--only-binary :all:\n")
     assert "--hash=sha256:" in intel
+
+
+def test_the_row_that_the_publisher_expects_builds_the_test_kit() -> None:
+    text = _workflow_text()
+    name = "Build the test kit"
+
+    assert _condition(text, name) == f"${{{{ matrix.key == '{publisher.KIT_ROW}' }}}}"
+    step = _step(text, name)
+    assert "python release_test/build_kit.py" in step
+    # Below the folder that is uploaded as the run artifact of the row.
+    assert '--output-dir "dist/native/${{ matrix.key }}/kit"' in step
+    assert text.index(f"name: {name}") < text.index("actions/upload-artifact")

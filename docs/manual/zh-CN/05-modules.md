@@ -93,17 +93,7 @@
 
 ### 评分标准
 
-EasyQC 不规定评分标准，但结果是否可靠取决于它。ISYB 的五个评分项共用同一套 0–3 分，再逐项写清楚每个分数的表现：
-
-| 评分项 | 0 完全失败 | 1 严重瑕疵 | 2 轻微瑕疵 | 3 未见瑕疵 |
-|---|---|---|---|---|
-| 头动 `headmotion` | 组织边界无法辨认 | 波纹或模糊明显，部分组织边界不清 | 波纹轻微，组织边界清晰 | 未见波纹和模糊 |
-| 颅骨剥离 `skullstrip` | 大部分脑组织缺失，或颅骨基本未去除 | 皮层有明显遗漏，或残留的脑外组织影响软膜面 | 少量脑外组织残留，未影响皮层 | 掩膜与脑边界吻合 |
-| 皮层重建 `fsrecon` | 表面缺失，或大范围偏离组织边界 | 多处明显偏离 | 个别位置略有偏离 | 与组织边界吻合 |
-| 配准 `coregistrationHCP` | 整体错位 | 明显偏移，或局部严重错位 | 局部略有偏移 | 与功能像的边界吻合 |
-| 功能连接图 `quality` | 看不出网络 | 网络隐约可辨，零散斑块或大范围正相关明显 | 网络可辨认，局部不连贯 | 网络清楚、连贯 |
-
-这样定的好处是各项可以用同一条界线：不低于 2 分算合格（[10.8 节](10-worked-example.md#108-得到纳入名单)）。它只是一个例子，你的标准取决于研究目的和样本。
+EasyQC 不规定评分标准，但结果是否可靠取决于它。ISYB 的五个评分项共用同一套 0–3 分：0 完全失败，1 严重缺陷，2 中度缺陷，3 没有缺陷或可以忽略，再逐项写清楚每个分数的表现，见[表 2.2](02-isyb-example.md#21-示例设计)。这样定的好处是各项可以用同一条界线：不低于 2 分算合格。它只是一个例子，你的标准取决于研究目的和样本。
 
 建议这样定自己的标准：
 
@@ -274,7 +264,7 @@ MRIcroGL 在 Windows 上不把脚本的报错交给 EasyQC，“运行输出”�
 
 | 软件 | 只写完整路径行吗 | 还需要 |
 |---|---|---|
-| MRIcroGL、wb_view、wb_command、ITK-SNAP、mrview、Surf Ice、DSI Studio | 可以 | Windows 上的 mrview 要有 `HOME`（[常见问题](12-faq.md)） |
+| MRIcroGL、wb_view、wb_command、ITK-SNAP、mrview、Surf Ice、DSI Studio | 可以 | Windows 上的 mrview 要有 `HOME`（[常见问题](11-faq.md)） |
 | FSLeyes、装在 conda 环境里的 Python 程序 | 可以 | — |
 | **Freeview** | **不行** | `FREESURFER_HOME`，并把 `$FREESURFER_HOME/bin` 加进 `PATH`。6.0 的 `freeview` 是个脚本，会再去找同目录的 `freeview.bin` |
 | FreeSurfer 的处理工具（`mri_convert` 等） | 不行 | `FREESURFER_HOME`，再执行 `SetUpFreeSurfer.sh` |

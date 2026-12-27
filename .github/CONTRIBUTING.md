@@ -1,6 +1,6 @@
 # 参与开发
 
-这个仓库的开发流程：**分支 → 提交 → Pull Request → 自动测试 → 合并 → 打标签发版**。
+这个仓库的开发流程：**分支 → 提交 → Pull Request → 自动测试 → 合并 → 三台电脑实测 → 打标签发版**。
 命令都在仓库根目录（`easyqc/`）执行。
 
 ## 1. 分支
@@ -67,7 +67,8 @@
 
 1. 确认 `main` 上最近一次平台测试是通过的。
 2. 改版本号，两处必须一致：`easyqc.py` 的 `EASYQC_VERSION` 和 `utils/__init__.py` 的 `__version__`（`tests/test_utils/test_version_consistency.py` 守着这一点）。`tests/test_scripts/test_qt_entry.py` 里也写死了版本号，要一起改。按第 1–4 步把这个改动合进 `main`。
-3. 在最新的 `main` 上打带说明的标签并推送：
+3. 手动运行一次安装包工作流（Actions → Native installers，分支选 `main`），“最新构建”里就有这个提交的安装包和测试包。拿它们在真实的 Linux、Mac 和 Windows 电脑上各测一遍，见 [release_test/README.md](../release_test/README.md)。有 EasyQC 自己的问题就改，从第 1 步重来。
+4. 都通过后，在测过的那个提交上打带说明的标签并推送：
 
    ```bash
    git tag -a v1.4.1 -m "EasyQC 1.4.1"
@@ -75,8 +76,9 @@
    ```
 
    标签里的版本号必须和源码里的一致，工作流会校验。
-4. 推送标签会触发安装包工作流：每一行构建安装包和开箱即用的压缩包，各自安装或解压后启动验证；全部通过后，`publish` 任务把压缩包、安装包、`SHA256SUMS` 和清单挂到这个标签的 Release 上，并把下载说明写进 Release 的正文。
-5. 到 Releases 页面补写更新说明。脚本写的下载说明在 `<!-- easyqc:assets:start -->` 和 `<!-- easyqc:assets:end -->` 之间，每次发布只替换这一段；写在它外面的内容会保留。
+5. 推送标签会触发安装包工作流：每一行构建安装包和开箱即用的压缩包，各自安装或解压后启动验证；全部通过后，`publish` 任务把压缩包、安装包、测试包、`SHA256SUMS` 和清单挂到这个标签的 Release 上，并把下载说明写进 Release 的正文。
+6. 到 Releases 页面补写更新说明。脚本写的下载说明在 `<!-- easyqc:assets:start -->` 和 `<!-- easyqc:assets:end -->` 之间，每次发布只替换这一段；写在它外面的内容会保留。
+7. 看图软件的命令或示例项目变了，就给示例数据 [easyqc-isyb](https://github.com/chongjing-luo/easyqc-isyb) 也发一个新版本：三个系统的示例项目只在那里发布，用 `release_test/build_projects.py` 生成。
 
 要记住的三件事：
 

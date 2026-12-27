@@ -1,0 +1,76 @@
+{
+    "name": "checkSFC",
+    "label": "checkSFC",
+    "rater": "rater1",
+    "easyqcid": "001_rest01",
+    "watch_mode": false,
+    "tags": {
+        "1": {
+            "label": "needreview",
+            "value": false
+        }
+    },
+    "scores": {
+        "1": {
+            "label": "quality",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "2"
+        }
+    },
+    "code": "wb_view -no-recent-files-dialog $surfmodalL $surfmodalR $sfa_dir/$easyqcid/wholemaps.dscalar.nii",
+    "interper": "shell",
+    "control": true,
+    "select_filter": null,
+    "qc_filter": {
+        "schema_version": 1,
+        "group_join": "all",
+        "groups": [
+            {
+                "group_id": "group-2",
+                "join": "all",
+                "conditions": [
+                    {
+                        "column": "mod",
+                        "operator": "==",
+                        "value": "func",
+                        "condition_id": "filter-2",
+                        "enabled": true
+                    }
+                ]
+            }
+        ]
+    },
+    "showing": true,
+    "code_exe": {
+        "0": "wb_view -no-recent-files-dialog /data/ISYB/surfmodels/S1200.L.inflated_MSMAll.32k_fs_LR.surf.gii /data/ISYB/surfmodels/S1200.R.inflated_MSMAll.32k_fs_LR.surf.gii /data/ISYB/SFC/001_rest01/wholemaps.dscalar.nii"
+    },
+    "time": "2026-12-24 21:10:00",
+    "notes": null,
+    "button": {},
+    "viewer_record": {
+        "time": "2026-12-24 21:09:39"
+    },
+    "easyqc_version": "1.4.0",
+    "schema_version": 3,
+    "history": [
+        {
+            "id": "152a7559",
+            "enter": "2026-12-24 21:09:38",
+            "leave": "2026-12-24 21:10:02",
+            "saves": [
+                {
+                    "time": "2026-12-24 21:10:00",
+                    "changes": [
+                        {
+                            "field": "scores.1",
+                            "label": "quality",
+                            "from": null,
+                            "to": "2"
+                        }
+                    ]
+                }
+            ]
+        }
+    ]
+}

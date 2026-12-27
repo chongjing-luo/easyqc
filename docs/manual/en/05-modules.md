@@ -93,17 +93,7 @@ Tags are checkboxes, and an item can have several. They suit questions of the ki
 
 ### Rating criteria
 
-EasyQC does not prescribe criteria, but the reliability of your results depends on them. The five rating items of ISYB share one scale from 0 to 3, and each score is described for each item:
-
-| Rating item | 0 complete failure | 1 severe flaw | 2 slight flaw | 3 no visible flaw |
-|---|---|---|---|---|
-| Head motion `headmotion` | tissue borders cannot be recognized | clear ringing or blurring, some borders unclear | slight ringing, borders clear | no ringing or blurring |
-| Skull stripping `skullstrip` | most of the brain is missing, or the skull is mostly still there | cortex clearly missing, or remaining tissue affects the pial surface | a little tissue outside the brain remains, cortex not affected | the mask follows the border of the brain |
-| Surface reconstruction `fsrecon` | surfaces missing or far from the tissue borders over large areas | clear deviations in several places | small deviations in a few places | the surfaces follow the tissue borders |
-| Registration `coregistrationHCP` | completely displaced | clearly shifted, or badly displaced in places | slightly shifted in places | matches the borders of the functional image |
-| Connectivity map `quality` | no network visible | the network is barely visible; scattered patches or widespread positive correlation | the network is recognizable but broken in places | the network is clear and continuous |
-
-A shared scale lets you use one cut-off for all items: 2 or higher passes ([section 10.8](10-worked-example.md#108-get-the-inclusion-list)). This is only an example. Your criteria depend on the purpose of the study and on the sample.
+EasyQC does not prescribe criteria, but the reliability of your results depends on them. The five rating items of ISYB share one scale: 0 complete failure, 1 severe defects, 2 moderate defects, 3 no or negligible defects. Each score is then described for each item; see [Table 2.2](02-isyb-example.md#21-design-of-the-example). A shared scale lets you use one cut-off for all items: 2 or higher passes. This is only an example. Your criteria depend on the purpose of the study and on the sample.
 
 To set your own criteria, we suggest that you:
 
@@ -274,7 +264,7 @@ This is what the programs need:
 
 | Program | Is the full path enough? | What else |
 |---|---|---|
-| MRIcroGL, wb_view, wb_command, ITK-SNAP, mrview, Surf Ice, DSI Studio | yes | mrview needs `HOME` on Windows ([common problems](12-faq.md)) |
+| MRIcroGL, wb_view, wb_command, ITK-SNAP, mrview, Surf Ice, DSI Studio | yes | mrview needs `HOME` on Windows ([common problems](11-faq.md)) |
 | FSLeyes, Python programs in a conda environment | yes | — |
 | **Freeview** | **no** | `FREESURFER_HOME`, and `$FREESURFER_HOME/bin` in `PATH`. In version 6.0 `freeview` is a script that looks for `freeview.bin` in the same folder |
 | The processing tools of FreeSurfer (`mri_convert` and others) | no | `FREESURFER_HOME`, and then `SetUpFreeSurfer.sh` |

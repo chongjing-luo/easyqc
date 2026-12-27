@@ -98,8 +98,14 @@ def test_upsert_and_remove_template_by_name() -> None:
 
 def test_fill_constant_placeholders_only_replaces_known_brace_names() -> None:
     code = "ls {ROOT}/{SITE} ${ROOT} {missing} {0} awk '{print}'"
-    filled = fill_constant_placeholders(code, {"ROOT": "/data x", "SITE": 3})
+    filled = fill_constant_placeholders(code, {"ROOT": "/data x", "SITE": 3}, system="Linux")
     assert filled == "ls /data x/3 ${ROOT} {missing} {0} awk '{print}'"
+
+
+def test_dollar_braces_are_filled_in_on_windows_where_no_shell_reads_them() -> None:
+    code = r'dir /b "${ROOT}\{SITE}" ${missing} %ROOT%'
+    filled = fill_constant_placeholders(code, {"ROOT": r"C:\data x", "SITE": 3}, system="Windows")
+    assert filled == r'dir /b "C:\data x\3" ${missing} %ROOT%'
 
 
 def test_shell_environment_passes_plain_constants_only() -> None:

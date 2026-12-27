@@ -1,0 +1,68 @@
+[
+ {
+  "rule_id": "04c9fb02-1a76-42d5-9a8d-d9590f399fe2",
+  "name": "anat",
+  "keys": [
+   [
+    "sub",
+    "sub"
+   ]
+  ],
+  "fields": [
+   [
+    "anatprep.rater1.score1",
+    "headmotion"
+   ],
+   [
+    "anatprep.rater1.score2",
+    "skullstrip"
+   ],
+   [
+    "anatprep.rater1.score3",
+    "fsrecon"
+   ]
+  ],
+  "source_filter": {
+   "schema_version": 1,
+   "group_join": "all",
+   "groups": [
+    {
+     "group_id": "group-2",
+     "join": "all",
+     "conditions": [
+      {
+       "column": "mod",
+       "operator": "==",
+       "value": "anat",
+       "condition_id": "filter-2",
+       "enabled": true
+      }
+     ]
+    }
+   ]
+  },
+  "target_filter": {
+   "schema_version": 1,
+   "group_join": "all",
+   "groups": [
+    {
+     "group_id": "group-2",
+     "join": "all",
+     "conditions": [
+      {
+       "column": "mod",
+       "operator": "==",
+       "value": "func",
+       "condition_id": "filter-2",
+       "enabled": true
+      }
+     ]
+    }
+   ]
+  },
+  "trim": true,
+  "ignore_case": true,
+  "discriminator": null,
+  "output_suffix": null
+ }
+]

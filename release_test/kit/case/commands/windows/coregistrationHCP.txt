@@ -1,0 +1,3 @@
+set "SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene"
+powershell -NoProfile -Command "[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SCENE}') -creplace '001','${sub}' -creplace 'rest','${moddir}'))" && ^
+"${wb_view}" -style Fusion -scene-load-hd "%SCENE%" 1

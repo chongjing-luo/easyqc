@@ -1,0 +1,11 @@
+{
+ "data_dir": "{project_dir}/..",
+ "bids_dir": "${data_dir}/BIDS",
+ "ccs_dir": "${data_dir}/CCS_DIR",
+ "subjects_dir": "${data_dir}/SUBJECTS_DIR",
+ "hcp_dir": "${data_dir}/HCP_DIR",
+ "sfc_dir": "${data_dir}/SFC",
+ "TEMPLATE_SCENE": "${data_dir}/HCP_DIR/001/MNINonLinear/Results/rest/template.scene",
+ "surfmodalL": "${data_dir}/surfmodels/S1200.L.inflated_MSMAll.32k_fs_LR.surf.gii",
+ "surfmodalR": "${data_dir}/surfmodels/S1200.R.inflated_MSMAll.32k_fs_LR.surf.gii"
+}

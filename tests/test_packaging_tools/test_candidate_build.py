@@ -1197,13 +1197,13 @@ def test_bundled_documentation_must_match_the_authenticated_source(
 ) -> None:
     source = tmp_path / "source"
     _write(source / "README.md", b"same\n")
-    _write(source / "docs/manual/zh-CN/11-install.md", b"source\n")
+    _write(source / "docs/manual/zh-CN/10-install.md", b"source\n")
     artifact = tmp_path / "artifact"
     _write(artifact / "_internal/README.md", b"same\n")
     build_script._verify_bundled_documents(source, create_artifact_manifest(artifact))
 
-    _write(artifact / "_internal/docs/manual/zh-CN/11-install.md", b"other\n")
-    with pytest.raises(ReleaseContractError, match="11-install.md"):
+    _write(artifact / "_internal/docs/manual/zh-CN/10-install.md", b"other\n")
+    with pytest.raises(ReleaseContractError, match="10-install.md"):
         build_script._verify_bundled_documents(
             source, create_artifact_manifest(artifact)
         )

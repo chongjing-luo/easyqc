@@ -129,19 +129,18 @@ def test_the_navigation_covers_what_was_asked_for(shipped: Manual) -> None:
     for language in CONTENTS:
         paths = [page.path for group in shipped.contents(language) for page in group.pages]
         folder = FOLDERS[language]
-        assert paths[:2] == [FRONT_PAGES[language], f"{folder}/02-quickstart.md"]
-        assert f"{folder}/10-worked-example.md" in paths
-        assert f"{folder}/12-faq.md" in paths
+        assert paths[:2] == [FRONT_PAGES[language], f"{folder}/02-isyb-example.md"]
+        assert f"{folder}/11-faq.md" in paths
 
 
 def test_parts_chapters_and_sections_are_numbered_without_gaps(shipped: Manual) -> None:
-    parts = {"zh_CN": ("一、", "二、", "三、", "四、"), "en": ("I. ", "II. ", "III. ", "IV. ")}
+    parts = {"zh_CN": ("一、", "二、", "三、"), "en": ("I. ", "II. ", "III. ")}
     for language in CONTENTS:
         groups = shipped.contents(language)
         assert [
             group.title.startswith(part)
             for group, part in zip(groups, parts[language], strict=True)
-        ] == [True] * 4
+        ] == [True] * 3
         pages = [page for group in groups for page in group.pages]
         for chapter, page in enumerate(pages, 1):
             assert page.title.startswith(f"{chapter} "), page
@@ -222,7 +221,7 @@ def test_the_english_pages_are_in_english(shipped: Manual) -> None:
     for group in shipped.contents("en"):
         for page in group.pages:
             for section in shipped.sections(page.path):
-                if section.title != "14.3 English and Chinese names":
+                if section.title != "13.3 English and Chinese names":
                     text = f"{section.title}\n{section.text}"
                     assert re.findall(r".*[\u4e00-\u9fff].*", text) == [], page.path
 

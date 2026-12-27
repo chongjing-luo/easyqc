@@ -6,7 +6,7 @@
 |---|---|---|
 | QC modules | “Start QC” in the row of a module | the first item of the queue the first time, later the item where you stopped |
 | Master QC list, QC results | Right-click a row, “Open QC page” or “Open QC page and execute command” | that item |
-| Command line | `easyqc project module rater easyqcid` ([section 11.4](11-install.md#114-start)) | the item you name |
+| Command line | `easyqc project module rater easyqcid` ([section 10.4](10-install.md#104-start)) | the item you name |
 
 At the start, EasyQC builds the queue from the current list with the filter and order of the module ([section 5.3](05-modules.md#53-which-items-to-check)) and opens the images of the current item. If you do not want images to open by themselves, clear “Open the current item's viewer when QC starts” under “Settings › QC window”; they then open when you double-click an item in the queue.
 

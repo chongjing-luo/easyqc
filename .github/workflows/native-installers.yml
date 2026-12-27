@@ -344,6 +344,23 @@ jobs:
             exit "$status"
           fi
 
+      - name: Build the test kit
+        if: ${{ matrix.key == 'linux-x86_64-ubuntu-22.04' }}
+        shell: bash
+        run: |
+          # 和程序出自同一个提交：拿到各台真实电脑上测这个版本的测试包。
+          set +e
+          python release_test/build_kit.py \
+            --output-dir "dist/native/${{ matrix.key }}/kit" \
+            --source-revision "$GITHUB_SHA" 2>&1 | tee "$RUNNER_TEMP/kit.log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python scripts/ci_annotations.py --log "$RUNNER_TEMP/kit.log" \
+              --title "Test kit failed" --tail 60 || true
+            exit "$status"
+          fi
+
       - name: Verify portable archive on Linux
         if: runner.os == 'Linux'
         shell: bash

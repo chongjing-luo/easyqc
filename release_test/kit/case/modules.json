@@ -1,0 +1,126 @@
+{
+ "anatprep": {
+  "fields": [
+   "headmotion",
+   "skullstrip",
+   "fsrecon"
+  ],
+  "options": "0,1,2,3",
+  "tags": [
+   "needreview",
+   "prepfailed"
+  ],
+  "criterion": [
+   "moddir",
+   "startswith",
+   "anat"
+  ],
+  "commands": {
+   "linux": [
+    {
+     "file": "anatprep_1.txt",
+     "mode": "script",
+     "language": "python",
+     "program": "{mricrogl_dir}"
+    },
+    {
+     "file": "anatprep_2.txt",
+     "mode": "shell"
+    }
+   ],
+   "mac": [
+    {
+     "file": "anatprep_1.txt",
+     "mode": "script",
+     "language": "python",
+     "program": "{mricrogl_dir}"
+    },
+    {
+     "file": "anatprep_2.txt",
+     "mode": "shell"
+    }
+   ],
+   "windows": [
+    {
+     "file": "anatprep_1.txt",
+     "mode": "script",
+     "language": "python",
+     "program": "{mricrogl_dir}"
+    },
+    {
+     "file": "anatprep_2.txt",
+     "mode": "direct"
+    }
+   ]
+  }
+ },
+ "coregistrationHCP": {
+  "fields": [
+   "coregistrationHCP"
+  ],
+  "options": "0,1,2,3",
+  "tags": [
+   "needreview",
+   "prepfailed"
+  ],
+  "criterion": [
+   "mod",
+   "==",
+   "func"
+  ],
+  "commands": {
+   "linux": [
+    {
+     "file": "coregistrationHCP.txt",
+     "mode": "shell"
+    }
+   ],
+   "mac": [
+    {
+     "file": "coregistrationHCP.txt",
+     "mode": "shell"
+    }
+   ],
+   "windows": [
+    {
+     "file": "coregistrationHCP.txt",
+     "mode": "shell"
+    }
+   ]
+  }
+ },
+ "checkSFC": {
+  "fields": [
+   "quality"
+  ],
+  "options": "0,1,2,3",
+  "tags": [
+   "needreview"
+  ],
+  "criterion": [
+   "mod",
+   "==",
+   "func"
+  ],
+  "commands": {
+   "linux": [
+    {
+     "file": "checkSFC.txt",
+     "mode": "shell"
+    }
+   ],
+   "mac": [
+    {
+     "file": "checkSFC.txt",
+     "mode": "shell"
+    }
+   ],
+   "windows": [
+    {
+     "file": "checkSFC.txt",
+     "mode": "direct"
+    }
+   ]
+  }
+ }
+}

@@ -29,7 +29,7 @@ DOCUMENTS = (
     "README.md",
     "README.zh-CN.md",
     "docs/manual/en/README.md",
-    "docs/manual/en/11-install.md",
+    "docs/manual/en/10-install.md",
     "docs/manual/zh-CN/README.md",
     "docs/manual/zh-CN/images/project.png",
     "docs/manual/images/view-web.png",

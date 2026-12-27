@@ -100,7 +100,7 @@ echo easyqcid,sub
 ls {ccs_dir} | while read s; do echo "${s}_anat01,$s"; done
 ```
 
-On Windows this language is called **Batch (cmd)**. You write it like a `.bat` file, with as many lines as you need: `%ccs_dir%` for environment variables, `for %%i` for loops:
+On Windows this language is called **Batch (cmd)**. You write it like a `.bat` file, with as many lines as you need: `{ccs_dir}` or `${ccs_dir}` for constants, `%ccs_dir%` for environment variables, `for %%i` for loops:
 
 ```bat
 echo easyqcid,sub
@@ -177,7 +177,22 @@ The default is `easyqcid = easyqcid`. When you merge columns, you can match by o
 
 Below the settings you see the result of the match at once: how many rows matched, how many are new and how many identifiers occur twice. Click one of these numbers to see only those rows.
 
-Choose “Write to Master QC list” and confirm. Before writing, EasyQC checks identifiers, duplicate rows, names shared with constants and more. If one check fails, nothing is written and the page says why ([chapter 12](12-faq.md)).
+### Example: add the head motion metric
+
+Metrics such as mean head motion are computed by the pipeline. You can merge them into the list as columns, to filter and sort by them. In ISYB, `SFC/sfc_isyb.csv` has one row per functional image; the column `rest` holds the identifier of the item and `fd_mean` the mean head motion:
+
+1. Choose the source “File”, select `/data/ISYB/SFC/sfc_isyb.csv`, choose “Read and preview”, have a look and close the preview.
+2. Leave “Write mode” at “Merge columns” and set the match columns to `easyqcid = rest`.
+3. Under “Columns written” choose “Select none” and then check only `fd_mean`.
+4. The line below shows 5 matched and 0 new items, so all five functional images were found. Choose “Write to Master QC list”.
+
+![Merging fd_mean by easyqcid = rest](images/example-merge.png)
+
+The new column `fd_mean` has values for functional images (0.063–0.115) and is empty for structural ones.
+
+### Checks before writing
+
+Choose “Write to Master QC list” and confirm. Before writing, EasyQC checks identifiers, duplicate rows, names shared with constants and more. If one check fails, nothing is written and the page says why ([chapter 11](11-faq.md)).
 
 ## 4.6 Filter, sort and choose columns
 
@@ -192,7 +207,7 @@ The Master QC list, the import draft and the QC results use the same kind of tab
 | Greater than, Less than, Range and others | For numbers and dates; “Range” includes both ends |
 | Is one of, Is not one of | Several values, one per line |
 | Is empty, Is not empty | No value needed |
-| Filter by formula… | The last entry in the list of columns, for example `[fd_mean] > 0.5 AND [site] = "A"`; see [chapter 13](13-formula.md) |
+| Filter by formula… | The last entry in the list of columns, for example `[fd_mean] > 0.5 AND [site] = "A"`; see [chapter 12](12-formula.md) |
 
 Conditions stand in groups, joined by “Match all” or “Match any”. For “(A and B) or C” use two groups; the groups are joined by “Match all groups” or “Match any group”. The checkbox in front of a condition switches it off for a while.
 
@@ -219,7 +234,7 @@ A new column is computed from existing ones (Ctrl+Shift+D). Enter its name at th
 | Tab | Good for |
 |---|---|
 | Quick templates | common formulas from a form, see below |
-| Advanced formula | 41 functions, written much as in Excel, see [chapter 13](13-formula.md). Example: `IF([mod] = "func", "registration", "surfaces")` |
+| Advanced formula | 41 functions, written much as in Excel, see [chapter 12](12-formula.md). Example: `IF([mod] = "func", "registration", "surfaces")` |
 | Python | what a formula cannot do, such as statistics per group ([section 4.8](#48-python-for-new-columns)) |
 | Rater assignment | dividing the items at random and evenly among several people ([section 7.7](07-run-qc.md#77-several-raters)) |
 

@@ -1,0 +1,174 @@
+{
+    "name": "anatprep",
+    "label": "anatprep",
+    "rater": "rater1",
+    "easyqcid": "002_anat01",
+    "watch_mode": false,
+    "tags": {
+        "1": {
+            "label": "needreview",
+            "value": true
+        },
+        "2": {
+            "label": "prepfailed",
+            "value": false
+        }
+    },
+    "scores": {
+        "1": {
+            "label": "headmotion",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "2"
+        },
+        "2": {
+            "label": "skullstrip",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "3"
+        },
+        "3": {
+            "label": "fsrecon",
+            "num": "0,1,2,3",
+            "num_": "0,1,2,3",
+            "value": "3"
+        }
+    },
+    "code": null,
+    "interper": "direct",
+    "control": true,
+    "select_filter": null,
+    "qc_filter": {
+        "schema_version": 1,
+        "group_join": "all",
+        "groups": [
+            {
+                "group_id": "group-2",
+                "join": "all",
+                "conditions": [
+                    {
+                        "column": "moddir",
+                        "operator": "startswith",
+                        "value": "anat",
+                        "condition_id": "filter-2",
+                        "enabled": true
+                    }
+                ]
+            }
+        ]
+    },
+    "showing": true,
+    "code_exe": {
+        "0": "SCRIPT /opt/MRIcroGL/MRIcroGL\nimport gl\ngl.windowposition(0,0,1400,1000)\ngl.loadimage(\"/data/ISYB/BIDS/sub-002/anat/sub-002_T1w.nii.gz\")\ngl.opacity(1,30)",
+        "1": "freeview --layout 4 --viewsize 900 800 \\\n  -viewport axial \\\n  -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz:opacity=1:grayscale=0,3500  \\\n   /data/ISYB/SUBJECTS_DIR/002/mri/mask.nii.gz:colormap=jet:opacity=0.3 \\\n  -zoom 1.5 \\\n  -f /data/ISYB/SUBJECTS_DIR/002/surf/lh.pial:edgecolor=overlay:annot=/data/ISYB/SUBJECTS_DIR/002/label/lh.aparc.annot \\\n     /data/ISYB/SUBJECTS_DIR/002/surf/rh.pial:edgecolor=overlay:annot=/data/ISYB/SUBJECTS_DIR/002/label/rh.aparc.annot \\\n     /data/ISYB/SUBJECTS_DIR/002/surf/lh.white:edgecolor=red:annot=/data/ISYB/SUBJECTS_DIR/002/label/lh.aparc.annot \\\n     /data/ISYB/SUBJECTS_DIR/002/surf/rh.white:edgecolor=red:annot=/data/ISYB/SUBJECTS_DIR/002/label/rh.aparc.annot \\\n  --hide-3d-slices"
+    },
+    "time": "2026-12-25 11:58:14",
+    "notes": null,
+    "button": {},
+    "commands": {
+        "1": {
+            "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.windowposition(0,0,1400,1000)\ngl.loadimage(\"{bids_dir}/${path2file}/${filename}\")\ngl.opacity(1,30)",
+            "interper": "direct"
+        },
+        "2": {
+            "code": "freeview --layout 4 --viewsize 900 800 \\\n  -viewport axial \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:opacity=1:grayscale=0,3500  \\\n   {subjects_dir}/{sub}/mri/mask.nii.gz:colormap=jet:opacity=0.3 \\\n  -zoom 1.5 \\\n  -f ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red:annot=${subjects_dir}/${sub}/label/rh.aparc.annot \\\n  --hide-3d-slices",
+            "interper": "shell"
+        }
+    },
+    "viewer_record": {
+        "time": "2026-12-24 21:13:10",
+        "software": [
+            {
+                "name": "MRIcroGL",
+                "version": "1.2.0"
+            },
+            {
+                "name": "Freeview",
+                "version": "6.0.0"
+            }
+        ]
+    },
+    "easyqc_version": "1.4.0",
+    "schema_version": 3,
+    "history": [
+        {
+            "id": "572637a0",
+            "enter": "2026-12-24 21:13:10",
+            "leave": "2026-12-24 21:13:46",
+            "saves": [
+                {
+                    "time": "2026-12-24 21:13:43",
+                    "changes": [
+                        {
+                            "field": "scores.1",
+                            "label": "headmotion",
+                            "from": null,
+                            "to": "2"
+                        },
+                        {
+                            "field": "scores.2",
+                            "label": "skullstrip",
+                            "from": null,
+                            "to": "3"
+                        },
+                        {
+                            "field": "scores.3",
+                            "label": "fsrecon",
+                            "from": null,
+                            "to": "3"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "e8e1a30f",
+            "enter": "2026-12-25 10:18:09",
+            "leave": "2026-12-25 10:19:10"
+        },
+        {
+            "id": "7001f946",
+            "enter": "2026-12-25 10:31:47",
+            "leave": "2026-12-25 10:39:47"
+        },
+        {
+            "id": "fe5ae327",
+            "enter": "2026-12-25 11:58:07",
+            "leave": "2026-12-25 11:58:15",
+            "saves": [
+                {
+                    "time": "2026-12-25 11:58:14",
+                    "changes": [
+                        {
+                            "field": "tags.1",
+                            "label": "needreview",
+                            "from": false,
+                            "to": true
+                        }
+                    ],
+                    "before": {
+                        "time": "2026-12-24 21:13:43",
+                        "code_exe": {
+                            "0": "SCRIPT /opt/MRIcroGL/MRIcroGL\nimport gl\ngl.windowposition(0,0,1400,1000)\ngl.loadimage(\"/data/ISYB/BIDS/sub-002/anat/sub-002_T1w.nii.gz\")\ngl.opacity(1,30)",
+                            "1": "freeview --layout 4 --viewsize 900 800 \\\n  -viewport axial \\\n  -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz:opacity=1:grayscale=0,3500  \\\n   /data/ISYB/SUBJECTS_DIR/002/mri/mask.nii.gz:colormap=jet:opacity=0.3 \\\n  -zoom 1.5 \\\n  -f /data/ISYB/SUBJECTS_DIR/002/surf/lh.pial:edgecolor=overlay:annot=/data/ISYB/SUBJECTS_DIR/002/label/lh.aparc.annot \\\n     /data/ISYB/SUBJECTS_DIR/002/surf/rh.pial:edgecolor=overlay:annot=/data/ISYB/SUBJECTS_DIR/002/label/rh.aparc.annot \\\n     /data/ISYB/SUBJECTS_DIR/002/surf/lh.white:edgecolor=red:annot=/data/ISYB/SUBJECTS_DIR/002/label/lh.aparc.annot \\\n     /data/ISYB/SUBJECTS_DIR/002/surf/rh.white:edgecolor=red:annot=/data/ISYB/SUBJECTS_DIR/002/label/rh.aparc.annot \\\n  --hide-3d-slices"
+                        },
+                        "viewer_record": {
+                            "time": "2026-12-24 21:13:10",
+                            "software": [
+                                {
+                                    "name": "MRIcroGL",
+                                    "version": "1.2.0"
+                                },
+                                {
+                                    "name": "Freeview",
+                                    "version": "6.0.0"
+                                }
+                            ]
+                        },
+                        "easyqc_version": "1.4.0"
+                    }
+                }
+            ]
+        }
+    ]
+}

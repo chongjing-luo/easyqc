@@ -13,7 +13,8 @@ like a .txt list, and a Python ``df`` keeps the types the code gave it.
   the custom formula functions.
 * **Shell** runs through the system Shell (``/bin/sh`` or ``cmd.exe``) in the
   project folder. Constants are filled in where the code writes ``{NAME}``
-  (as in viewer commands; ``${NAME}`` is left to the Shell) and are also set as
+  (as in viewer commands; ``${NAME}`` is left to the Shell, but filled in on
+  Windows, where cmd.exe does not know it) and are also set as
   environment variables (``$NAME`` / ``%NAME%``), except names that already
   exist in the environment or are not plain ASCII. The standard output becomes
   the table: when its first line has a tab or a comma it is read as TSV / CSV
@@ -29,6 +30,7 @@ from __future__ import annotations
 import glob
 import io
 import os
+import platform
 import re
 import signal
 import subprocess
@@ -60,6 +62,7 @@ DEFAULT_SHELL_TIMEOUT = 300.0
 MAX_TEMPLATE_NAME = 64
 
 _PLACEHOLDER = re.compile(r"(?<!\$)\{([^\W\d]\w*)\}")
+_PLACEHOLDER_WINDOWS = re.compile(r"\$?\{([^\W\d]\w*)\}")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -233,7 +236,9 @@ class ListGeneratorResult:
         return self.frame is not None and not self.error and not self.cancelled
 
 
-def fill_constant_placeholders(code: str, constants: Mapping[str, Any]) -> str:
+def fill_constant_placeholders(
+    code: str, constants: Mapping[str, Any], *, system: str | None = None,
+) -> str:
     """Replace ``{NAME}`` by the constant's value; other braces stay."""
 
     def replace(match: re.Match[str]) -> str:
@@ -242,6 +247,10 @@ def fill_constant_placeholders(code: str, constants: Mapping[str, Any]) -> str:
             return str(constants[name])
         return match.group(0)
 
+    # ``${NAME}`` is a variable to the Shell of Linux and macOS, and nothing at
+    # all to cmd.exe: there it is filled in here, so that it means the same.
+    if (system or platform.system()) == "Windows":
+        return _PLACEHOLDER_WINDOWS.sub(replace, code)
     return _PLACEHOLDER.sub(replace, code)
 
 

@@ -2590,6 +2590,21 @@ def test_validate_module_command_template_rejects_prefix_form_in_direct_mode() -
         )
 
 
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_a_direct_command_may_be_written_over_several_lines(system: str, newline: str) -> None:
+    from core.code_executor import validate_module_command_template
+
+    command = newline.join(['"viewer" -size 10 \\', '  "a b.nii" \\', "  -last"])
+    validate_module_command_template(command, "direct")
+    assert CodeExecutor(system=system).split_command(command) == [
+        "viewer", "-size", "10", "a b.nii", "-last",
+    ]
+    # A line that does not end in a backslash is still a second command.
+    with pytest.raises(CodeExecutorError, match="换行"):
+        validate_module_command_template(newline.join(["viewer a", "viewer b"]), "direct")
+
+
 def test_validate_module_command_template_allows_valid_combinations() -> None:
     from core.code_executor import validate_module_command_template
 

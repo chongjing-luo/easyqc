@@ -58,7 +58,7 @@ Filtering, sorting, choosing columns, new columns and export work as in the Mast
 | what needs a second look | filter `anatprep.rater1.tag1` equals `True` |
 | where the reconstruction failed | filter `anatprep.rater1.score3` is one of `0`, `1` |
 | how much each rater has done | the progress table on the project page, or filter the long view by `module_name` and `rater` and read the number of rows |
-| which data to use in the end | “New column › Conditional value”, or the formula `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`. For a decision from several items see [section 10.8](10-worked-example.md#108-get-the-inclusion-list) |
+| which data to use in the end | “New column › Conditional value”, or the formula `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`. For a decision from several items see [section 8.5](#what-to-do-with-them) |
 
 ### Where a new column goes
 
@@ -142,7 +142,15 @@ These columns are read-only. When the structural image is rated again, they foll
 IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([fsrecon], "0")) >= 2, "include", "exclude"))
 ```
 
-[Section 10.8](10-worked-example.md#108-get-the-inclusion-list) has a formula for a decision from five ratings.
+For a decision from five ratings, wait until all of them are there, and include the image if the lowest is at least 2:
+
+```text
+IF([mod] <> "func", BLANK(),
+  IF(COUNT([headmotion], [skullstrip], [fsrecon], [coregistrationHCP.rater1.score1], [checkSFC.rater1.score1]) < 5, "unrated",
+    IF(MIN(VALUE([headmotion]), VALUE([skullstrip]), VALUE([fsrecon]), VALUE([coregistrationHCP.rater1.score1]), VALUE([checkSFC.rater1.score1])) >= 2, "include", "exclude")))
+```
+
+Do not leave out the line with `COUNT`: `MIN` skips empty values, so an item with missing ratings would pass. You can add other conditions, such as a mean head motion of at most 0.2: write `AND [fd_mean] <= 0.2` after `>= 2`. The same decision written in Python is in [section 2.7](02-isyb-example.md#mark-the-functional-images-that-pass-qc).
 
 **In the filter of a module.** For example `mod` equals `func` and `fsrecon` is one of `2`, `3`: functional images of subjects whose reconstruction failed, or is not rated yet, do not enter the queue. Ratings are text, so use “Is one of” and not “Greater than or equal”.
 
@@ -219,7 +227,7 @@ In the list at the left, only associations with a check mark are applied. **To d
 - If a source rating changes while a QC window is open, the value is updated but the queue is not. Start QC again to filter by the new ratings.
 - If a column used by an association is deleted from the list, only this association stops working, with a message that names the column. The project still opens.
 
-[Section 10.7](10-worked-example.md#107-bring-the-ratings-of-the-structural-image-to-the-functional-image) does this from the beginning.
+[Section 2.7](02-isyb-example.md#associate-the-structural-image-ratings) does this from the beginning.
 
 ## 8.6 Export
 

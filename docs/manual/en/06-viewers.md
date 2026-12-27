@@ -21,9 +21,71 @@ The four modules of the example project ISYB use three of these programs:
 | `coregistrationHCP` | whether the functional image matches the surfaces | wb_view | [6.5](#65-connectome-workbench-wb_view), step 3 |
 | `checkSFC` | quality of the connectivity maps | wb_view | [6.5](#65-connectome-workbench-wb_view), step 4 |
 
-The pictures are real: each shows what the command opened for subject 001 of ISYB.
+Every step has one picture. It is real and shows what the command opened for subject 001 of ISYB. The three systems show the same content and differ only in the frame of the window, so there is no picture for each system.
+
+To try them at once: in the example data, the projects `easyqc_viewers_linux`, `_mac` and `_windows` have every command below as a module. Import the one for your system ([how to download it](02-isyb-example.md#22-data-and-software)).
 
 ## 6.1 Ways to start a program
+
+### One command for three systems
+
+Above every piece of code you find the system it is for and the execution mode to choose ([section 5.6](05-modules.md#56-four-ways-to-run)):
+
+- “The same on all three systems” means that you use it on Linux, macOS and Windows without changing a character. Only the values of the constants differ. This holds for most programs.
+- Where the code is given separately, take the one for your system. There are three such cases: on Windows, Freeview and FSLeyes run inside WSL; the scenes of wb_view need a file to be changed first, and the tools for that differ; the commands that open folders and web pages have different names.
+
+To write a command of your own that works on all three systems:
+
+1. **Put the location of the program into a constant** and write `"${wb_view}"` in the command. On another computer you change only the constant.
+2. **Write all paths with `/`** and put double quotes around the whole path: `"${subjects_dir}/${sub}/…"`. Windows accepts `/` too, and the quotes protect paths with spaces.
+3. **Choose “Direct” as the execution mode.** If the command is long, end a line with `\` and continue on the next one; this works on all three systems. On Linux and macOS a new command starts with “Shell”; commands marked “Direct” below also run if you leave it that way.
+
+To write a new command, first get it to work for one image in the terminal. Then replace the parts of the paths that change with placeholders, and choose “Run” in the debug window.
+
+### Set the constants first
+
+On the Constants page, make one constant per program. Its value is where the program is on your computer. These are the usual places:
+
+| Constant | Program | Linux | macOS | Windows |
+| --- | --- | --- | --- | --- |
+| `mricrogl_dir` | MRIcroGL | `/opt/MRIcroGL/MRIcroGL` | `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL` | `C:/MRIcroGL/MRIcroGL.exe` |
+| `wb_view` | Connectome Workbench | `wb_view` | `/Applications/workbench/bin_macosxub/wb_view` | `C:/workbench/bin_windows64/wb_view.exe` |
+| `fsleyes` | FSLeyes | `/usr/local/fsl/bin/fsleyes` | `/usr/local/fsl/bin/fsleyes` | not needed, it is in WSL |
+| `itksnap` | ITK-SNAP | `itksnap` | `/Applications/ITK-SNAP.app/Contents/MacOS/ITK-SNAP` | `C:/Program Files/ITK-SNAP 4.6/bin/ITK-SNAP.exe` |
+| `mrview` | MRtrix3 | `mrview` | `/Applications/mrtrix3/bin/mrview` | `C:/msys64/mingw64/bin/mrview.exe` |
+| `surfice` | Surf Ice | `/opt/Surf_Ice/surfice` | `/Applications/Surfice/surfice.app/Contents/MacOS/surfice` | `C:/Surf_Ice/surfice.exe` |
+| `dsi_studio` | DSI Studio | `/opt/dsi-studio/dsi_studio` | `/Applications/dsi_studio.app/Contents/MacOS/dsi_studio` | `C:/dsi_studio/dsi_studio.exe` |
+| `browser` | web browser | `firefox` | `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` | `C:/Program Files/Google/Chrome/Application/chrome.exe` |
+| `wsl_data_dir` | the data as WSL sees it | — | — | `/mnt/c/ISYB` (for data in `C:/ISYB`) |
+
+- If you do not know where a program is, ask in a terminal: `which wb_view` on Linux and macOS, `where wb_view` on Windows.
+- If the name of the program alone works in your terminal, the name is enough as the value, like `wb_view` in the Linux column. Freeview has no constant; write `freeview` ([section 6.2](#62-freeview) says why).
+- On macOS the value is the program inside the `.app`, not the `.app` itself. Do not use `open -a`, or the old window cannot be closed when you go to the next item.
+- Leave out quotation marks in the value; they belong in the command.
+- `${subjects_dir}`, `${hcp_dir}` and so on are the data folders of ISYB, also constants; `${sub}`, `${moddir}`, `${easyqcid}` and so on are columns of its list. Use your own instead.
+
+### Preparing WSL on Windows
+
+Only Freeview and FSLeyes need this. They have no good version for Windows, but you can install them in the Linux subsystem of Windows (WSL), and their windows appear on the Windows desktop like any other. You do it once:
+
+1. Open PowerShell as administrator, run `wsl --install`, restart, and create a user when asked.
+2. Open the WSL terminal and install FreeSurfer ([official steps](https://surfer.nmr.mgh.harvard.edu/fswiki/FS7_wsl_ubuntu)) and FSLeyes ([official steps](https://fsl.fmrib.ox.ac.uk/fsl/docs/utilities/fsleyes.html)) as on Linux.
+3. Write their locations into `~/.bashrc` inside WSL, for example:
+
+   ```bash
+   export FREESURFER_HOME=/usr/local/freesurfer/7.4.1
+   export PATH="$FREESURFER_HOME/bin:$HOME/miniconda3/envs/fsleyes/bin:$PATH"
+   ```
+4. Try it in PowerShell. If it prints a version, you are done:
+
+   ```text
+   wsl.exe -- bash -lic "freeview --version"
+   ```
+5. In EasyQC, set the constant `wsl_data_dir` to the place of your data inside WSL: `C:\ISYB` is `/mnt/c/ISYB`, `D:\data` is `/mnt/d/data`.
+
+From then on the commands have the form `wsl.exe -- bash -lic "…"`. Between the quotes stands the Linux command, with `${wsl_data_dir}/SUBJECTS_DIR` instead of `${subjects_dir}`. `-lic` makes it read `~/.bashrc` first. There can be no other double quotes inside, so the path of your data must not contain spaces. When you go to another item or close the window, EasyQC also ends the program inside WSL.
+
+### The ways to start
 
 The same program can be started in several ways. Here they are for opening one image:
 
@@ -31,31 +93,34 @@ The same program can be started in several ways. Here they are for opening one i
 | --- | --- | --- | --- |
 | Program name | `freeview -v ${img}` | Direct | The shortest. The program is found through the settings of your terminal ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)) |
 | Full path | `/opt/workbench/bin_linux64/wb_view ${img}` | Direct | Depends on no settings and is always this version |
-| Path in a constant | `${mricrogl_dir} ${img}` | Direct | The same, and on another computer you change only the constant. **Recommended** |
-| Set up the environment first | `export FREESURFER_HOME=… && export PATH=… && freeview -v ${img}` | Shell | For programs that need other variables, and for modules you give away |
-| Setup in a constant | `${fs_env} && freeview -v ${img}` | Shell | The same, shared by several modules |
+| Path in a constant | `"${mricrogl_dir}" "${img}"` | Direct | The same, and on another computer you change only the constant. **Recommended** |
+| Set up the environment first | `export FREESURFER_HOME=… && export PATH=… && freeview -v ${img}` | Shell | For programs that need other variables, and for modules you give away ([section 6.2](#62-freeview)) |
+| Program in WSL | `wsl.exe -- bash -lic "freeview -v …"` | Direct | Freeview and FSLeyes on Windows |
 | Program in a conda environment | `/home/me/miniconda3/envs/fsleyes/bin/fsleyes ${img}` | Direct | Point into the `bin` folder of the environment; no activation needed ([section 6.10](#610-conda-environments-and-docker)) |
 | Container | `docker run --rm --init … image …` | Shell | The program does not have to be installed ([section 6.10](#610-conda-environments-and-docker)) |
-| Script | `${mricrogl_dir}` as the program, and a script in the field | Temporary script | MRIcroGL and Surf Ice, or your own MATLAB or R code ([section 6.12](#612-plots-from-your-own-code)) |
+| Script | `${mricrogl_dir}` as the program, and a script in the field | Temporary script | MRIcroGL and Surf Ice, or your own Python, MATLAB or R code ([section 6.12](#612-plots-from-your-own-code)) |
 | Default program of the system | `xdg-open`, `open`, `explorer` | Direct | Folders, pictures, web pages ([section 6.9](#69-folders-pictures-and-web-pages)) |
-
-To write a new command, first get it to work for one image in the terminal. Then replace the parts of the paths that change with placeholders, and choose “Run” in the debug window.
-
-- `${subjects_dir}`, `${hcp_dir}` and so on are constants of ISYB; `${sub}`, `${moddir}` and so on are columns of its list. Use your own instead.
-- `${fsleyes}`, `${itksnap}`, `${mrview}`, `${surfice}`, `${dsi_studio}` and `${browser}` are constants too. Their value is the full path of the program, or just its name if that works in your terminal.
-- For commands on several lines, which end in `\`, choose “Shell”. For one line keep the default. Where the text says “Temporary script”, follow the description.
-- If a path may contain spaces, put double quotes around all of it: `"${subjects_dir}/${sub}/…"`.
 
 ## 6.2 Freeview
 
-Freeview comes with FreeSurfer. It is good at drawing surfaces on slices and also shows them in 3D. `FREESURFER_HOME` and `PATH` must be set ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)). There is no official version for Windows.
+Freeview comes with FreeSurfer. It is good at drawing surfaces on slices and also shows them in 3D.
+
+**Install it first.** For Linux and macOS, get the installer from the [FreeSurfer website](https://surfer.nmr.mgh.harvard.edu/fswiki/DownloadAndInstall). On Windows it goes into WSL ([section 6.1](#61-ways-to-start-a-program)). Freeview finds its own files through `FREESURFER_HOME` and `PATH`, so its full path alone is not enough. If `freeview` works in your terminal, it works in EasyQC too; if not, see [another way to open it](#another-way-to-open-it-set-up-the-environment-in-the-command) in this section.
 
 A command has the form `freeview [window options] -v volume:option:option … -f surface:option:option …`. **Options follow the file after a colon**, without spaces.
 
 ### Step 1: open an image
 
+**Linux and macOS** (Direct):
+
 ```text
 freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz
+```
+
+**Windows** (Direct):
+
+```text
+wsl.exe -- bash -lic "freeview -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz"
 ```
 
 ![Freeview with a T1 image](../images/view-freeview-1.png)
@@ -63,6 +128,8 @@ freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz
 After `-v` come one or more volumes. This is enough to go through raw images quickly and look for ghosts, stripes, signal loss and coverage. The module `anatomy` of ISYB is exactly this line.
 
 ### Step 2: add the surfaces
+
+**Linux and macOS** (Direct):
 
 ```bash
 freeview \
@@ -73,11 +140,24 @@ freeview \
      ${subjects_dir}/${sub}/surf/rh.pial
 ```
 
+**Windows** (Direct):
+
+```bash
+wsl.exe -- bash -lic "freeview \
+  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz \
+  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.pial \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.pial"
+```
+
 ![White and pial surfaces added, all outlines in yellow](../images/view-freeview-2.png)
 
 After `-f` come the surfaces, drawn as outlines on the slices. All four are yellow, so you cannot tell the white surface from the pial surface. Step 3 solves this.
 
 ### Step 3: add the parcellation, colors and contrast
+
+**Linux and macOS** (Direct):
 
 ```bash
 freeview \
@@ -88,16 +168,29 @@ freeview \
      ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot
 ```
 
+**Windows** (Direct):
+
+```bash
+wsl.exe -- bash -lic "freeview \
+  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz:grayscale=0,3500 \
+  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white:edgecolor=red \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white:edgecolor=red \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/lh.aparc.annot \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/rh.aparc.annot"
+```
+
 ![White surface in red, pial surface colored by region](../images/view-freeview-3.png)
 
 | New part | What it does |
 | --- | --- |
 | `:edgecolor=red` | The color of the outline; red for the white surface |
 | `:annot=…` | Loads a parcellation, which colors the regions in the 3D view |
-| `:edgecolor=overlay` | The outline takes the colors of the parcellation, so you check the border and the regions together |
+| `:edgecolor=overlay` | The outline takes the colors of the parcellation, so you check the border and the regions together. Freeview 6.0 does not know this value and keeps a yellow line; everything else works. Version 7.3.2 on macOS also showed a yellow line |
 | `:grayscale=0,3500` | A fixed display range, so that every item has the same brightness. Choose the numbers for your own data (see [the end of this section](#a-tip-the-image-is-too-white-or-too-dark)) |
 
 ### Step 4: add the mask and fix the window
+
+**Linux and macOS** (Direct):
 
 ```bash
 freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \
@@ -107,6 +200,18 @@ freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \
      ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \
      ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \
      ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot
+```
+
+**Windows** (Direct):
+
+```bash
+wsl.exe -- bash -lic "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \
+  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz:grayscale=0,3500 \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \
+  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white:edgecolor=red \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white:edgecolor=red \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/lh.aparc.annot \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.pial:edgecolor=overlay:annot=${wsl_data_dir}/SUBJECTS_DIR/${sub}/label/rh.aparc.annot"
 ```
 
 ![Four views with a large axial one, a transparent mask, and only the cortex in 3D](../images/view-freeview-4.png)
@@ -121,6 +226,32 @@ freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \
 | `:opacity=0.3` | Transparent, so you still see the image below |
 
 What to look at: whether the red line follows the border of gray and white matter, whether the colored line follows the border to the cerebrospinal fluid, and whether the mask misses brain or includes skull. Errors are most common at the temporal poles, the orbitofrontal cortex and the occipital lobe.
+
+The more you load, the longer it takes: two or three seconds for one image, about twenty for this step. [Section 6.13](#613-faster-opening) shows how to save time.
+
+### Another way to open it: set up the environment in the command
+
+If `freeview` does not work in your terminal, or if you give the module to others, let the command bring its own settings.
+
+**Linux** (Shell):
+
+```bash
+export FREESURFER_HOME=/usr/local/freesurfer/7.4.1 &&
+export PATH="$FREESURFER_HOME/bin:$PATH" &&
+freeview -v "${subjects_dir}/${sub}/mri/orig/001.mgz"
+```
+
+**macOS** (Shell), only the location in the first line differs:
+
+```bash
+export FREESURFER_HOME=/Applications/freesurfer/7.4.1 &&
+export PATH="$FREESURFER_HOME/bin:$PATH" &&
+freeview -v "${subjects_dir}/${sub}/mri/orig/001.mgz"
+```
+
+**Windows** needs nothing else: the settings are in `~/.bashrc` inside WSL, and `bash -lic` reads them every time.
+
+You can put the first two lines into a constant `fs_env` and use it in several modules ([section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment)). All four steps can be written this way; replace the last line with the command of the step.
 
 ### Common options
 
@@ -165,12 +296,24 @@ Options for surfaces (`-f`):
 
 Lay the mean functional image, registered to the structural image (a result of CCS in `${ccs_dir}`), transparently over the T1 image and add the outline of the white surface:
 
+**Linux and macOS** (Direct):
+
 ```bash
 freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \
   -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \
      ${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \
   -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \
      ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red
+```
+
+**Windows** (Direct):
+
+```bash
+wsl.exe -- bash -lic "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \
+  -v ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz:grayscale=0,3500 \
+     ${wsl_data_dir}/CCS_DIR/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \
+  -f ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/lh.white:edgecolor=red \
+     ${wsl_data_dir}/SUBJECTS_DIR/${sub}/surf/rh.white:edgecolor=red"
 ```
 
 Check whether the border of the brain and the ventricles match the outlines. If the whole image is shifted or rotated, the registration failed. Signal loss at the base of the frontal lobe and at the temporal poles belongs to the functional image and is not a registration error.
@@ -196,19 +339,29 @@ To find the numbers:
 
 ## 6.3 MRIcroGL
 
-MRIcroGL starts fast, shows transparent overlays clearly and runs on all three systems. It needs no environment variables; put its full path into the constant `mricrogl_dir`. On macOS the path goes into the `.app`: `/Applications/MRIcroGL.app/Contents/MacOS/MRIcroGL`.
+MRIcroGL starts fast, shows transparent overlays clearly and runs on all three systems, with exactly the same commands.
+
+**Install it first.** Download it from [GitHub](https://github.com/rordenlab/MRIcroGL/releases) and unpack it; it needs nothing else. Put its location into the constant `mricrogl_dir` ([section 6.1](#61-ways-to-start-a-program)).
+
+There are two ways to open it: step 1 simply opens a file; from step 2 on a script decides the colors, the position and the window.
 
 ### Step 1: open an image
 
+**The same on all three systems** (Direct):
+
 ```text
-${mricrogl_dir} "${bids_dir}/${path2file}/${filename}"
+"${mricrogl_dir}" "${bids_dir}/${path2file}/${filename}"
 ```
 
 ![MRIcroGL with the raw T1 image](../images/view-mricrogl-1.png)
 
-For a single image the file is enough. From step 2 on, a script controls the overlay, the colors and the window. Choose “Temporary script” as the execution mode and Python as the language, enter `${mricrogl_dir}` under “Run with” and write the script into the field. EasyQC stores it in a temporary file and hands it to MRIcroGL ([section 5.6](05-modules.md#56-four-ways-to-run)).
+For a single image the file is enough.
 
 ### Step 2: add the mask
+
+Choose “Temporary script” as the execution mode and Python as the language, enter `${mricrogl_dir}` under “Run with” and write the script into the field. EasyQC stores it in a temporary file and hands it to MRIcroGL ([section 5.6](05-modules.md#56-four-ways-to-run)), so the script is the same on all three systems. Write all paths with `/`.
+
+**The same on all three systems** (Temporary script, Python, run with `${mricrogl_dir}`):
 
 ```python
 import gl
@@ -222,6 +375,8 @@ gl.opacity(1, 30)
 `loadimage` loads the background image, which is number 0. Every `overlayload` adds a layer, numbered 1, 2 and so on. `opacity(1, 30)` sets the opacity of layer 1 to 30%. 0 is invisible and 100 is solid; use 20–40 to judge borders.
 
 ### Step 3: fix the colors, the position and the window
+
+**The same on all three systems** (Temporary script, Python, run with `${mricrogl_dir}`):
 
 ```python
 import gl
@@ -268,7 +423,7 @@ A check often needs two views. The module `anatprep` of ISYB has two command gro
 
 ![The QC window on the left, MRIcroGL and Freeview with the same item](images/view-both.png)
 
-First group, a temporary script with the program `${mricrogl_dir}`:
+First group, **the same on all three systems** (Temporary script, Python, run with `${mricrogl_dir}`):
 
 ```python
 import gl
@@ -276,7 +431,7 @@ gl.windowposition(0,0,1400,1000)
 gl.loadimage("${bids_dir}/${path2file}/${filename}")
 ```
 
-The second group is the Freeview command of step 4 in [section 6.2](#62-freeview).
+The second group is the Freeview command of step 4 in [section 6.2](#62-freeview), in the form for your system.
 
 - Choose “Add command group” on the module page to add the second one. The groups run independently, and either may open first. Commands that depend on each other belong in one Shell group.
 - Use `gl.windowposition` to put MRIcroGL on one side and move Freeview to the other, which it remembers. Then they do not cover each other.
@@ -284,26 +439,36 @@ The second group is the Freeview command of step 4 in [section 6.2](#62-freeview
 
 ## 6.5 Connectome Workbench (wb_view)
 
-wb_view is made for HCP-style data: CIFTI, GIFTI and `fs_LR` meshes. It needs no environment variables, so the full path is enough. Its most useful feature is the **scene**: you arrange the display for one item, save it, and all other items look the same.
+wb_view is made for HCP-style data: CIFTI, GIFTI and `fs_LR` meshes.
+
+**Install it first.** Download it from the [HCP website](https://www.humanconnectome.org/software/get-connectome-workbench) for any of the three systems and unpack it. Put the location of `wb_view` into the constant `wb_view` ([section 6.1](#61-ways-to-start-a-program)).
+
+There are two ways to open it: steps 1 and 2 list files in the command; from step 3 on you use a **scene**: you arrange the display for one item, save it, and all other items look the same. Scenes are its most useful feature.
 
 ### Step 1: open an image
 
+**The same on all three systems** (Direct):
+
 ```text
-wb_view ${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz
+"${wb_view}" -style Fusion "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
 ![wb_view with the T1 image in standard space](../images/view-wbview-1.png)
 
+`-style Fusion` only changes the look of buttons and frames, not the image. **On Windows you should always add it**: the window appears after two or three seconds instead of about seven (Workbench 2.2.1). On Linux and macOS it makes no difference and does no harm, so all commands below have it.
+
 ### Step 2: open several files and fix the window
 
+**The same on all three systems** (Direct):
+
 ```bash
-wb_view -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \
-  ${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz \
-  ${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/${moddir}.nii.gz \
-  ${hcp_dir}/${sub}/MNINonLinear/${sub}.L.white.164k_fs_LR.surf.gii \
-  ${hcp_dir}/${sub}/MNINonLinear/${sub}.R.white.164k_fs_LR.surf.gii \
-  ${hcp_dir}/${sub}/MNINonLinear/${sub}.L.pial.164k_fs_LR.surf.gii \
-  ${hcp_dir}/${sub}/MNINonLinear/${sub}.R.pial.164k_fs_LR.surf.gii
+"${wb_view}" -style Fusion -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \
+  "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
+  "${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/${moddir}.nii.gz" \
+  "${hcp_dir}/${sub}/MNINonLinear/${sub}.L.white.164k_fs_LR.surf.gii" \
+  "${hcp_dir}/${sub}/MNINonLinear/${sub}.R.white.164k_fs_LR.surf.gii" \
+  "${hcp_dir}/${sub}/MNINonLinear/${sub}.L.pial.164k_fs_LR.surf.gii" \
+  "${hcp_dir}/${sub}/MNINonLinear/${sub}.R.pial.164k_fs_LR.surf.gii"
 ```
 
 ![All files are loaded, but nothing is arranged yet](../images/view-wbview-2.png)
@@ -313,7 +478,6 @@ wb_view -no-recent-files-dialog -window-size 1400 900 -window-pos 50 50 \
 | The files | Volumes, surfaces and CIFTI files to open |
 | `-no-recent-files-dialog` | Skips the dialog with recent files |
 | `-window-size width height`, `-window-pos left top` | **Size and position of the window** |
-| `-style Fusion` | Another look. On Windows, Workbench 2.2.1 needs seven or eight seconds to show its window, and two or three with this option |
 
 All files are loaded, but you still have to switch to the volume view, choose layers, draw outlines and set colors, and **there are no command-line options for colors, opacity and layers**. This is fine for a few items. For dozens of them use a scene.
 
@@ -321,22 +485,35 @@ All files are loaded, but you still have to switch to the volume view, choose la
 
 This is `coregistrationHCP` of ISYB. It draws the white surface (green) and the pial surface (blue) on the functional image in standard space, to check the registration.
 
+**Linux and macOS** (Shell):
+
 ```bash
 SCENE="${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene"
 sed "s/001/${sub}/g; s/rest/${moddir}/g" "${TEMPLATE_SCENE}" > "$SCENE" &&
-  wb_view -scene-load-hd "$SCENE" 1
+  "${wb_view}" -style Fusion -scene-load-hd "$SCENE" 1
+```
+
+**Windows** (Batch):
+
+```bat
+set "SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/hcp_qc.scene"
+powershell -NoProfile -Command "[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SCENE}') -creplace '001','${sub}' -creplace 'rest','${moddir}'))" && ^
+"${wb_view}" -style Fusion -scene-load-hd "%SCENE%" 1
 ```
 
 ![With the scene: the colored functional image and the outlines, three slices side by side](../images/view-wbview-3.png)
 
-Scenes are a feature of wb_view. A scene is a text file that records which files are open and how they are shown. The command above replaces the number 001 in the template with the current subject, saves the result as the scene of this item, and opens it.
+Scenes are a feature of wb_view. A scene is a text file that records which files are open and how they are shown. The command above replaces the number 001 in the template with the current subject, saves the result as the scene of this item, and opens it. Both forms do the same with different tools:
 
-| Part | What it does |
-| --- | --- |
-| `SCENE="…/hcp_qc.scene"` | Where the scene of this item goes |
-| `sed "s/001/${sub}/g; …"` | Replaces every `001` of the template with the current subject, and `rest` with the current run folder |
-| `> "$SCENE" &&` | Writes the new file, and continues only if that worked |
-| `wb_view -scene-load-hd "$SCENE" 1` | Opens its first scene and hides the scene dialog |
+| What happens | Linux and macOS | Windows |
+| --- | --- | --- |
+| Where the scene of this item goes | `SCENE="…/hcp_qc.scene"` | `set "SCENE=…/hcp_qc.scene"` |
+| Every `001` of the template becomes the current subject, and `rest` the current run folder | `sed "s/001/${sub}/g; …"` | `-creplace '001','${sub}' …`, done by PowerShell; upper and lower case matter |
+| The new file is written, and only then the command continues | `> "$SCENE" &&` | `WriteAllText('%SCENE%', …)` and `&& ^` |
+| The first scene is opened, and the scene dialog closes when it has been read | `-scene-load-hd "$SCENE" 1` | `-scene-load-hd "%SCENE%" 1` |
+
+- On macOS a small window named Scenes comes first and closes by itself when the scene has been read. Only then does the main window show the display you arranged, after 9 to 12 seconds.
+- The position and size of the window are part of the scene. `-window-pos` and `-window-size` have no effect here.
 
 **How to make the template**, once:
 
@@ -349,10 +526,16 @@ Scenes are a feature of wb_view. A scene is a text file that records which files
 **Three common mistakes:**
 
 - **The new scene must be at the same depth as the template.** The paths inside a scene are relative, such as `../../001.L.white.164k_fs_LR.surf.gii`, which means two folders above the scene file. In `/tmp` or at another level wb_view does not find the files. The command above puts the scene into `Results/rest/` of each subject, which is right.
-- **The replaced text must not appear anywhere else by chance.** In the scenes of ISYB, `001` occurs only in file names, so replacing it is safe. If your identifiers are short or common (`1`, `01`, `test`), replace only that part of the file name:
+- **The replaced text must not appear anywhere else by chance.** In the scenes of ISYB, `001` occurs in file names and, by chance, in the code of the small preview picture. From the second subject on, the Scenes window therefore has no preview, and Run output has a line `libpng error: IDAT: CRC error`. The image and the outlines are not affected; ignore it. If your identifiers are short or common (`1`, `01`, `test`), replace only that part of the file name. Linux and macOS:
 
   ```bash
   sed "s#001\.\([LR]\)\.#${sub}.\1.#g; s#rest\.nii#${moddir}.nii#g" "${TEMPLATE_SCENE}" > "$SCENE"
+  ```
+
+  On Windows, use these two `-creplace` parts instead:
+
+  ```text
+  -creplace '001\.([LR])\.','${sub}.$1.' -creplace 'rest\.nii','${moddir}.nii'
   ```
 - **The result folder must be writable.** If the data is read-only, change the paths of the template to absolute ones, once. The new scenes can then go elsewhere, for example to `/tmp/${easyqcid}.scene`:
 
@@ -361,22 +544,38 @@ Scenes are a feature of wb_view. A scene is a text file that records which files
   sed "s#>\.\./\.\./#>$D/#g; s#>rest\.nii\.gz<#>$D/Results/rest/rest.nii.gz<#g" template.scene > template_abs.scene
   ```
 
-After you change the template, every item you open from then on uses the new layout; the module stays as it is. **When you share this module, give `template.scene` away with it.** Windows has no `sed`: install Git for Windows and use its `bash -c "…"`, or replace the text with a small Python script.
+After you change the template, every item you open from then on uses the new layout; the module stays as it is. **When you share this module, give `template.scene` away with it.** The same template works on all three systems.
 
 ### Step 4: maps on a standard surface
 
-Maps on the surface (`.dscalar.nii`, `.dtseries.nii`) can be opened together with a standard surface:
+There are two ways to open maps on the surface (`.dscalar.nii`, `.dtseries.nii`). The first opens them together with a standard surface:
 
-```text
-wb_view -no-recent-files-dialog ${surfmodalL} ${surfmodalR} ${sfc_dir}/${easyqcid}/wholemaps.dscalar.nii
+**The same on all three systems** (Direct):
+
+```bash
+"${wb_view}" -style Fusion -no-recent-files-dialog \
+  "${surfmodalL}" "${surfmodalR}" \
+  "${sfc_dir}/${easyqcid}/wholemaps.dscalar.nii"
 ```
 
-The two standard surfaces are the same for all items, so they are constants. The map differs, and its path is built from `easyqcid`. At first you see a gray surface; check On in the Overlay ToolBox below to show the map. To avoid doing this for every item, use a scene again. This is `checkSFC` of ISYB:
+The two standard surfaces are the same for all items, so they are constants. The map differs, and its path is built from `easyqcid`. At first you see a gray surface; check On in the Overlay ToolBox below to show the map.
+
+The second way uses a scene again, so that you do not have to do this for every item. It is written as in step 3, with another template and another text to replace:
+
+**Linux and macOS** (Shell):
 
 ```bash
 SCENE="${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene"
 sed "s/001_rest01/${easyqcid}/g" "${TEMPLATE_SFC}" > "$SCENE" &&
-  wb_view -scene-load-hd "$SCENE" 1
+  "${wb_view}" -style Fusion -scene-load-hd "$SCENE" 1
+```
+
+**Windows** (Batch):
+
+```bat
+set "SCENE=${hcp_dir}/${sub}/MNINonLinear/Results/${moddir}/sfc_qc.scene"
+powershell -NoProfile -Command "[IO.File]::WriteAllText('%SCENE%', ([IO.File]::ReadAllText('${TEMPLATE_SFC}') -creplace '001_rest01','${easyqcid}'))" && ^
+"${wb_view}" -style Fusion -scene-load-hd "%SCENE%" 1
 ```
 
 ![Connectivity maps from four directions](../images/view-wbview-4.png)
@@ -385,12 +584,30 @@ If a file holds several maps, here four seeds, switch between them in the column
 
 ## 6.6 FSLeyes
 
-FSLeyes shows volumes, statistical maps and masks and has many command-line options. Since FSL 6.0.6 it is part of the conda environment of FSL, with the full path `/usr/local/fsl/bin/fsleyes`. It does not need `FSLDIR`; close the message “$FSLDIR is not set” if it appears.
+FSLeyes shows volumes, statistical maps and masks and has many command-line options.
+
+**Install it first.** The value of the constant `fsleyes` depends on how you installed it:
+
+| Installed | Value of the constant `fsleyes` |
+| --- | --- |
+| with FSL (Linux, macOS) | `/usr/local/fsl/bin/fsleyes` |
+| alone, in a conda environment: `conda create -n fsleyes -c conda-forge fsleyes` | `/home/me/miniconda3/envs/fsleyes/bin/fsleyes`; on macOS `/Users/me/miniconda3/envs/fsleyes/bin/fsleyes` |
+| in WSL (Windows) | not needed; write `fsleyes` in the command ([section 6.1](#61-ways-to-start-a-program)) |
+
+Without FSL, FSLeyes shows the message “$FSLDIR is not set” at every start. Choose Skip; the image is not affected.
 
 ### Step 1: open an image
 
+**Linux and macOS** (Direct):
+
 ```text
-${fsleyes} "${bids_dir}/${path2file}/${filename}"
+"${fsleyes}" "${bids_dir}/${path2file}/${filename}"
+```
+
+**Windows** (Direct):
+
+```text
+wsl.exe -- bash -lic "fsleyes ${wsl_data_dir}/BIDS/${path2file}/${filename}"
 ```
 
 ![FSLeyes with the raw T1 image, rather dark](../images/view-fsleyes-1.png)
@@ -399,8 +616,16 @@ The image looks dark because the display range follows the largest value in the 
 
 ### Step 2: add the mask
 
+**Linux and macOS** (Direct):
+
 ```text
-${fsleyes} "${subjects_dir}/${sub}/mri/orig/001.mgz" "${subjects_dir}/${sub}/mri/mask.nii.gz" -cm red -a 30
+"${fsleyes}" "${subjects_dir}/${sub}/mri/orig/001.mgz" "${subjects_dir}/${sub}/mri/mask.nii.gz" -cm red -a 30
+```
+
+**Windows** (Direct):
+
+```text
+wsl.exe -- bash -lic "fsleyes ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/mask.nii.gz -cm red -a 30"
 ```
 
 ![The mask in transparent red](../images/view-fsleyes-2.png)
@@ -409,13 +634,25 @@ ${fsleyes} "${subjects_dir}/${sub}/mri/orig/001.mgz" "${subjects_dir}/${sub}/mri
 
 ### Step 3: fix the range, draw outlines, arrange the slices
 
+**Linux and macOS** (Direct):
+
 ```bash
-${fsleyes} -s ortho -lo horizontal -hc \
+"${fsleyes}" -s ortho -lo horizontal -hc \
   "${subjects_dir}/${sub}/mri/orig/001.mgz" -dr 0 3500 \
   "${subjects_dir}/${sub}/mri/mask.nii.gz" -ot mask -mc 1 0 0 -o -w 3
 ```
 
+**Windows** (Direct):
+
+```bash
+wsl.exe -- bash -lic "fsleyes \
+  ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/orig/001.mgz -dr 0 3500 \
+  ${wsl_data_dir}/SUBJECTS_DIR/${sub}/mri/mask.nii.gz -ot mask -mc 1 0 0 -o -w 3"
+```
+
 ![Three slices in a row, the mask as a red outline](../images/view-fsleyes-3.png)
+
+The command for Windows leaves out the three window options of the first line. With `-s ortho`, the window of FSLeyes 1.20.2 stays black in WSL, also without EasyQC. On Windows you therefore get the standard window, with the same fixed range and outline.
 
 | New part | What it does |
 | --- | --- |
@@ -440,12 +677,16 @@ Other common options:
 
 ## 6.7 ITK-SNAP
 
-ITK-SNAP shows segmentations and lets you edit them. The full path is enough to start it. It reads NIfTI (`.nii`, `.nii.gz`); convert `.mgz` files to NIfTI first.
+ITK-SNAP shows segmentations and lets you edit them. It reads NIfTI (`.nii`, `.nii.gz`); convert `.mgz` files to NIfTI first.
+
+**Install it first.** Download it from the Downloads page of itksnap.org for any of the three systems. Put its location into the constant `itksnap` ([section 6.1](#61-ways-to-start-a-program)). Open it once by hand: it asks whether to look for updates by itself. Choose not to, and the question will not cover your images later. The commands are exactly the same on all three systems.
 
 ### Step 1: open an image
 
+**The same on all three systems** (Direct):
+
 ```text
-${itksnap} -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz"
+"${itksnap}" -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz"
 ```
 
 ![ITK-SNAP with the mean functional image](../images/view-itksnap-1.png)
@@ -454,8 +695,10 @@ ${itksnap} -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz"
 
 ### Step 2: add the segmentation
 
+**The same on all three systems** (Direct):
+
 ```text
-${itksnap} -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz" -s "${subjects_dir}/${sub}/mri/mask.nii.gz"
+"${itksnap}" -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz" -s "${subjects_dir}/${sub}/mri/mask.nii.gz"
 ```
 
 ![The brain mask as a segmentation](../images/view-itksnap-2.png)
@@ -464,8 +707,10 @@ ${itksnap} -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz" -s "${subj
 
 ### Step 3: fix the window and the zoom
 
+**The same on all three systems** (Direct):
+
 ```bash
-${itksnap} --geometry 1400x950+0+0 -z 2 \
+"${itksnap}" --geometry 1400x950+0+0 -z 2 \
   -g "${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz" \
   -s "${subjects_dir}/${sub}/mri/mask.nii.gz"
 ```
@@ -492,22 +737,28 @@ When you check tractography, look at the course and position of the bundles: whe
 | Surf Ice | the whole shape of a bundle through the cortex; good for figures | `.tck`, `.trk` and others |
 | DSI Studio | its own `.fz` and `.fib.gz` reconstructions and bundles | `.tt.gz`, `.trk`, `.tck` |
 
-ISYB has no diffusion data. The bundles in this section come from the HCP1065 population atlas ([Yeh, 2022](https://doi.org/10.1038/s41467-022-32595-4), CC BY-SA 4.0), converted to `.tck` from the atlas file that comes with DSI Studio. They lie on the image of subject 001 in standard space, only to explain the commands. `${tracts_dir}` is the folder with the bundles. For your own data, the bundles and the image must be in the same space.
+ISYB has no diffusion data. The bundles in this section come from the HCP1065 population atlas ([Yeh, 2022](https://doi.org/10.1038/s41467-022-32595-4), CC BY-SA 4.0), converted to `.tck` from the atlas file that comes with DSI Studio. They lie on the image of subject 001 in standard space, only to explain the commands. `${tracts_dir}` is the folder with the bundles, in the example data `viewer_examples/tracts`. For your own data, the bundles and the image must be in the same space.
 
 ### mrview
 
+**Install it first.** Follow the [MRtrix3 website](https://www.mrtrix.org/download/): conda on Linux, an installer or conda on macOS, MSYS2 on Windows. Put the location of `mrview` into the constant `mrview` ([section 6.1](#61-ways-to-start-a-program)). On Windows you also have to set `HOME`, or it ends at once ([section 11.3](11-faq.md#113-opening-images)). The commands are exactly the same on all three systems.
+
 **Step 1: open an image.** For several images, write them one after the other and switch between them in the menu Image:
 
+**The same on all three systems** (Direct):
+
 ```text
-${mrview} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
+"${mrview}" "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
 ![mrview with the T1 image in standard space](../images/view-mrview-1.png)
 
 **Step 2: load bundles.** A slice only shows the points where fibers pass through it. The color is the direction: red for left–right, green for front–back, blue for up–down.
 
+**The same on all three systems** (Direct):
+
 ```bash
-${mrview} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
+"${mrview}" "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
   -tractography.load "${tracts_dir}/CST.tck"
 ```
 
@@ -515,8 +766,10 @@ ${mrview} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
 
 **Step 3: three slices, a thicker slab, a fixed window.**
 
+**The same on all three systems** (Direct):
+
 ```bash
-${mrview} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
+"${mrview}" "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
   -mode 2 -size 1200,900 -position 0,0 -intensity_range 0,200 -focus 24,-20,20 \
   -tractography.load "${tracts_dir}/CST.tck" -tractography.slab 10 -tractography.thickness 0.2 \
   -tractography.load "${tracts_dir}/CC.tck" -tractography.slab 10
@@ -538,17 +791,23 @@ ${mrview} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
 
 ### Surf Ice
 
+**Install it first.** Download it from [NITRC](https://www.nitrc.org/projects/surfice/) for any of the three systems and unpack it. Put its location into the constant `surfice` ([section 6.1](#61-ways-to-start-a-program)). The commands are exactly the same on all three systems.
+
 Step 1 only needs a file. From step 2 on use a script: “Temporary script”, Python as the language, and `${surfice}` under “Run with”. The scripts are similar to those of MRIcroGL.
 
 **Step 1: open a surface.**
 
+**The same on all three systems** (Direct):
+
 ```text
-${surfice} "${hcp_dir}/${sub}/MNINonLinear/${sub}.L.pial.164k_fs_LR.surf.gii"
+"${surfice}" "${hcp_dir}/${sub}/MNINonLinear/${sub}.L.pial.164k_fs_LR.surf.gii"
 ```
 
 ![Surf Ice with the left pial surface](../images/view-surfice-1.png)
 
 **Step 2: load a bundle and make the cortex transparent.** Through a solid cortex you cannot see the bundle inside it.
+
+**The same on all three systems** (Temporary script, Python, run with `${surfice}`):
 
 ```python
 import gl
@@ -562,6 +821,8 @@ gl.shaderxray(0.7, 0.6)
 Both numbers of `shaderxray` lie between 0 and 1. The first is the opacity of the cortex, the second is how much of the bundle shows through.
 
 **Step 3: fix the direction, the colors and the width.**
+
+**The same on all three systems** (Temporary script, Python, run with `${surfice}`):
 
 ```python
 import gl
@@ -589,26 +850,36 @@ gl.scriptformvisible(0)
 
 ### DSI Studio
 
+**Install it first.** Download it from the [DSI Studio website](https://dsi-studio.labsolver.org/download.html) for any of the three systems. Put its location into the constant `dsi_studio` ([section 6.1](#61-ways-to-start-a-program)). Open it once by hand and read the license agreement before you decide whether to accept it. Accepting also signs you in to the server of DSI Studio; until you accept, the agreement comes first at every start and covers the image.
+
+There are two ways to open it: step 1 opens a file; from step 2 on, `--action=vis` also loads bundles and sets the direction. The commands are exactly the same on all three systems.
+
 **Step 1: open a file.** Images, `.fz`, `.fib.gz` and bundles all open this way:
 
+**The same on all three systems** (Direct):
+
 ```text
-${dsi_studio} "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
+"${dsi_studio}" "${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz"
 ```
 
-On Windows, version 2026.7.25 only shows its start page this way, without the image. Use the command of step 2 there, without `--cmd` if you only want the image.
+On Windows, version 2026.7.25 only shows its start page this way, without the image. Use the command of step 2 there, without `--cmd` if you only want the image. On macOS, a DSI Studio that is already open takes the image and shows it behind its main window; close it before you start QC.
 
 **Step 2: load a bundle on top of an image.** For your own diffusion data, `--source` is the reconstruction, `.fz` or `.fib.gz`:
 
+**The same on all three systems** (Direct):
+
 ```bash
-${dsi_studio} --action=vis --stay_open=1 \
+"${dsi_studio}" --action=vis --stay_open=1 \
   --source="${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
   --cmd="open_tract,${tracts_dir}/CST.tck"
 ```
 
 **Step 3: fix the direction and the zoom.**
 
+**The same on all three systems** (Direct):
+
 ```bash
-${dsi_studio} --action=vis --stay_open=1 \
+"${dsi_studio}" --action=vis --stay_open=1 \
   --source="${hcp_dir}/${sub}/MNINonLinear/T1w.nii.gz" \
   --cmd="open_tract,${tracts_dir}/CST.tck+set_view,1+set_zoom,1"
 ```
@@ -622,24 +893,34 @@ ${dsi_studio} --action=vis --stay_open=1 \
 | `set_zoom,1` | The zoom |
 | `--stay_open=1` | Keeps the window open afterwards; without it the program ends at once. Ignore the message in Run output that it is not recognized |
 
-With `--action=vis`, the window takes about ten seconds to appear. The window with the license agreement comes up at every start until you accept it there. Read it first; accepting also signs you in to the server of DSI Studio.
+With `--action=vis`, the window takes about ten seconds to appear.
 
 ## 6.9 Folders, pictures and web pages
 
-Not every check needs an image viewer. For the following ones the programs of your system are enough, and the ratings go into EasyQC in the same way:
+Not every check needs an image viewer. For folders, pictures and web pages the programs of your system are enough, and the ratings go into EasyQC in the same way. The command has a different name on each system: `xdg-open` on Linux, `open` on macOS, `explorer` on Windows. The path is written the same way; on Windows you can also write `/`, which EasyQC changes to `\` for `explorer`.
 
-| System | Command |
-| --- | --- |
-| Linux | `xdg-open "path"` (some systems also have `open`) |
-| macOS | `open "path"` |
-| Windows | `explorer "path"`, with `\` in the path |
+These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for web pages. If you use several desktops at the same time on Linux, such as the screen and VNC, the window may open on another one; see the [FAQ](11-faq.md#113-opening-images).
 
-These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for pictures and web pages.
+When Windows opens a `.png` or `.html` file for the first time, it may ask which program to use. Double-click one such file in its folder before you start QC, choose the program and tell Windows to always use it.
 
 ### Folders: did the processing finish?
 
+**Linux** (Direct):
+
 ```text
 xdg-open "${subjects_dir}/${sub}"
+```
+
+**macOS** (Direct):
+
+```text
+open "${subjects_dir}/${sub}"
+```
+
+**Windows** (Direct):
+
+```text
+explorer "${subjects_dir}/${sub}"
 ```
 
 ![The file manager with the results of this subject](../images/view-folder.png)
@@ -650,8 +931,22 @@ Use this to check whether the processing finished and whether the important file
 
 Many pipelines write PNG or SVG images for checking. With one picture per item, write its path with placeholders:
 
+**Linux** (Direct):
+
 ```text
 xdg-open "${pictures_dir}/${easyqcid}.png"
+```
+
+**macOS** (Direct):
+
+```text
+open "${pictures_dir}/${easyqcid}.png"
+```
+
+**Windows** (Direct):
+
+```text
+explorer "${pictures_dir}/${easyqcid}.png"
 ```
 
 ![The picture viewer with the check image of this item](../images/view-picture.png)
@@ -660,27 +955,43 @@ If EasyQC should close the previous picture when you go on, write the name of th
 
 ### Web pages: the reports of fMRIPrep, QSIPrep and MRIQC
 
+**Linux** (Direct):
+
 ```text
 xdg-open "${reports_dir}/${easyqcid}.html"
 ```
 
-The default browser opens a tab for every item, and they pile up. With the name of the browser and `--new-window`, every item gets its own window:
+**macOS** (Direct):
 
 ```text
-${browser} --new-window "${reports_dir}/${easyqcid}.html"
+open "${reports_dir}/${easyqcid}.html"
+```
+
+**Windows** (Direct):
+
+```text
+explorer "${reports_dir}/${easyqcid}.html"
+```
+
+The default browser opens a tab for every item, and they pile up. With the name of the browser and `--new-window`, every item gets its own window:
+
+**The same on all three systems** (Direct):
+
+```text
+"${browser}" --new-window "${reports_dir}/${easyqcid}.html"
 ```
 
 ![The browser with the web page of this item](../images/view-web.png)
 
-`${browser}` is `firefox`, `google-chrome` or another browser. If the browser is already running, the new window belongs to it, and EasyQC still cannot close it. To have only one window, close your other browser windows before you start QC.
+`${browser}` is the location of your browser ([section 6.1](#61-ways-to-start-a-program)). Firefox, Chrome and Edge all know `--new-window`. If the browser is already running, the new window belongs to it, and EasyQC still cannot close it. To have only one window, close your other browser windows before you start QC.
 
 | Pipeline | Where the report is | Command |
 | --- | --- | --- |
-| fMRIPrep | `sub-001.html` in the output folder | `${browser} --new-window "${fmriprep_dir}/sub-${sub}.html"` |
-| QSIPrep | `sub-001.html` in the output folder | `${browser} --new-window "${qsiprep_dir}/sub-${sub}.html"` |
-| MRIQC | `sub-001_T1w.html` in the output folder | `${browser} --new-window "${mriqc_dir}/${report_name}"` |
+| fMRIPrep | `sub-001.html` in the output folder | `"${browser}" --new-window "${fmriprep_dir}/sub-${sub}.html"` |
+| QSIPrep | `sub-001.html` in the output folder | `"${browser}" --new-window "${qsiprep_dir}/sub-${sub}.html"` |
+| MRIQC | `sub-001_T1w.html` in the output folder | `"${browser}" --new-window "${mriqc_dir}/${report_name}"` |
 
-The reports refer to their figures by relative paths, so keep the HTML file together with the folder `figures` beside it. Reports on a web server open the same way; write the address instead of the path, for example `${browser} --new-window "https://…/sub-${sub}.html"`.
+The reports refer to their figures by relative paths, so keep the HTML file together with the folder `figures` beside it. Reports on a web server open the same way; write the address instead of the path, for example `"${browser}" --new-window "https://…/sub-${sub}.html"`.
 
 The file `group_T1w.tsv` of MRIQC holds the metrics of every item. Merge it into the list ([section 4.5](04-lists.md#45-write-to-the-master-qc-list)) and use the metrics to filter the items that need a closer look.
 
@@ -688,18 +999,26 @@ The file `group_T1w.tsv` of MRIQC holds the metrics of every item. Merge it into
 
 ### Programs in a conda environment
 
-Usually **you do not have to activate the environment; the full path of the program inside it is enough**. Activate the environment once in a terminal and find the path with `which`:
+Usually **you do not have to activate the environment; the full path of the program inside it is enough**. Activate the environment once in a terminal and find the path:
 
 ```bash
 conda activate mriqc
-which mriqc          # /home/me/miniconda3/envs/mriqc/bin/mriqc
+which mriqc          # Windows: where mriqc
 ```
+
+| System | Python in the environment `qc` | Other programs in the environment |
+| --- | --- | --- |
+| Linux | `/home/me/miniconda3/envs/qc/bin/python` | `/home/me/miniconda3/envs/qc/bin/…` |
+| macOS | `/Users/me/miniconda3/envs/qc/bin/python` | `/Users/me/miniconda3/envs/qc/bin/…` |
+| Windows | `C:/Users/me/miniconda3/envs/qc/python.exe` | `C:/Users/me/miniconda3/envs/qc/Scripts/….exe` |
+
+There are three ways, shown here for Linux; on the other systems use the places above:
 
 | Way | Command | Good for |
 | --- | --- | --- |
 | Full path (Direct) | `/home/me/miniconda3/envs/fsleyes/bin/fsleyes "${t1}"` | most Python programs |
 | `conda run` (Direct) | `/home/me/miniconda3/bin/conda run --no-capture-output -n mriqc mriqc --version` | programs that need an active environment. `--no-capture-output` shows their output while they run |
-| Activate, then run (Shell) | `. /home/me/miniconda3/etc/profile.d/conda.sh && conda activate mriqc && mriqc …` | several programs of the environment in one command |
+| Activate, then run (Shell) | `. /home/me/miniconda3/etc/profile.d/conda.sh && conda activate mriqc && mriqc …`; Batch on Windows: `call C:\Users\me\miniconda3\condabin\conda.bat activate mriqc && mriqc …` | several programs of the environment in one command |
 
 Your own scripts work the same way: `/home/me/miniconda3/envs/qc/bin/python /home/me/scripts/plot_fd.py "${confounds}"`. A script can draw a figure and open a window, and EasyQC treats it like any viewer.
 
@@ -707,11 +1026,22 @@ The conda environment of FSL is an exception. `conda run` does not set `FSLDIR`,
 
 ### Process this item with a program in Docker
 
-This runs MRIQC for the current item (Shell):
+This runs MRIQC for the current item.
+
+**Linux** (Shell):
 
 ```bash
 docker run --rm --init -u "$(id -u):$(id -g)" -e HOME=/work/home \
   -v "${bids_dir}":/data:ro -v "${mriqc_dir}":/out -v "${work_dir}":/work \
+  nipreps/mriqc:24.0.2 /data /out participant \
+  --participant-label ${sub} -m T1w --no-sub -w /work
+```
+
+**macOS and Windows** (Direct). Files written by Docker Desktop belong to you anyway, so `-u` and `HOME` are not needed:
+
+```bash
+docker run --rm --init \
+  -v "${bids_dir}:/data:ro" -v "${mriqc_dir}:/out" -v "${work_dir}:/work" \
   nipreps/mriqc:24.0.2 /data /out participant \
   --participant-label ${sub} -m T1w --no-sub -w /work
 ```
@@ -726,7 +1056,7 @@ docker run --rm --init -u "$(id -u):$(id -g)" -e HOME=/work/home \
 
 `docker` must run without `sudo`. One item takes several minutes; follow it under “Run output” in the debug window.
 
-A program with windows inside a container, such as Freeview in a FreeSurfer image, also needs your display: add `-e DISPLAY="$DISPLAY" -v /tmp/.X11-unix:/tmp/.X11-unix:ro` and run `xhost +si:localuser:"$(id -un)"` once before. If you can install the program on your computer, that is easier.
+On Linux, a program with windows inside a container, such as Freeview in a FreeSurfer image, also needs your display: add `-e DISPLAY="$DISPLAY" -v /tmp/.X11-unix:/tmp/.X11-unix:ro` and run `xhost +si:localuser:"$(id -un)"` once before. If you can install the program on your computer, that is easier.
 
 Singularity and Apptainer, common on clusters, are similar:
 
@@ -753,7 +1083,15 @@ If there is no check image, let the module run a few lines of code that draw one
 
 ![Two rows of curves: rotation above, translation below](../images/view-plot.png)
 
-**Python**. The program is a Python that has matplotlib, such as `/home/me/miniconda3/envs/qc/bin/python`:
+The code is the same on all three systems. Only the program under “Run with” differs:
+
+| Language | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Python (with matplotlib) | `/home/me/miniconda3/envs/qc/bin/python` | `/Users/me/miniconda3/envs/qc/bin/python` | `C:/Users/me/miniconda3/envs/qc/python.exe` |
+| MATLAB | `matlab` | `/Applications/MATLAB_R2023b.app/bin/matlab` | `matlab` |
+| R | `Rscript` | `Rscript` | `C:/Program Files/R/R-4.3.1/bin/Rscript.exe` |
+
+**Python**:
 
 ```python
 import matplotlib.pyplot as plt
@@ -772,7 +1110,7 @@ plt.show()
 
 If no window appears and there is no error, this Python has nothing to show figures with. Run `pip install PyQt6`.
 
-**MATLAB**. The program is `matlab`:
+**MATLAB**. On Windows use R2020a or newer. Earlier versions read code in the encoding of the system and garble Chinese and other non-English characters in the code or in paths.
 
 ```matlab
 mc = load('-ascii', '${ccs_dir}/${sub}/${moddir}/rest_mc.1D');
@@ -783,7 +1121,7 @@ subplot(2, 1, 2); plot(mc(:, 4:6)); ylabel('shift (mm)'); xlabel('volume');
 legend('superior', 'left', 'posterior');
 ```
 
-**R**. The program is `Rscript`:
+**R**:
 
 ```r
 mc <- as.matrix(read.table("${ccs_dir}/${sub}/${moddir}/rest_mc.1D"))
@@ -796,4 +1134,46 @@ legend("bottomleft", c("superior", "left", "posterior"), col = 1:3, lty = 1, bty
 
 The program ends when you close the figure, and EasyQC closes it when you go to the next item. If the code is long or several modules use it, save it as a script and write one line in the module, for example `python3 /data/ISYB/scripts/plot_motion.py "${ccs_dir}/${sub}/${moddir}/rest_mc.1D"`.
 
-> **What was checked.** The commands and pictures of this chapter were started by EasyQC on Ubuntu 24.04 and looked at one by one: Freeview (source code of December 2026), MRIcroGL 1.2, wb_view 1.5.0, FSLeyes 1.20, ITK-SNAP 4.2.2, mrview 3.0.4, Surf Ice 1.0, the file manager, the picture viewer, the browser, and the plots in Python, R and Octave. Version 6.0 of Freeview has all options used here. For DSI Studio (December 2026) only opening an image and loading a bundle were checked; the direction and the zoom follow its source code. Temporary scripts in MATLAB R2026b were checked on Linux for starting, placeholders, errors and plots. `conda run`, the setup scripts of FSL, and `--init` and `-u` of Docker were checked on Ubuntu with the code that EasyQC uses to start programs. Not checked: that MATLAB ends when its figures are closed, the forms for Windows and macOS, `bash -lc 'module load …'`, the `bash -c` form for the tools of FreeSurfer, programs with windows in containers, and Apptainer.
+## 6.13 Faster opening
+
+After you choose the next item, almost all of the waiting is for the viewer to start and read its files. The table was measured with ISYB, in seconds from the click until the picture stands still, for the first item / the following items:
+
+| What is opened | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| MRIcroGL, one image | 2.0 / 2.6 | 2.4 / 2.6 | 1.5 / 1.6 |
+| Freeview, one image | 7.2 / 3.5 | 2.5 / 2.6 | 2.1 / 2.3 |
+| Freeview, with four surfaces | 11.5 / 12.4 | 9.2 / 10.0 | 14.7 / – |
+| Freeview, with parcellation | 14.1 / 15.2 | 11.3 / 12.1 | 14.9 / – |
+| Freeview, with mask and window options | 17.2 / 18.5 | 17.8 / 17.8 | 22.3 / – |
+| wb_view, one image | 8.3 / 8.7 | 2.2 / 1.9 | 1.9 / 1.9 |
+| wb_view, one image, `-style Fusion` | 3.6 / 4.3 | 1.8 / 1.8 | 1.7 / 2.0 |
+| wb_view, scene for the registration | 11.3 / 11.6 | 11.2 / 9.2 | 4.3 / 4.1 |
+| wb_view, scene for the registration, `-style Fusion` | 6.8 / 7.4 | as in the row above | 4.0 / 4.2 |
+| wb_view, scene for maps, `-style Fusion` | 5.0 / 5.4 | 2.2 / 2.2 | 2.8 / 2.5 |
+| FSLeyes, one image | 11.0 / 2.3 | 7.2 / 8.1 | 2.4 / 3.4 |
+| ITK-SNAP, one image | 2.6 / 3.4 | 2.7 / 2.2 | 2.5 / 1.7 |
+| mrview, one image | 1.1 / 1.4 | 0.9 / 0.5 | 0.3 / 0.4 |
+| Surf Ice, one surface | 1.1 / 1.6 | 1.3 / 1.1 | 0.6 / 0.8 |
+
+Windows is a laptop with a Ryzen 7 4800H (Freeview and FSLeyes in WSL), macOS an M1 Max, and Linux a VNC desktop on a Xeon 6330 server, drawn by the processor and not by a graphics card. The columns therefore do not tell which system is faster; compare the rows within a column to see what saves time.
+
+“–” was not measured correctly: Freeview 6.0 on this Linux computer shows the image, pauses for some seconds and then draws the surfaces, and the measurement ended in the pause. Five items in a row with the same files, as in the example of the article, took 18 to 24 seconds each.
+
+- **Load only what the check needs.** In Freeview, the four surfaces, the parcellation and the mask take several seconds each and turn two or three seconds into about twenty. For head motion use MRIcroGL or step 1 of Freeview, and keep step 4 for the surface reconstruction.
+- **Add `-style Fusion` to wb_view on Windows.** It saves four or five seconds per item.
+- **With many items, go through them with a fast module first.** If an item opens two programs, you wait for the slower one. Use a module that opens only the raw image to take out what is clearly not good enough, and let the slow module show only the rest ([section 5.3](05-modules.md#53-which-items-to-check)).
+- **The first item is slower.** After the computer starts, WSL has to start as well. Open any item before you begin; after that it is faster.
+- **Get rid of windows that come up at the start.** Open ITK-SNAP (updates) and DSI Studio (license agreement) once by hand.
+- **MATLAB starts anew for every item**, which takes from a few seconds to half a minute. With many items use Python or R, which need about a second.
+
+To find out how long your own module takes, choose “Run” in the debug window and count the seconds until the image is there. Then leave out a file and compare.
+
+> **What was checked.** The following were started by EasyQC and looked at one by one; on macOS the scene for the registration was looked at in a terminal.
+>
+> - **Linux** (Ubuntu 22.04): Freeview of FreeSurfer 6.0.0, MRIcroGL 1.2, wb_view 1.5.0, FSLeyes of FSL 6.0.7, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, the picture viewer, Chrome, and the plots in Python and R. Also looked at on a computer with Ubuntu 24.04: Freeview from the source code of December 2026, the file manager, the registration of the functional image in Freeview, and the plot in Octave.
+> - **macOS** (15.5, Apple silicon): Freeview 7.3.2, MRIcroGL 1.2, wb_view 2.0.1, FSLeyes 1.20.2, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, Finder, Preview, Chrome, and the plots in Python and R.
+> - **Windows** (10 22H2): Freeview 7.4.1 and FSLeyes 1.20.2 in WSL, MRIcroGL 1.2, wb_view 2.2.1, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, the file explorer, web pages in Chrome, and the plots in R and MATLAB R2019b.
+>
+> DSI Studio was checked on Ubuntu 24.04 for opening an image and loading a bundle; the direction and the zoom follow its source code. On macOS and Windows it stopped at the license agreement, and no image was seen. Version 6.0 of Freeview has all options used here except `edgecolor=overlay` ([section 6.2](#step-3-add-the-parcellation-colors-and-contrast)). Temporary scripts in MATLAB R2026b were checked on Linux for starting, placeholders, errors and plots. `conda run`, the setup scripts of FSL, and `--init` and `-u` of Docker were checked on Ubuntu.
+>
+> Not checked: opening pictures and web pages with `explorer` on Windows, which stopped at the question which program to use; step 3 of FSLeyes on Windows without the window options; the registration in Freeview and the map without a scene on macOS and Windows; the PowerShell form that replaces only file names; the forms for conda and Docker on macOS and Windows; the plot in Python on Windows; that MATLAB ends when its figures are closed; `bash -lc 'module load …'`; the `bash -c` form for the tools of FreeSurfer; programs with windows in containers; and Apptainer.

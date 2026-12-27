@@ -380,6 +380,12 @@ def _explorer_command(command: str) -> str:
     return match[0] + arguments
 
 
+def join_continued_lines(command: str) -> str:
+    """One command written over several lines, each but the last ending in ``\\``."""
+
+    return command.replace("\\\r\n", " ").replace("\\\n", " ")
+
+
 def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     """Return the save-time warning for direct-execution Shell syntax, if any.
 
@@ -401,6 +407,7 @@ def direct_mode_shell_syntax_warning(code: str, interper: str) -> str | None:
     if script is not None:
         segments = [script.program]
     else:
+        text = join_continued_lines(text)
         parts = split_multicmd_template(text)
         if parts is None:
             segments = [text]
@@ -816,12 +823,7 @@ class CodeExecutor:
         return CommandPreview("direct", tuple(parts))
 
     def _normalize_command_text(self, command: str) -> str:
-        return (
-            command
-            .replace("\\\r\n", " ")
-            .replace("\\\n", " ")
-            .strip()
-        )
+        return join_continued_lines(command).strip()
 
     def _split_windows_command_line(self, command: str) -> list[str]:
         """Split a command using Windows C-runtime quoting rules.

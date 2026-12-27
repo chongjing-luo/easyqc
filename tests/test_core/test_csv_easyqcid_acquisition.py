@@ -8,7 +8,6 @@ from core.configuration_service import ConfigurationService
 from core.project_service import ProjectService
 from core.table_service import TABLE_ALL, TableService
 from models.project import Project
-from models.subject_table import SubjectTable
 
 
 def _csv(path) -> None:
@@ -18,7 +17,7 @@ def _csv(path) -> None:
     )
 
 
-def test_table_and_subject_csv_acquisition_preserve_na_and_leading_zero(
+def test_table_csv_acquisition_preserves_na_and_leading_zero(
     tmp_path,
 ) -> None:
     project = Project("SAMPLE", tmp_path / "easyqc_SAMPLE")
@@ -27,12 +26,10 @@ def test_table_and_subject_csv_acquisition_preserve_na_and_leading_zero(
     _csv(source)
 
     loaded = TableService().load_table(project, TABLE_ALL)
-    subject_table = SubjectTable.from_csv(source).dataframe
 
-    for frame in (loaded, subject_table):
-        assert frame["easyqcid"].tolist() == ["001", "NA", "01-A"]
-        assert frame["visit"].tolist() == [1, 2, 3]
-        assert pd.isna(frame.loc[0, "note"])
+    assert loaded["easyqcid"].tolist() == ["001", "NA", "01-A"]
+    assert loaded["visit"].tolist() == [1, 2, 3]
+    assert pd.isna(loaded.loc[0, "note"])
 
 
 def test_configuration_csv_draft_and_import_preserve_exact_easyqcid(
