@@ -20,15 +20,15 @@ All five rating fields use scores from 0 to 3, with the criteria listed in Table
 
 **Table 2.2. Rating criteria**
 
-| Rating field | 0: complete failure | 1: severe defects that affect subsequent analyses | 2: minor defects that are unlikely to affect subsequent analyses | 3: no visible defects |
+| Rating field | 0: complete failure | 1: severe defects | 2: moderate defects | 3: no or negligible defects |
 |---|---|---|---|---|
-| Head motion (`headmotion`) | Tissue boundaries cannot be identified | Marked ringing or blurring; some tissue boundaries are unclear | Slight ringing; tissue boundaries are clear | No ringing or blurring |
-| Skull stripping (`skullstrip`) | Most of the brain is missing, or most of the skull remains | Cortex is clearly missing, or remaining non-brain tissue affects the pial surface | A small amount of non-brain tissue remains without affecting the cortex | The mask matches the brain boundary |
-| Cortical surface reconstruction (`fsrecon`) | Surfaces are missing or deviate from the tissue boundaries over large areas | Surfaces clearly deviate from the tissue boundaries in several places | Surfaces deviate slightly in a few places | Surfaces match the tissue boundaries |
-| Functional-to-structural registration (`coregistrationHCP`) | The images are completely misaligned | There is a clear global offset or severe local misalignment | There is slight local misalignment | The surface contours match the functional image |
-| Seed-based functional connectivity (`quality`) | No network is visible | A network is barely visible, with marked scattered patches or widespread positive correlations | The network is recognizable but interrupted in places | The network is clear and coherent |
+| Head motion (`headmotion`) | Most tissue boundaries cannot be identified | Marked ringing or blurring; some tissue boundaries are unclear | Visible ringing; a few boundaries are slightly blurred | No ringing or blurring, or only slight ringing; tissue boundaries are clear |
+| Skull stripping (`skullstrip`) | Most of the brain is missing or most of the skull remains, or severe head motion prevents rating | The mask cuts deeper than 3 mm, reaching the white matter; or remaining non-brain tissue affects the pial surface | The mask cuts about 2 mm into the brain; or a small amount of non-brain tissue remains without affecting the cortex | The mask matches the brain boundary, or the cut is less than 1 mm |
+| Cortical surface reconstruction (`fsrecon`) | Failed reconstruction: gyri are missing over most of a lobe or the whole brain; deviation of more than 1 cm | Severe loss in one region, or many gyral defects across the brain; deviation of 3 mm to 1 cm | Many defects in a few regions, many gyral breaks across the brain, or a large protrusion; deviation of about 3 mm | No errors, or only a few gyral breaks, a small protrusion, or a local parcellation error; deviation of up to 2 mm |
+| Functional-to-structural registration (`coregistrationHCP`) | The contours and the functional image are globally misaligned | Deviation of more than 3 mm | Deviation of 2–3 mm; it may exceed 3 mm locally but not overall | No deviation, or a deviation of about 1 mm |
+| Seed-based functional connectivity (`quality`) | No network structure is visible; fragmented patches cover the cortex | A network is barely visible, with marked scattered patches or widespread positive correlations | The network is recognizable but interrupted in places | The network is clear and coherent, with contiguous positive and negative regions |
 
-These criteria were defined for the healthy adults in this example on the basis of our laboratory's practice. Other samples or research aims require their own criteria ([section 5.4](05-modules.md#rating-criteria)).
+Items with a score of 0 are unusable. Items with a score of 1 should be corrected and rated again. Items with a score of 2 should be used with caution. If an item has several problems, the lowest score applies. The criteria are based on our laboratory's practice and are specific to the healthy adults in this example; other samples or research aims require their own criteria ([section 5.4](05-modules.md#rating-criteria)).
 
 ## 2.2 Data and software
 
@@ -172,7 +172,6 @@ This module has two launch commands, which open two programs simultaneously. MRI
    import gl
    gl.windowposition(0,0,1400,1000)
    gl.loadimage("{bids_dir}/${path2file}/${filename}")
-   gl.opacity(1,30)
    ```
 
 2. The lower part of the window shows the command with the current item's values, which can be used to check the image path. Choose “Run”. When MRIcroGL has opened the item's image, choose “Apply and save module”.

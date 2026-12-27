@@ -125,7 +125,7 @@
    "button": {},
    "commands": {
     "1": {
-     "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.windowposition(0,0,1400,1000)\ngl.loadimage(\"{bids_dir}/${path2file}/${filename}\")\ngl.opacity(1,30)",
+     "code": "SCRIPT {mricrogl_dir}\nimport gl\ngl.windowposition(0,0,1400,1000)\ngl.loadimage(\"{bids_dir}/${path2file}/${filename}\")",
      "interper": "direct"
     },
     "2": {

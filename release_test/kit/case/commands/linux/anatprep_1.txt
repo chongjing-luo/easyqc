@@ -1,4 +1,3 @@
 import gl
 gl.windowposition(0,0,1400,1000)
 gl.loadimage("{bids_dir}/${path2file}/${filename}")
-gl.opacity(1,30)

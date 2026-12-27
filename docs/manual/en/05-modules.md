@@ -93,7 +93,7 @@ Tags are checkboxes, and an item can have several. They suit questions of the ki
 
 ### Rating criteria
 
-EasyQC does not prescribe criteria, but the reliability of your results depends on them. The five rating items of ISYB share one scale: 0 complete failure, 1 severe defects, 2 minor defects, 3 no visible defects. Each score is then described for each item; see [Table 2.2](02-isyb-example.md#21-design-of-the-example). A shared scale lets you use one cut-off for all items: 2 or higher passes. This is only an example. Your criteria depend on the purpose of the study and on the sample.
+EasyQC does not prescribe criteria, but the reliability of your results depends on them. The five rating items of ISYB share one scale: 0 complete failure, 1 severe defects, 2 moderate defects, 3 no or negligible defects. Each score is then described for each item; see [Table 2.2](02-isyb-example.md#21-design-of-the-example). A shared scale lets you use one cut-off for all items: 2 or higher passes. This is only an example. Your criteria depend on the purpose of the study and on the sample.
 
 To set your own criteria, we suggest that you:
 
