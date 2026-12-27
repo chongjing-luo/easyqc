@@ -58,7 +58,7 @@
 | 哪些要复核 | 筛选 `anatprep.rater1.tag1` 等于 `True` |
 | 皮层重建不合格的 | 筛选 `anatprep.rater1.score3` 属于 `0`、`1` |
 | 每人评了多少 | 项目页的进度表；或长表里按 `module_name`、`rater` 筛选看行数 |
-| 最终用哪些数据 | 新增列 › 条件生成，或者写公式 `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`；几项一起判断见 [10.8 节](10-worked-example.md#108-得到纳入名单) |
+| 最终用哪些数据 | 新增列 › 条件生成，或者写公式 `IF(VALUE([anatprep.rater1.score3]) >= 2, "include", "exclude")`；几项一起判断见 [8.5 节](#带过来的列用在哪里) |
 
 ### 新增列存到哪里
 
@@ -142,7 +142,15 @@ ISYB 的 `anatprep` 模块给结构像评三项：头动、颅骨剥离、皮层
 IF([mod] <> "func", BLANK(), IF(VALUE(COALESCE([fsrecon], "0")) >= 2, "include", "exclude"))
 ```
 
-五项评分一起判断的公式见 [10.8 节](10-worked-example.md#108-得到纳入名单)。
+五项评分一起判断时，全部评完才下结论，最低的一项不低于 2 才纳入：
+
+```text
+IF([mod] <> "func", BLANK(),
+  IF(COUNT([headmotion], [skullstrip], [fsrecon], [coregistrationHCP.rater1.score1], [checkSFC.rater1.score1]) < 5, "unrated",
+    IF(MIN(VALUE([headmotion]), VALUE([skullstrip]), VALUE([fsrecon]), VALUE([coregistrationHCP.rater1.score1]), VALUE([checkSFC.rater1.score1])) >= 2, "include", "exclude")))
+```
+
+`COUNT` 那一行不能省：`MIN` 会跳过空值，漏评的条目会被当成合格。还可以加上别的条件，例如平均头动不超过 0.2：在 `>= 2` 后面接 `AND [fd_mean] <= 0.2`。用 Python 写的同一个判断见 [2.7 节](02-isyb-example.md#标记合格的功能像)。
 
 **当作模块的筛选条件。** 例如 `mod` 等于 `func`，并且 `fsrecon` 属于 `2`、`3`：重建不合格的被试，功能像就不进队列，还没评的也不进。评分是文字，所以用“属于”，不能用“大于等于”。
 
@@ -219,7 +227,7 @@ freeview -v "${subjects_dir}/${anat_fsrecon_dir}/mri/orig/001.mgz" \
 - 质控窗口开着时来源的评分变了，带过来的值会更新，但队列不变；重新启动质控才按新的评分筛选。
 - 关联用到的列从名单里删掉后，只有这条关联暂时不起作用，并提示缺哪一列，项目照常打开。
 
-从头做一遍的例子见 [10.7 节](10-worked-example.md#107-把结构像的评分带到功能像)。
+从头做一遍的例子见 [2.7 节](02-isyb-example.md#关联结构像的评分)。
 
 ## 8.6 导出
 

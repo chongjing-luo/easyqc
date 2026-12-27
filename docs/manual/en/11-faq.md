@@ -1,19 +1,19 @@
-# 12 FAQ
+# 11 FAQ
 
 Look for what you see, and find the reason and what to do.
 
-## 12.1 Installation and start
+## 11.1 Installation and start
 
 | What you see | Reason | What to do |
 |---|---|---|
 | `sudo apt install EasyQC-….deb` says that it cannot find the package | apt looks for a package of that name in its sources | Put `./` in front of the file name: `sudo apt install ./EasyQC-….deb` |
-| Windows says it “protected your PC”, or macOS cannot verify the developer | The installer has no code signature | [Section 11.2](11-install.md#112-install-easyqc) |
+| Windows says it “protected your PC”, or macOS cannot verify the developer | The installer has no code signature | [Section 10.2](10-install.md#102-install-easyqc) |
 | Starting from source fails because a Qt platform library is missing | Ubuntu or Debian lacks `libxcb-cursor0` | `sudo apt install libxcb-cursor0` |
-| After an upgrade the list of projects and the templates are empty | Installers use a separate data folder for every version | Copy the files from the old folder, or set `EASYQC_DATA_ROOT` ([section 11.6](11-install.md#116-upgrade-data-folder-and-uninstall)) |
+| After an upgrade the list of projects and the templates are empty | Installers use a separate data folder for every version | Copy the files from the old folder, or set `EASYQC_DATA_ROOT` ([section 10.6](10-install.md#106-upgrade-data-folder-and-uninstall)) |
 | The interface is in another language | It follows the language of the system | “Settings › Language” |
 | Module names are almost invisible, with text and background in the same color | A problem of version 1.4.1 and earlier when the system uses dark mode | Upgrade; until then set the system to light mode |
 
-## 12.2 Importing a list
+## 11.2 Importing a list
 
 | What you see | Reason | What to do |
 |---|---|---|
@@ -28,7 +28,7 @@ Look for what you see, and find the reason and what to do.
 | The identifier `001` became `1` | The file was opened and saved in Excel | Import the original data again; in Excel, set the column to text first |
 | `run-1` in a command became `run-1.0` | Up to version 1.4.1 this happened to columns of whole numbers with empty cells | Upgrade and import the column again |
 
-## 12.3 Opening images
+## 11.3 Opening images
 
 | What you see | Reason | What to do |
 |---|---|---|
@@ -80,7 +80,7 @@ Look for what you see, and find the reason and what to do.
 | The number beside “Running” stays the same after you close a window | On macOS, closing a window does not end the program; click that number and end it there |
 | `DYLD_LIBRARY_PATH` has no effect | The system removes it from what programs such as `/bin/sh` receive; set it in the script that starts the program |
 
-## 12.4 Rating and saving
+## 11.4 Rating and saving
 
 | What you see | Reason | What to do |
 |---|---|---|
@@ -95,7 +95,7 @@ Look for what you see, and find the reason and what to do.
 | `leave` is empty in the rating history | You have not left the item since the save, or EasyQC ended unexpectedly | Nothing; all saved ratings are there |
 | Some items are missing in the queue | The filter of the module leaves them out | “View list” on the module page |
 
-## 12.5 Results
+## 11.5 Results
 
 | What you see | Reason | What to do |
 |---|---|---|
@@ -111,7 +111,7 @@ Look for what you see, and find the reason and what to do.
 | You check functional images and need ratings or paths of the structural image | They are in another row | Set up a result association ([section 8.5](08-results.md#85-result-associations-use-data-from-another-row)) |
 | The columns of a result association are empty | Nothing matched, the source is not rated yet, or the rater has changed | Read how many target rows match the source group, and choose the rating columns again |
 
-## 12.6 Projects and sharing
+## 11.6 Projects and sharing
 
 | What you see | Reason | What to do |
 |---|---|---|
@@ -123,6 +123,6 @@ Look for what you see, and find the reason and what to do.
 | Constants use each other in a circle, or `{…}` is left in a command | Constants refer to each other, or a name is misspelled | Look at “Actual value” on the page “Constants”; mistakes are orange ([section 3.4](03-projects-constants.md#34-constants)) |
 | Another account cannot write to a shared project | The permissions of the folder | `chmod -R g+rw easyqc_<project name>` |
 
-## 12.7 Reporting a problem
+## 11.7 Reporting a problem
 
 When you open an issue on GitHub, state the version of EasyQC (`--version`), your system, what you did and what you saw, and attach the log of that day ([section 9.9](09-mechanisms.md#99-logs-size-and-speed) says where it is). Before you send them, check logs and screenshots for paths and identifiers that must not become public.

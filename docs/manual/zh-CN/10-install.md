@@ -1,8 +1,8 @@
-# 11 安装
+# 10 安装
 
 EasyQC 本身不显示图像，所以要准备两样东西：EasyQC，以及你用来看图的软件。
 
-## 11.1 看图的软件
+## 10.1 看图的软件
 
 常用的有 Freeview（FreeSurfer 自带）、MRIcroGL、wb_view（Connectome Workbench）、FSLeyes（FSL 自带）、ITK-SNAP；看白质纤维用 mrview（MRtrix3 自带）、Surf Ice、DSI Studio；看 fMRIPrep、QSIPrep 等的网页报告用浏览器。各自适合看什么、命令怎样写，见[第 6 章](06-viewers.md)。按各软件的官方说明安装，EasyQC 不附带它们。
 
@@ -14,7 +14,7 @@ freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
 
 终端里能打开，EasyQC 里一般就能打开：它运行的是同一条命令，只是把路径换成当前条目的。
 
-## 11.2 安装 EasyQC
+## 10.2 安装 EasyQC
 
 | 方式 | 适合 | 需要自己装 Python 吗 |
 |---|---|---|
@@ -65,7 +65,7 @@ sudo apt install ./EasyQC-<版本>-linux-x86_64.deb
 
 Releases 页面上的 `SHA256SUMS` 列出每个文件的校验和。在下载目录中运行 `sha256sum --ignore-missing --check SHA256SUMS`，你下载的文件显示 `OK` 即完整。macOS 上运行 `shasum -a 256 文件名`，和 `SHA256SUMS` 里对应的那一行比较。
 
-## 11.3 从源码安装
+## 10.3 从源码安装
 
 Linux 和 macOS：
 
@@ -91,7 +91,7 @@ python easyqc.py
 
 以后每次进入 `easyqc` 文件夹，先运行 `.venv\Scripts\activate`，再运行 `python easyqc.py`。
 
-## 11.4 启动
+## 10.4 启动
 
 | 系统 | 从图标启动 | 从终端启动 |
 |---|---|---|
@@ -114,7 +114,7 @@ easyqc ISYB anatprep rater1 001_anat01        # 安装包
 
 四个参数依次是项目、模块、质控员和条目，必须同时给出。适合做成每位评分人的快捷方式，或从自己的脚本里调用。`--version` 显示版本，`--help` 显示帮助。
 
-## 11.5 三个系统的差别
+## 10.5 三个系统的差别
 
 项目文件夹在三个系统之间可以直接互换，差别在命令和路径上：
 
@@ -135,7 +135,7 @@ easyqc ISYB anatprep rater1 001_anat01        # 安装包
 
 `open` 在 Linux 上也常见，但含义因系统而异：有的发行版里它等于 `xdg-open`，有的没有。要在各系统通用时，把这个命令也设成常量，例如 `opener = xdg-open`，命令写 `{opener} {subjects_dir}/{sub}`。
 
-## 11.6 升级、数据位置和卸载
+## 10.6 升级、数据位置和卸载
 
 **升级**：安装新版本的安装包即可，不必先卸载；压缩包解压新的，删掉旧的文件夹；源码安装在 `easyqc` 文件夹中运行 `git pull` 和 `./setup.sh`。
 

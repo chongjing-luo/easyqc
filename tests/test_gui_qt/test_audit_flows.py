@@ -209,7 +209,7 @@ def test_a_jump_within_a_page_does_not_load_it_again(qtbot):
     qtbot.addWidget(browser)
     browser.resize(900, 600)
     browser.show()
-    path = "docs/manual/zh-CN/13-formula.md"
+    path = "docs/manual/zh-CN/12-formula.md"
     browser.show_page(path)
     loads = []
     text = browser.manual.text

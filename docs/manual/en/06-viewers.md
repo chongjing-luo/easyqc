@@ -23,7 +23,7 @@ The four modules of the example project ISYB use three of these programs:
 
 Every step has one picture. It is real and shows what the command opened for subject 001 of ISYB. The three systems show the same content and differ only in the frame of the window, so there is no picture for each system.
 
-To try them at once: in the example data, the projects `easyqc_viewers_linux`, `_mac` and `_windows` have every command below as a module. Import the one for your system ([section 10.10](10-worked-example.md#1010-compare-with-the-finished-project-isyb)).
+To try them at once: in the example data, the projects `easyqc_viewers_linux`, `_mac` and `_windows` have every command below as a module. Import the one for your system ([how to download it](02-isyb-example.md#22-data-and-software)).
 
 ## 6.1 Ways to start a program
 
@@ -185,7 +185,7 @@ wsl.exe -- bash -lic "freeview \
 | --- | --- |
 | `:edgecolor=red` | The color of the outline; red for the white surface |
 | `:annot=…` | Loads a parcellation, which colors the regions in the 3D view |
-| `:edgecolor=overlay` | The outline takes the colors of the parcellation, so you check the border and the regions together |
+| `:edgecolor=overlay` | The outline takes the colors of the parcellation, so you check the border and the regions together. Freeview 6.0 does not know this value and keeps a yellow line; everything else works. Version 7.3.2 on macOS also showed a yellow line |
 | `:grayscale=0,3500` | A fixed display range, so that every item has the same brightness. Choose the numbers for your own data (see [the end of this section](#a-tip-the-image-is-too-white-or-too-dark)) |
 
 ### Step 4: add the mask and fix the window
@@ -741,7 +741,7 @@ ISYB has no diffusion data. The bundles in this section come from the HCP1065 po
 
 ### mrview
 
-**Install it first.** Follow the [MRtrix3 website](https://www.mrtrix.org/download/): conda on Linux, an installer or conda on macOS, MSYS2 on Windows. Put the location of `mrview` into the constant `mrview` ([section 6.1](#61-ways-to-start-a-program)). On Windows you also have to set `HOME`, or it ends at once ([section 12.3](12-faq.md#123-opening-images)). The commands are exactly the same on all three systems.
+**Install it first.** Follow the [MRtrix3 website](https://www.mrtrix.org/download/): conda on Linux, an installer or conda on macOS, MSYS2 on Windows. Put the location of `mrview` into the constant `mrview` ([section 6.1](#61-ways-to-start-a-program)). On Windows you also have to set `HOME`, or it ends at once ([section 11.3](11-faq.md#113-opening-images)). The commands are exactly the same on all three systems.
 
 **Step 1: open an image.** For several images, write them one after the other and switch between them in the menu Image:
 
@@ -899,7 +899,7 @@ With `--action=vis`, the window takes about ten seconds to appear.
 
 Not every check needs an image viewer. For folders, pictures and web pages the programs of your system are enough, and the ratings go into EasyQC in the same way. The command has a different name on each system: `xdg-open` on Linux, `open` on macOS, `explorer` on Windows. The path is written the same way; on Windows you can also write `/`, which EasyQC changes to `\` for `explorer`.
 
-These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for web pages. If you use several desktops at the same time on Linux, such as the screen and VNC, the window may open on another one; see the [FAQ](12-faq.md#123-opening-images).
+These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for web pages. If you use several desktops at the same time on Linux, such as the screen and VNC, the window may open on another one; see the [FAQ](11-faq.md#113-opening-images).
 
 When Windows opens a `.png` or `.html` file for the first time, it may ask which program to use. Double-click one such file in its folder before you start QC, choose the program and tell Windows to always use it.
 
@@ -1174,6 +1174,6 @@ To find out how long your own module takes, choose “Run” in the debug window
 > - **macOS** (15.5, Apple silicon): Freeview 7.3.2, MRIcroGL 1.2, wb_view 2.0.1, FSLeyes 1.20.2, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, Finder, Preview, Chrome, and the plots in Python and R.
 > - **Windows** (10 22H2): Freeview 7.4.1 and FSLeyes 1.20.2 in WSL, MRIcroGL 1.2, wb_view 2.2.1, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, the file explorer, web pages in Chrome, and the plots in R and MATLAB R2019b.
 >
-> DSI Studio was checked on Ubuntu 24.04 for opening an image and loading a bundle; the direction and the zoom follow its source code. On macOS and Windows it stopped at the license agreement, and no image was seen. Version 6.0 of Freeview has all options used here. Temporary scripts in MATLAB R2026b were checked on Linux for starting, placeholders, errors and plots. `conda run`, the setup scripts of FSL, and `--init` and `-u` of Docker were checked on Ubuntu.
+> DSI Studio was checked on Ubuntu 24.04 for opening an image and loading a bundle; the direction and the zoom follow its source code. On macOS and Windows it stopped at the license agreement, and no image was seen. Version 6.0 of Freeview has all options used here except `edgecolor=overlay` ([section 6.2](#step-3-add-the-parcellation-colors-and-contrast)). Temporary scripts in MATLAB R2026b were checked on Linux for starting, placeholders, errors and plots. `conda run`, the setup scripts of FSL, and `--init` and `-u` of Docker were checked on Ubuntu.
 >
 > Not checked: opening pictures and web pages with `explorer` on Windows, which stopped at the question which program to use; step 3 of FSLeyes on Windows without the window options; the registration in Freeview and the map without a scene on macOS and Windows; the PowerShell form that replaces only file names; the forms for conda and Docker on macOS and Windows; the plot in Python on Windows; that MATLAB ends when its figures are closed; `bash -lc 'module load …'`; the `bash -c` form for the tools of FreeSurfer; programs with windows in containers; and Apptainer.

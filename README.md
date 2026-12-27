@@ -7,55 +7,89 @@
 
 <p>English | <a href="README.zh-CN.md">简体中文</a></p>
 
-EasyQC is a desktop workbench for the manual visual quality control of MRI data. It opens your images one item at a time from a list, records your ratings and collects them in one table.
+EasyQC is a local workbench for manual visual quality control (QC) of magnetic resonance imaging (MRI) data on Linux, Windows, and macOS. For each QC task, users specify which items to inspect, how to rate them, and how to view them. EasyQC opens the items one by one, saves the ratings, and summarizes them in a results table.
 
-You keep looking at images in the software you know: Freeview, MRIcroGL, wb_view, FSLeyes, ITK-SNAP, mrview, or a web report in the browser. EasyQC takes care of the rest: which item comes next, which command opens it, what you rated, when you changed it, and what is still missing.
+Images are displayed by external programs such as Freeview, MRIcroGL, Connectome Workbench, FSLeyes, ITK-SNAP, and mrview; existing inspection images and HTML reports can also be opened directly. EasyQC does not assess image quality automatically. Metrics computed by tools such as MRIQC can be [imported as fields of the list](docs/manual/en/04-lists.md#example-add-the-head-motion-metric) and used to select items.
 
-![On the left the QC window of EasyQC, on the right MRIcroGL and Freeview, opened by it](docs/manual/en/images/view-both.png)
+![The QC window (left) with MRIcroGL (center) and Freeview (right), opened by EasyQC](docs/manual/en/images/view-both.png)
 
-## What it is for
+## Key features
 
-Visual QC is often held together by a script, a spreadsheet and a folder of screenshots. Paths are edited for every item, ratings are copied by hand, and months later nobody can say with which settings an image was viewed. EasyQC joins these steps:
-
-- **One command opens every item.** You write [placeholders](docs/manual/en/05-modules.md#placeholders), and each item fills in its own paths. The window, contrast and colors are the same every time.
-- **One [module](docs/manual/en/05-modules.md) per check.** Structural images, coregistration and functional connectivity each have their own [list](docs/manual/en/05-modules.md#53-which-items-to-check), [rating items](docs/manual/en/05-modules.md#54-what-to-rate) and [viewer command](docs/manual/en/05-modules.md#55-how-to-write-a-command).
-- **Ratings keep their origin.** Each rating is [a file](docs/manual/en/09-mechanisms.md#96-what-is-in-a-rating-file) that also holds the command that ran, the [software version](docs/manual/en/05-modules.md#59-record-software-versions), the time and [every later change](docs/manual/en/07-run-qc.md#rating-history-when-you-looked-and-what-you-changed). A [journal](docs/manual/en/09-mechanisms.md#94-the-work-journal-what-was-done-and-how) records how the list was made.
-- **Checks build on each other.** The ratings of a structural image can be brought to the row of the functional image of the same subject, for a joint decision or to skip subjects whose reconstruction failed. EasyQC calls this a [result association](docs/manual/en/08-results.md#85-result-associations-use-data-from-another-row).
-- **[Several raters](docs/manual/en/07-run-qc.md#77-several-raters).** Their ratings are stored apart and shown [side by side](docs/manual/en/08-results.md#84-compare-raters).
-- **Your data stays with you.** [A project is a folder](docs/manual/en/03-projects-constants.md#31-what-a-project-is): lists are CSV files and ratings are JSON files. There is no database, no network access and no upload.
-
-EasyQC does not judge images by itself and does not display them itself. Metrics from tools such as MRIQC can be [imported as columns](docs/manual/en/10-worked-example.md#add-the-head-motion-metric), to [pick out the items](docs/manual/en/05-modules.md#53-which-items-to-check) that need a closer look.
+- **Configurable tasks.** Each task is defined by a [module](docs/manual/en/05-modules.md) with its own [selection criteria](docs/manual/en/05-modules.md#53-which-items-to-check), [rating fields](docs/manual/en/05-modules.md#54-what-to-rate), and [launch commands](docs/manual/en/05-modules.md#55-how-to-write-a-command). EasyQC can therefore be used for raw images and processing outputs of different modalities.
+- **Specialized viewers.** EasyQC can call any program that opens files with a command in a terminal. Display settings such as layout, intensity range, and color are part of the launch command, so every item is displayed in the same way.
+- **Traceable ratings.** Each rating record contains the ratings, a snapshot of the module configuration, the commands executed, and the [software versions](docs/manual/en/05-modules.md#59-record-software-versions) recorded by the user. The [rating history](docs/manual/en/07-run-qc.md#rating-history-when-you-looked-and-what-you-changed) documents every change, and the [work journal](docs/manual/en/09-mechanisms.md#94-the-work-journal-what-was-done-and-how) documents operations on lists, modules, and results.
+- **Combined assessment across items.** [Result association](docs/manual/en/08-results.md#85-result-associations-use-data-from-another-row) carries the ratings of a structural image over to the functional image of the same participant, for an overall assessment or to exclude participants whose reconstruction failed.
+- **Multiple raters.** The ratings of each rater are [saved separately](docs/manual/en/07-run-qc.md#77-several-raters) and shown [side by side](docs/manual/en/08-results.md#84-compare-raters) in the results table.
+- **Local data.** Each [project](docs/manual/en/03-projects-constants.md#31-what-a-project-is) is a folder with lists in CSV files and ratings in JSON files. No database is needed, and no data are uploaded.
 
 ## How it works
 
-![Prepare a list and constants, configure a module, rate in the QC window, get a table of results](docs/manual/en/images/logic.png)
+### Four stages
 
-| Step | What you do | Details |
+![The list and the constants are used to configure modules; the QC window opens the items one by one and saves the ratings; ratings and list are merged into a results table](docs/manual/en/images/logic.png)
+
+The QC workflow has four stages, and the navigation bar on the left of the interface follows the same order:
+
+| Stage | Operations | Output | Details |
+|---|---|---|---|
+| 1 Project and data preparation | Create a project, set the project constants, import the QC items | Master QC list | [Chapter 3](docs/manual/en/03-projects-constants.md), [chapter 4](docs/manual/en/04-lists.md) |
+| 2 QC task module configuration | Define selection criteria, rating fields, and launch commands | One or more modules | [Chapter 5](docs/manual/en/05-modules.md), [chapter 6](docs/manual/en/06-viewers.md) |
+| 3 QC execution | Inspect and rate the items one by one | One file per rating record | [Chapter 7](docs/manual/en/07-run-qc.md) |
+| 4 Results processing | Summarize, compare, re-inspect, and export | Results table | [Chapter 8](docs/manual/en/08-results.md) |
+
+### Launch commands and placeholders
+
+EasyQC opens images with launch commands. The parts of a command that vary between items are written as placeholders. When an item is opened, EasyQC replaces the placeholders with the project constants and the item's field values and runs the resulting command:
+
+```text
+Launch command      freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz
+
+subjects_dir        project constant, the same for all items: /data/ISYB/SUBJECTS_DIR
+sub                 field of the list, different for each item: 001, 002, 003, …
+
+Item 001_anat01     freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
+Item 002_anat01     freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz
+```
+
+A module can have several launch commands, which open several programs simultaneously. When the rater saves the ratings and moves to the next item, EasyQC [closes the previous programs](docs/manual/en/05-modules.md#511-close-the-previous-item) and opens the new item. For the syntax, see [placeholders](docs/manual/en/05-modules.md#placeholders) and [ways to start a program](docs/manual/en/06-viewers.md#61-ways-to-start-a-program).
+
+### Basic concepts
+
+| Concept | Meaning | Example |
 |---|---|---|
-| 1 Prepare | Import a **list** with one row per item to check; store shared paths as **constants** | [Create a project](docs/manual/en/03-projects-constants.md#32-create-open-and-import), [constants](docs/manual/en/03-projects-constants.md#34-constants), [import a list](docs/manual/en/04-lists.md#42-import-sources), [build a list with code](docs/manual/en/04-lists.md#43-build-the-list-with-code) |
-| 2 Configure | Create one **module** per check: which items, what to rate, which command opens them | [Which items](docs/manual/en/05-modules.md#53-which-items-to-check), [what to rate](docs/manual/en/05-modules.md#54-what-to-rate), [how to write a command](docs/manual/en/05-modules.md#55-how-to-write-a-command), [the commands of each program](docs/manual/en/06-viewers.md) |
-| 3 Rate | Look, rate, next | [The QC window](docs/manual/en/07-run-qc.md#72-the-qc-window), [how ratings are saved](docs/manual/en/07-run-qc.md#73-how-ratings-are-saved), [review](docs/manual/en/07-run-qc.md#75-review-from-the-tables-back-to-the-images) |
-| 4 Results | Find missing ratings, compare raters, apply your rule, export | [Find missing ratings](docs/manual/en/08-results.md#83-common-tasks), [compare raters](docs/manual/en/08-results.md#84-compare-raters), [get the inclusion list](docs/manual/en/10-worked-example.md#108-get-the-inclusion-list), [export](docs/manual/en/08-results.md#86-export) |
+| [Project](docs/manual/en/03-projects-constants.md#31-what-a-project-is) | The list, constants, modules, and ratings of one QC study, stored in one folder | `easyqc_ISYB_linux` |
+| [QC item](docs/manual/en/04-lists.md#41-one-row-is-one-item) | The unit of inspection: a participant, a scan, an image, or a processing output | The T1-weighted image of participant 001 |
+| [`easyqcid`](docs/manual/en/04-lists.md#41-one-row-is-one-item) | The identifier of an item, unique within the project | `001_anat01` |
+| [Master QC list](docs/manual/en/08-results.md#how-it-differs-from-the-master-qc-list) | The table of all items, with one item per row and one field per column | 10 rows, one image each |
+| [Project constant](docs/manual/en/03-projects-constants.md#34-constants) | A path or parameter shared across the project | `subjects_dir` |
+| [Module](docs/manual/en/05-modules.md) | The configuration of one QC task: which items to inspect, how to rate them, and how to view them | `anatprep` |
+| [Rater](docs/manual/en/05-modules.md#52-name-display-label-and-rater) | The person who rates the items | `rater1` |
+| [Rating record](docs/manual/en/09-mechanisms.md#96-what-is-in-a-rating-file) | The ratings of one item by one rater in one module | One JSON file |
+| [Results table](docs/manual/en/08-results.md) | Rating records merged with the list, in a long and a wide format | Exported as CSV |
 
-The command in step 2 is the key. Suppose a module has the command `freeview -v ${subjects_dir}/${sub}/mri/orig/001.mgz`. For the item `002_anat01`, EasyQC replaces `${subjects_dir}` by a constant and `${sub}` by the value in that row of the list, and runs `freeview -v /data/ISYB/SUBJECTS_DIR/002/mri/orig/001.mgz`. You rate the image and choose “Save and next”; EasyQC [closes it](docs/manual/en/05-modules.md#511-close-the-previous-item) and opens the next one. The [quick start](docs/manual/en/02-quickstart.md) takes the example data through these four steps.
+### Data rules
 
-## What you can view
+1. **Ratings are linked to items by `easyqcid`.** If the `easyqcid` of an item is changed, its rating files are kept but no longer appear in the results ([section 4.5](docs/manual/en/04-lists.md#write-mode)).
+2. **Each combination of module, rater, and item uniquely identifies a rating record.** Saving again updates the record, and the rating history keeps the previous values.
+3. **The project folder contains all QC data.** To [back up or move](docs/manual/en/03-projects-constants.md#36-back-up-move-and-share) a project, copy the entire folder. Images are not included; the list and the constants store only their paths.
 
-[Anything you can open with a command in a terminal](docs/manual/en/06-viewers.md#61-ways-to-start-a-program). For the programs below, the manual starts from the shortest command and adds a few options at a time, with a picture of every step:
+## Supported viewers
 
-| To look at | Program |
+For the programs below, the manual starts from the shortest command and adds options step by step, with a screenshot of each step:
+
+| Inspection target | Program |
 |---|---|
-| Raw images, masks on top | [MRIcroGL](docs/manual/en/06-viewers.md#63-mricrogl), [FSLeyes](docs/manual/en/06-viewers.md#66-fsleyes) |
+| Raw images, mask overlays | [MRIcroGL](docs/manual/en/06-viewers.md#63-mricrogl), [FSLeyes](docs/manual/en/06-viewers.md#66-fsleyes) |
 | FreeSurfer surfaces and parcellations | [Freeview](docs/manual/en/06-viewers.md#62-freeview) |
-| HCP-style surface data, the same layout for every item | [wb_view](docs/manual/en/06-viewers.md#65-connectome-workbench-wb_view) |
-| Segmentations, with editing | [ITK-SNAP](docs/manual/en/06-viewers.md#67-itk-snap) |
+| HCP-style surface data, with the same scene for every item | [Connectome Workbench (wb_view)](docs/manual/en/06-viewers.md#65-connectome-workbench-wb_view) |
+| Segmentations and their correction | [ITK-SNAP](docs/manual/en/06-viewers.md#67-itk-snap) |
 | White-matter bundles | [mrview, Surf Ice, DSI Studio](docs/manual/en/06-viewers.md#68-white-matter-mrview-surf-ice-dsi-studio) |
-| Reports of fMRIPrep, QSIPrep and MRIQC, check images, result folders | [The browser and programs of your system](docs/manual/en/06-viewers.md#69-folders-pictures-and-web-pages) |
-| Your own plots | [Python, MATLAB and R code](docs/manual/en/06-viewers.md#612-plots-from-your-own-code) |
+| HTML reports of fMRIPrep, QSIPrep, and MRIQC; inspection images; result folders | [Web browser and system programs](docs/manual/en/06-viewers.md#69-folders-pictures-and-web-pages) |
+| Plots drawn by the user | [Python, MATLAB, or R code](docs/manual/en/06-viewers.md#612-plots-from-your-own-code) |
 
-## Install
+## Installation
 
-Download EasyQC from [Releases](https://github.com/chongjing-luo/easyqc/releases), as an archive that you only unpack or as an installer. You do not need Python.
+Installers and portable archives are available from [Releases](https://github.com/chongjing-luo/easyqc/releases). Neither requires a separate Python installation.
 
 | System | Unpack and run | Installer |
 |---|---|---|
@@ -65,9 +99,9 @@ Download EasyQC from [Releases](https://github.com/chongjing-luo/easyqc/releases
 | macOS 13 or later (Apple silicon) | `EasyQC-<version>-macos-arm64.zip` | `EasyQC-<version>-macos-arm64.dmg`: drag it to Applications |
 | macOS 13 or later (Intel) | `EasyQC-<version>-macos-x86_64.zip` | — |
 
-EasyQC is not code-signed, so Windows and macOS warn at the first start. [Installation](docs/manual/en/11-install.md#112-install-easyqc) says what to do. For upgrades, uninstalling and the differences between the systems, see sections [11.5](docs/manual/en/11-install.md#115-differences-between-the-three-systems) and [11.6](docs/manual/en/11-install.md#116-upgrade-data-folder-and-uninstall).
+EasyQC is not code-signed, so Windows and macOS display a security warning when it is first opened; [Installation](docs/manual/en/10-install.md#102-install-easyqc) describes how to proceed. For the differences between the systems, upgrades, and uninstallation, see sections [10.5](docs/manual/en/10-install.md#105-differences-between-the-three-systems) and [10.6](docs/manual/en/10-install.md#106-upgrade-data-folder-and-uninstall).
 
-To [run from source](docs/manual/en/11-install.md#113-install-from-source) you need Python 3.10 or later:
+[Running from source](docs/manual/en/10-install.md#103-install-from-source) requires Python 3.10 or later:
 
 ```bash
 git clone https://github.com/chongjing-luo/easyqc.git
@@ -76,50 +110,42 @@ cd easyqc
 ./start.sh      # on Windows: python easyqc.py
 ```
 
-Install your [image viewers](docs/manual/en/11-install.md#111-programs-for-viewing-images) separately; EasyQC does not include them. If a viewer opens in the terminal but EasyQC does not find it, see [how programs are found](docs/manual/en/05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment).
+The [image viewers](docs/manual/en/10-install.md#101-programs-for-viewing-images) must be installed separately; EasyQC does not include them. If a viewer runs in the terminal but EasyQC does not find it, see [how programs are found](docs/manual/en/05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment).
 
 ## Example data
 
-The whole manual uses one example: T1 and resting-state images of five subjects from the ISYB dataset, with the [results](docs/manual/en/10-worked-example.md#101-what-is-in-the-example-data) of FreeSurfer, CCS and the HCP pipelines and a [finished project](docs/manual/en/10-worked-example.md#1010-compare-with-the-finished-project-isyb).
+The manual uses one example throughout: T1-weighted and resting-state functional images of five participants in the ISYB dataset, with the outputs of FreeSurfer, CCS, and the HCP pipelines. `EasyQC-ISYB.zip` (about 870 MB) is available from the [download page of the data](https://github.com/chongjing-luo/easyqc-isyb/releases/latest). It includes a configured project for each operating system (`easyqc_ISYB_linux`, `easyqc_ISYB_mac`, and `easyqc_ISYB_windows`), which can be used after it is imported.
 
-**Download:** [EasyQC-ISYB.zip](https://github.com/chongjing-luo/easyqc-isyb/releases/latest) (about 870 MB). Unpack it, choose “Import project” in EasyQC and select the folder for your system: `easyqc_ISYB_linux`, `easyqc_ISYB_mac` or `easyqc_ISYB_windows`. The paths of the data need no change. You need EasyQC 1.5.0 or later. The project has four modules:
+[Chapter 2](docs/manual/en/02-isyb-example.md) uses these data to describe, step by step, how three QC tasks are configured, rated, and summarized. [Section 2.2](docs/manual/en/02-isyb-example.md#22-data-and-software) describes the content of the data, how to download them, and the terms of use.
 
-| Module | What is checked | Viewed in |
-|---|---|---|
-| [`anatomy`](docs/manual/en/06-viewers.md#62-freeview) | Only opens the raw T1 image; good for a first try | Freeview |
-| [`anatprep`](docs/manual/en/10-worked-example.md#105-check-the-structural-images-anatprep) | Head motion, skull stripping, surface reconstruction | MRIcroGL and Freeview |
-| [`coregistrationHCP`](docs/manual/en/10-worked-example.md#106-check-the-functional-images-coregistrationhcp-and-checksfc) | Registration of the functional image to the surfaces | wb_view |
-| [`checkSFC`](docs/manual/en/10-worked-example.md#106-check-the-functional-images-coregistrationhcp-and-checksfc) | Quality of the functional connectivity maps | wb_view |
+The images come from the public ISYB dataset; when using them, please cite [Gao et al. (2022)](https://doi.org/10.1038/s41597-022-01413-3).
 
-The images come from the public dataset ISYB; when you use them, please cite [Gao et al. (2022)](https://doi.org/10.1038/s41597-022-01413-3). See [Download](docs/manual/en/10-worked-example.md#download) for the commands and how to check the file, and [Source and citation](docs/manual/en/10-worked-example.md#source-and-citation) for the terms.
+## Documentation
 
-## Where to start
-
-| You want to | Read |
+| Topic | Location |
 |---|---|
-| Understand how it works and try one round | [Quick start](docs/manual/en/02-quickstart.md) |
-| Go from the example data to an inclusion list | [Worked example](docs/manual/en/10-worked-example.md) |
-| Use your own data | [Use your own data](docs/manual/en/10-worked-example.md#1011-use-your-own-data) |
-| Define rating criteria | [Rating criteria](docs/manual/en/05-modules.md#rating-criteria) |
-| Divide the work between raters | [Several raters](docs/manual/en/07-run-qc.md#77-several-raters) |
-| Look up a feature or a viewer command | [User manual](docs/manual/en/README.md) |
-| Look up shortcuts, the command line and names in both languages | [Quick reference](docs/manual/en/14-reference.md) |
-| Solve a problem | [FAQ](docs/manual/en/12-faq.md) |
+| Complete example with three QC tasks | [Application example](docs/manual/en/02-isyb-example.md) |
+| Adapting the example to other data | [Section 2.9](docs/manual/en/02-isyb-example.md#29-application-to-other-data) |
+| Defining rating criteria | [Rating criteria](docs/manual/en/05-modules.md#rating-criteria) |
+| Dividing the work among raters | [Several raters](docs/manual/en/07-run-qc.md#77-several-raters) |
+| All features and the commands of each viewer | [User manual](docs/manual/en/README.md) |
+| Shortcuts, command line, and names in both languages | [Quick reference](docs/manual/en/13-reference.md) |
+| Troubleshooting | [FAQ](docs/manual/en/11-faq.md) |
 
-The same pages are in the application: choose “Documentation” at the bottom left, or press F1. The interface is available in English and Chinese.
+The same pages are built into the software: choose “Documentation” at the bottom left, or press F1. The interface is available in English and Chinese.
 
 ## Feedback and contributing
 
-- Problems and ideas: [GitHub Issues](https://github.com/chongjing-luo/easyqc/issues). Please state the EasyQC version, your system, what you did and what you saw.
+- Problems and suggestions: [GitHub Issues](https://github.com/chongjing-luo/easyqc/issues). Please state the EasyQC version, the operating system, the steps taken, and what was observed.
 - Email: chongjing.luo@mail.bnu.edu.cn (State Key Laboratory of Cognitive Neuroscience and Learning, Beijing Normal University)
-- Development: [contributing](.github/CONTRIBUTING.md), [source code](docs/development.md) and [packaging](packaging/README.md), in Chinese
+- Development: [contributing](.github/CONTRIBUTING.md), [source code](docs/development.md), and [packaging](packaging/README.md), in Chinese
 
 ## Citation
 
 > Luo C. EasyQC: A configurable workstation for manual visual quality control of MRI data. https://github.com/chongjing-luo/easyqc (version 1.5.0, 2026).
 
-“Cite this repository” on GitHub gives the same from [CITATION.cff](CITATION.cff). Once the accompanying paper is published, please cite the paper. If you use the example data, please also cite [the paper of the dataset](docs/manual/en/10-worked-example.md#source-and-citation).
+The same citation is available from “Cite this repository” on GitHub, which reads [CITATION.cff](CITATION.cff). Once the accompanying paper is published, please cite the paper. If you use the example data, please also cite [the paper describing the dataset](docs/manual/en/02-isyb-example.md#source-and-citation).
 
 ## License
 
-The source code of EasyQC is under the [MIT license](LICENSE). Third-party components in the installers, such as PySide6/Qt, keep their own licenses.
+The source code of EasyQC is released under the [MIT license](LICENSE). Third-party components in the installers, such as PySide6/Qt, retain their own licenses.

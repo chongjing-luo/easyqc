@@ -1,6 +1,6 @@
-# 14 速查
+# 13 速查
 
-## 14.1 命令行
+## 13.1 命令行
 
 ```bash
 ./start.sh                                       # 源码安装：启动主界面
@@ -17,7 +17,7 @@ easyqc                                           # Ubuntu 安装包：启动主�
 
 `--script` 用来测试装好的 EasyQC：文件里可以直接用 `window`（主窗口）、`app` 和 `arguments`（写在文件名后面的内容）。测试时再设两个环境变量，就不会碰到你自己的项目列表和界面设置：`EASYQC_DATA_ROOT` 是数据文件夹，`EASYQC_SETTINGS_DIR` 是界面设置的文件夹。
 
-## 14.2 快捷键
+## 13.2 快捷键
 
 macOS 上 Ctrl 对应 Cmd（按 Qt 的默认行为，未在 macOS 实机核对）。
 
@@ -102,7 +102,7 @@ macOS 上 Ctrl 对应 Cmd（按 Qt 的默认行为，未在 macOS 实机核对�
 | Ctrl+S | 保存 |
 | Esc | 取消编辑 |
 
-## 14.3 中英文术语对照
+## 13.3 中英文术语对照
 
 界面切换为英文后，主要名称如下：
 
@@ -151,7 +151,7 @@ macOS 上 Ctrl 对应 Cmd（按 Qt 的默认行为，未在 macOS 实机核对�
 | 工作日志 | Work journal（主窗口按钮）；Journal（质控窗口按钮） |
 | 常量模板 / 质控模块模板 / 函数库 / 名单代码 / 质控窗口 | Constant templates / QC module templates / Function library / List code / QC window |
 
-## 14.4 名字的规则
+## 13.4 名字的规则
 
 | 名字 | 规则 | 示例 |
 |---|---|---|

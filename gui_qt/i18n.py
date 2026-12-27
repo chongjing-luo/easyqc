@@ -379,7 +379,7 @@ MESSAGES: Mapping[str, Mapping[str, str]] = {
     "command_output.title": {"zh_CN": "命令输出", "en": "Command output"},
     "field.easyqcid": {"zh_CN": "easyqcid", "en": "easyqcid"},
     "manual.open": {"zh_CN": "说明文档", "en": "Documentation"},
-    "manual.open.tooltip": {"zh_CN": "打开说明文档：项目介绍、快速开始、各部分说明、完整示例和常见问题（F1）", "en": "Open the documentation: introduction, quick start, every part explained, a worked example and the FAQ (F1)"},
+    "manual.open.tooltip": {"zh_CN": "打开说明文档：介绍、应用示例、各部分说明和常见问题（F1）", "en": "Open the documentation: introduction, application example, every part explained and the FAQ (F1)"},
     "manual.title": {"zh_CN": "说明文档 - EasyQC", "en": "Documentation - EasyQC"},
     "manual.search": {"zh_CN": "搜索全部说明文档", "en": "Search the documentation"},
     "manual.search.none": {"zh_CN": "没有找到", "en": "Nothing found"},

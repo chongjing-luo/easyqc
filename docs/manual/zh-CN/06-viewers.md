@@ -23,7 +23,7 @@ EasyQC 不显示图像，它按模块里的命令启动你熟悉的软件。这�
 
 每一步放一张截图，是用命令打开 ISYB 的 001 号被试得到的真实画面。三个系统打开的内容相同，只有窗口的边框不一样，所以不按系统重复放。
 
-想直接试：示例数据里的 `easyqc_viewers_linux`、`_mac`、`_windows` 把下面的每条命令都做成了模块，导入自己系统的那个就行（[10.10 节](10-worked-example.md#1010-对照配好的项目-isyb)）。
+想直接试：示例数据里的 `easyqc_viewers_linux`、`_mac`、`_windows` 把下面的每条命令都做成了模块，导入自己系统的那个就行（[下载方法](02-isyb-example.md#22-数据与软件)）。
 
 ## 6.1 几种启动写法
 
@@ -185,7 +185,7 @@ wsl.exe -- bash -lic "freeview \
 | --- | --- |
 | `:edgecolor=red` | 轮廓线的颜色，白质面用红色 |
 | `:annot=…` | 载入分区文件，三维视图里按脑区上色 |
-| `:edgecolor=overlay` | 轮廓线用分区的颜色：既看边界准不准，也看分区对不对 |
+| `:edgecolor=overlay` | 轮廓线用分区的颜色：既看边界准不准，也看分区对不对。Freeview 6.0 不认识这个写法，仍画成黄线，其他不受影响；macOS 上的 7.3.2 也显示黄线 |
 | `:grayscale=0,3500` | 固定显示范围，每一条的明暗一致。数值按自己的数据定（见[本节末尾](#小提示图像太白或太黑)） |
 
 ### 第 4 步：加上掩膜，固定窗口
@@ -741,7 +741,7 @@ ISYB 没有扩散数据。本节用的纤维束取自 HCP1065 人群平均图谱
 
 ### mrview
 
-**先装好。** 按 [MRtrix3 网站](https://www.mrtrix.org/download/)的说明装：Linux 用 conda，macOS 用安装包或 conda，Windows 用 MSYS2。把 `mrview` 的位置存成常量 `mrview`（[6.1 节](#61-几种启动写法)）。Windows 上还要设 `HOME`，否则它一打开就退出（[12.3 节](12-faq.md#123-打开图像)）。三个系统的命令完全相同。
+**先装好。** 按 [MRtrix3 网站](https://www.mrtrix.org/download/)的说明装：Linux 用 conda，macOS 用安装包或 conda，Windows 用 MSYS2。把 `mrview` 的位置存成常量 `mrview`（[6.1 节](#61-几种启动写法)）。Windows 上还要设 `HOME`，否则它一打开就退出（[11.3 节](11-faq.md#113-打开图像)）。三个系统的命令完全相同。
 
 **第 1 步：打开一张图。** 需要几张时依次写在后面，用菜单 Image 切换：
 
@@ -899,7 +899,7 @@ Windows 上 2026.7.25 版这样只打开起始页，看不到图像；直接用�
 
 不是所有检查都要打开专门的看图软件。文件夹、图片和网页用系统自带的程序就行，评分照样记在 EasyQC 里。三个系统的命令名字不同：Linux 是 `xdg-open`，macOS 是 `open`，Windows 是 `explorer`；后面的路径写法一样，Windows 上也写 `/`，EasyQC 会替 `explorer` 换成 `\`。
 
-这几个命令把文件交给别的程序后自己就退出，**打开的窗口 EasyQC 关不掉**，要手动关。条目多时，网页改用下面第二种写法。Linux 上同时用着几个桌面（本机屏幕、VNC）时，窗口可能开在另一个桌面上，见[常见问题](12-faq.md#123-打开图像)。
+这几个命令把文件交给别的程序后自己就退出，**打开的窗口 EasyQC 关不掉**，要手动关。条目多时，网页改用下面第二种写法。Linux 上同时用着几个桌面（本机屏幕、VNC）时，窗口可能开在另一个桌面上，见[常见问题](11-faq.md#113-打开图像)。
 
 Windows 第一次打开 `.png` 或 `.html` 时可能会问“你要如何打开这个文件？”。先在文件夹里双击一个，选好程序并勾选“始终使用”，再开始质控。
 
@@ -1174,6 +1174,6 @@ Windows 是 Ryzen 7 4800H 笔记本（Freeview、FSLeyes 在 WSL 里），macOS 
 > - **macOS**（15.5，Apple 芯片）：Freeview 7.3.2、MRIcroGL 1.2、wb_view 2.0.1、FSLeyes 1.20.2、ITK-SNAP 4.6.0、mrview 3.0.8、Surf Ice 1.0、Finder、预览、Chrome，以及 Python 和 R 的画图代码。
 > - **Windows**（10 22H2）：WSL 里的 Freeview 7.4.1 和 FSLeyes 1.20.2，MRIcroGL 1.2、wb_view 2.2.1、ITK-SNAP 4.6.0、mrview 3.0.8、Surf Ice 1.0、资源管理器、用 Chrome 打开网页，以及 R 和 MATLAB R2019b 的画图代码。
 >
-> DSI Studio 在 Ubuntu 24.04 上核对过打开图像和载入纤维，方向和放大倍数按它的源码写成；macOS 和 Windows 上停在许可协议的窗口，没有看到图像。Freeview 用到的参数 6.0 版都有。MATLAB R2026b 的临时脚本在 Linux 上核对过启动、变量替换、报错和画图。`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 在 Ubuntu 上核对过。
+> DSI Studio 在 Ubuntu 24.04 上核对过打开图像和载入纤维，方向和放大倍数按它的源码写成；macOS 和 Windows 上停在许可协议的窗口，没有看到图像。Freeview 用到的参数，6.0 版只缺 `edgecolor=overlay`（[6.2 节](#第-3-步加上分区颜色和灰度)）。MATLAB R2026b 的临时脚本在 Linux 上核对过启动、变量替换、报错和画图。`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 在 Ubuntu 上核对过。
 >
 > 没有核对过的：Windows 上用 `explorer` 打开图片和网页（停在“你要如何打开这个文件？”），FSLeyes 第 3 步去掉窗口参数后的写法，macOS 和 Windows 上“检查功能像到结构像的配准”和不用场景的统计图、只替换文件名的 PowerShell 写法、conda 和 Docker 的写法，Windows 上 Python 的画图代码，MATLAB 关掉图形窗口后自动退出，`bash -lc 'module load …'`，FreeSurfer 处理工具的 `bash -c` 写法，容器里带界面的软件，Apptainer。

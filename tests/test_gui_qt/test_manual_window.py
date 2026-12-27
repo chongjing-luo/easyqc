@@ -18,7 +18,7 @@ from gui_qt.theme import apply_easyqc_theme
 
 CHINESE = FOLDERS["zh_CN"]
 LISTS = f"{CHINESE}/04-lists.md"
-QUICK_START = f"{CHINESE}/02-quickstart.md"
+EXAMPLE = f"{CHINESE}/02-isyb-example.md"
 
 
 @pytest.fixture
@@ -80,16 +80,16 @@ def _heading_top(window, text: str) -> float:
 def test_the_navigation_shows_every_part_of_the_documentation(window) -> None:
     titles = _titles(window)
 
-    assert list(titles) == ["一、认识 EasyQC", "二、分项说明", "三、完整示例", "四、帮助"]
-    assert titles["一、认识 EasyQC"] == ["1 项目介绍", "2 快速开始"]
+    assert list(titles) == ["一、认识 EasyQC", "二、分项说明", "三、帮助"]
+    assert titles["一、认识 EasyQC"] == ["1 介绍", "2 应用示例：ISYB 数据集"]
     assert len(titles["二、分项说明"]) == 7
-    assert titles["四、帮助"] == ["11 安装", "12 常见问题", "13 公式和函数", "14 速查"]
+    assert titles["三、帮助"] == ["10 安装", "11 常见问题", "12 公式和函数", "13 速查"]
     assert window.browser.path == FRONT_PAGES["zh_CN"]
     assert window.tree.parentWidget() is window.splitter.widget(0)
     # The README, unnumbered on GitHub, is a numbered chapter like the others.
-    intro = _item(window, "1 项目介绍")
+    intro = _item(window, "1 介绍")
     assert intro.child(0).text(0).startswith("1.1 ")
-    assert window.browser.toPlainText().startswith("1 项目介绍")
+    assert window.browser.toPlainText().startswith("1 介绍")
 
 
 def test_only_the_reader_unfolds_a_chapter(window, qtbot) -> None:
@@ -178,7 +178,7 @@ def test_reading_on_moves_the_mark_in_an_unfolded_chapter(window, qtbot) -> None
     assert not current.text(0).startswith("4.1 ")
 
 
-@pytest.mark.parametrize("title", ["1 项目介绍", "13 公式和函数", "12 常见问题"])
+@pytest.mark.parametrize("title", ["1 介绍", "12 公式和函数", "11 常见问题"])
 def test_short_sections_at_the_end_of_a_page_are_marked_too(window, title) -> None:
     """They cannot be scrolled up to the top, but they are what was clicked."""
 
@@ -198,14 +198,14 @@ def test_short_sections_at_the_end_of_a_page_are_marked_too(window, title) -> No
 
 
 def test_links_between_pages_stay_and_can_be_undone(window, opened) -> None:
-    window.browser.show_page(QUICK_START)
+    window.browser.show_page(EXAMPLE)
     window.browser.follow(window.browser.page_url(LISTS, "46-筛选排序列显示"))
 
     assert window.browser.path == LISTS
     assert abs(_heading_top(window, "4.6")) < 60
     window.back_button.click()
-    assert window.browser.path == QUICK_START
-    assert window.tree.currentItem() is _item(window, "2 快速开始")
+    assert window.browser.path == EXAMPLE
+    assert window.tree.currentItem() is _item(window, "2 应用示例：ISYB 数据集")
     window.forward_button.click()
     assert window.browser.path == LISTS
     assert opened == []
@@ -241,20 +241,20 @@ def test_search_lists_sections_marks_the_words_and_returns(window, qtbot) -> Non
 
     window._clear_search()
     assert window.search_edit.text() == ""
-    assert "四、帮助" in _titles(window)
+    assert "三、帮助" in _titles(window)
 
 
 def test_the_page_follows_the_language_of_the_interface(window) -> None:
-    window.browser.show_page(QUICK_START)
+    window.browser.show_page(EXAMPLE)
     get_or_create_language_controller().set_language("en")
 
     assert window.windowTitle() == "Documentation - EasyQC"
-    assert window.browser.path == f"{FOLDERS['en']}/02-quickstart.md"
+    assert window.browser.path == f"{FOLDERS['en']}/02-isyb-example.md"
     assert "I. Get to know EasyQC" in _titles(window)
     assert window.feedback_button.text() == "Report a problem or idea"
 
     get_or_create_language_controller().set_language("zh_CN")
-    assert window.browser.path == QUICK_START
+    assert window.browser.path == EXAMPLE
 
 
 def _pictures(window) -> list[int]:
@@ -277,8 +277,8 @@ def _pictures(window) -> list[int]:
 
 
 def test_pictures_fit_the_text_at_any_width(window, qtbot) -> None:
-    window.browser.show_page(QUICK_START)
-    in_the_page = Manual().text(QUICK_START).count("![")
+    window.browser.show_page(EXAMPLE)
+    in_the_page = Manual().text(EXAMPLE).count("![")
     assert in_the_page > 1
     for width in (1100, 760):
         window.resize(width, 700)
@@ -391,7 +391,7 @@ def test_every_code_block_can_be_copied_as_it_is_written(window) -> None:
 
 def test_the_copy_button_stays_at_the_corner_of_its_code(window, qtbot) -> None:
     browser = window.browser
-    browser.show_page(f"{CHINESE}/10-worked-example.md")
+    browser.show_page(f"{CHINESE}/02-isyb-example.md")
     for width, value in ((1100, 0), (1100, 900), (760, 900), (1100, 2000)):
         window.resize(width, 700)
         qtbot.waitUntil(lambda: window.width() == width)

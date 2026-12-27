@@ -39,7 +39,7 @@ def ratings(module: str) -> list[dict]:
 
 
 def project() -> dict:
-    """S4.2, step 1: the project lies in the folder of the example data."""
+    """S4.2: the project lies in the folder of the example data."""
 
     folder = Path(T.settings["data"])
     shutil.rmtree(folder / f"easyqc_{NAME}", ignore_errors=True)
@@ -59,7 +59,7 @@ def constants() -> dict:
 
 
 def items() -> dict:
-    """S4.2, steps 3 to 5: BIDS folder, new field ``moddir``, master list."""
+    """S4.2: BIDS folder, new field ``moddir``, master list."""
 
     started = time.monotonic()
     preview_code("ReadFromBIDS")
@@ -83,7 +83,7 @@ def items() -> dict:
 
 
 def module(name: str):
-    """S4.3: name, rater, rating fields, tags, criteria, then the commands."""
+    """S4.3 to S4.5: name, rater, rating fields, tags, criteria, then the commands."""
 
     def make() -> dict:
         given, config = MODULES[name], T.config
@@ -147,7 +147,7 @@ def write_command(module_name: str, number: int, one: dict) -> str:
 
 
 def rate(name: str):
-    """S4.4: open every item in the viewers, rate it, save, next."""
+    """S4.3 to S4.5: open every item in the viewers, rate it, save, next."""
 
     def run() -> dict:
         given = ratings(name)
@@ -183,7 +183,7 @@ def rate(name: str):
 
 
 def association() -> dict:
-    """S4.5, step 1: the structural ratings shown at the functional items."""
+    """S4.6: the structural ratings shown at the functional items."""
 
     page("results")
     T.main.refresh_results()
@@ -221,7 +221,7 @@ def association() -> dict:
 
 
 def pass_qc() -> dict:
-    """S4.5, step 2: Python code computes ``passQC`` in the results table."""
+    """S4.6: Python code computes ``passQC`` in the results table."""
 
     page("results")
     made = python_column(T.table.open_derived_column_dialog, PASS_QC, "C13_passQC", results=True)
@@ -250,7 +250,7 @@ def export(target: Path) -> float:
 
 
 def export_table() -> dict:
-    """S4.5, step 3; then the CSV is compared with the reference, cell by cell."""
+    """S4.6; then the CSV is compared with the reference, cell by cell."""
 
     page("results")
     target = T.out / "exported" / "case_results.csv"
@@ -279,12 +279,12 @@ STEPS = [
     ("C02", "Project constants (Table S3)", constants, "3.1; S4.2"),
     ("C03", "Read the BIDS folder, add moddir, write the master list", items, "3.1; S4.2"),
     ("C06", "Module anatprep", module("anatprep"), "3.2; S4.3"),
-    ("C07", "Module coregistrationHCP", module("coregistrationHCP"), "3.3; S4.3"),
-    ("C08", "Module checkSFC", module("checkSFC"), "3.4; S4.3"),
-    ("C09", "QC with anatprep: MRIcroGL and Freeview", rate("anatprep"), "3.2; S4.4"),
+    ("C07", "Module coregistrationHCP", module("coregistrationHCP"), "3.3; S4.4"),
+    ("C08", "Module checkSFC", module("checkSFC"), "3.4; S4.5"),
+    ("C09", "QC with anatprep: MRIcroGL and Freeview", rate("anatprep"), "3.2; S4.3"),
     ("C10", "QC with coregistrationHCP: Connectome Workbench", rate("coregistrationHCP"), "3.3; S4.4"),
-    ("C11", "QC with checkSFC: Connectome Workbench", rate("checkSFC"), "3.4; S4.4"),
-    ("C12", "Result association", association, "3.5; S4.5"),
-    ("C13", "passQC with Python code", pass_qc, "3.5; S4.5"),
-    ("C14", "Export as CSV, compared with the reference", export_table, "3.5; S4.5"),
+    ("C11", "QC with checkSFC: Connectome Workbench", rate("checkSFC"), "3.4; S4.5"),
+    ("C12", "Result association", association, "3.5; S4.6"),
+    ("C13", "passQC with Python code", pass_qc, "3.5; S4.6"),
+    ("C14", "Export as CSV, compared with the reference", export_table, "3.5; S4.6"),
 ]

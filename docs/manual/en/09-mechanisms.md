@@ -30,7 +30,7 @@ The previous chapters follow the order of the work. This one collects what accom
 | Environment | The variables that external programs get, see [section 5.7](05-modules.md#57-how-programs-are-found-and-how-they-get-their-environment) |
 | Language | Chinese or English |
 
-A template that was copied into a project and the original do not affect each other. All of this is stored in the data folder of EasyQC ([section 11.6](11-install.md#116-upgrade-data-folder-and-uninstall)), not in the project folder:
+A template that was copied into a project and the original do not affect each other. All of this is stored in the data folder of EasyQC ([section 10.6](10-install.md#106-upgrade-data-folder-and-uninstall)), not in the project folder:
 
 | Content | File |
 |---|---|
@@ -45,7 +45,7 @@ Copy these files along when you move to another computer.
 
 ## 9.3 Function library: your own functions in formulas
 
-Formulas have 41 built-in functions ([chapter 13](13-formula.md)). If you need more, choose “New function” under “Settings › Function library” and write one in Python. It then works in the formulas of all projects like a built-in one:
+Formulas have 41 built-in functions ([chapter 12](12-formula.md)). If you need more, choose “New function” under “Settings › Function library” and write one in Python. It then works in the formulas of all projects like a built-in one:
 
 ```python
 def TONUMBER(text):

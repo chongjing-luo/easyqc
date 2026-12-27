@@ -337,7 +337,7 @@ def release_notes(
         f"- {row.archive_label}：{asset.name}"
         for row, asset in zip(ARCHIVE_ROWS, collected.archives)
     ]
-    lines += ["", "**安装包**（未经开发者签名；首次打开的方法见用户手册 11.2 节）："]
+    lines += ["", "**安装包**（未经开发者签名；首次打开的方法见用户手册 10.2 节）："]
     lines += [
         f"- {row.installer_label}：{asset.name}"
         for row, asset in zip(INSTALLER_ROWS, collected.installers)

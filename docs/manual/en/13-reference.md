@@ -1,6 +1,6 @@
-# 14 Quick reference
+# 13 Quick reference
 
-## 14.1 Command line
+## 13.1 Command line
 
 ```bash
 ./start.sh                                       # source code: opens the main window
@@ -17,7 +17,7 @@ To open a QC window directly, all four arguments are needed. The rater on the co
 
 `--script` is for testing an installed EasyQC. The file can use `window` (the main window), `app` and `arguments` (what stands behind the file). Two environment variables keep such a test away from your own list of projects and settings: `EASYQC_DATA_ROOT` is the data folder, and `EASYQC_SETTINGS_DIR` the folder of the interface settings.
 
-## 14.2 Shortcuts
+## 13.2 Shortcuts
 
 On macOS, Ctrl means Cmd (this is how Qt works by default; it was not checked on a real Mac).
 
@@ -102,7 +102,7 @@ On macOS, Ctrl means Cmd (this is how Qt works by default; it was not checked on
 | Ctrl+S | Save |
 | Esc | Cancel editing |
 
-## 14.3 English and Chinese names
+## 13.3 English and Chinese names
 
 These are the main names in both languages of the interface, for groups that use both:
 
@@ -151,7 +151,7 @@ These are the main names in both languages of the interface, for groups that use
 | Work journal (main window), Journal (QC window) | 工作日志 |
 | Constant templates / QC module templates / Function library / List code / QC window | 常量模板 / 质控模块模板 / 函数库 / 名单代码 / 质控窗口 |
 
-## 14.4 Rules for names
+## 13.4 Rules for names
 
 | Name | Rule | Example |
 |---|---|---|

@@ -6,8 +6,8 @@ You can also read this inside EasyQC: choose “Documentation” at the bottom l
 
 ## I. Get to know EasyQC
 
-- [1 Introduction](../../../README.md): what EasyQC does, what you can view, how to get it, what the example data contains. This is the README of the repository
-- [2 Quick start](02-quickstart.md): how it works, then the example data step by step: create a project, import the list, three modules, mark the images that pass, export
+- [1 Introduction](../../../README.md): the purpose, features, workflow and basic concepts of EasyQC, the supported viewers, installation and the example data. It is the README of the repository
+- [2 Application example: the ISYB dataset](02-isyb-example.md): three QC tasks, step by step, with the data of five participants. [Design and rating criteria](02-isyb-example.md#21-design-of-the-example), [data and software](02-isyb-example.md#22-data-and-software); [create the project and the list](02-isyb-example.md#23-project-creation-and-data-preparation); [head motion, skull stripping and surface reconstruction](02-isyb-example.md#24-head-motion-skull-stripping-and-cortical-surface-reconstruction), [registration](02-isyb-example.md#25-functional-to-structural-registration), [functional connectivity](02-isyb-example.md#26-seed-based-functional-connectivity); [organize and export the results](02-isyb-example.md#27-results-organization-and-export); [other data](02-isyb-example.md#29-application-to-other-data)
 
 ## II. Every part explained
 
@@ -21,21 +21,17 @@ In the order of the work: prepare (3, 4), configure (5, 6), rate (7), results (8
 - [8 Results](08-results.md): [find missing ratings](08-results.md#83-common-tasks), [compare raters](08-results.md#84-compare-raters), [export](08-results.md#86-export); [result associations](08-results.md#85-result-associations-use-data-from-another-row) bring the ratings of a structural image to the functional image
 - [9 Other mechanisms](09-mechanisms.md): [windows](09-mechanisms.md#91-interface-and-windows), [settings](09-mechanisms.md#92-settings-for-all-projects-on-this-computer), [function library](09-mechanisms.md#93-function-library-your-own-functions-in-formulas), [work journal](09-mechanisms.md#94-the-work-journal-what-was-done-and-how), [data files](09-mechanisms.md#95-project-files) and [safety](09-mechanisms.md#97-how-files-are-written-safely)
 
-## III. Worked example
+## III. Help
 
-- [10 From the example data to an inclusion list](10-worked-example.md): the whole process with the ISYB example data: three modules, five rating items, one rule; [download the example data](10-worked-example.md#download)
-
-## IV. Help
-
-- [11 Installation](11-install.md): [installers and archives](11-install.md#112-install-easyqc) for three systems, [source code](11-install.md#113-install-from-source); [differences between the systems](11-install.md#115-differences-between-the-three-systems); [upgrade and uninstall](11-install.md#116-upgrade-data-folder-and-uninstall)
-- [12 FAQ](12-faq.md): find the reason and the solution by what you see, such as [images that do not open](12-faq.md#123-opening-images) or [problems with saving](12-faq.md#124-rating-and-saving)
-- [13 Formulas and functions](13-formula.md): [how to write formulas](13-formula.md#131-how-to-write-a-formula), [all 41 functions](13-formula.md#134-functions), [common examples](13-formula.md#135-common-formulas)
-- [14 Quick reference](14-reference.md): [command line](14-reference.md#141-command-line), [shortcuts](14-reference.md#142-shortcuts), [English and Chinese names](14-reference.md#143-english-and-chinese-names), [rules for names](14-reference.md#144-rules-for-names)
+- [10 Installation](10-install.md): [installers and archives](10-install.md#102-install-easyqc) for three systems, [source code](10-install.md#103-install-from-source); [differences between the systems](10-install.md#105-differences-between-the-three-systems); [upgrade and uninstall](10-install.md#106-upgrade-data-folder-and-uninstall)
+- [11 FAQ](11-faq.md): find the reason and the solution by what you see, such as [images that do not open](11-faq.md#113-opening-images) or [problems with saving](11-faq.md#114-rating-and-saving)
+- [12 Formulas and functions](12-formula.md): [how to write formulas](12-formula.md#121-how-to-write-a-formula), [all 41 functions](12-formula.md#124-functions), [common examples](12-formula.md#125-common-formulas)
+- [13 Quick reference](13-reference.md): [command line](13-reference.md#131-command-line), [shortcuts](13-reference.md#132-shortcuts), [English and Chinese names](13-reference.md#133-english-and-chinese-names), [rules for names](13-reference.md#134-rules-for-names)
 
 ## About this manual
 
 It describes EasyQC 1.5.0. In 1.4.1 and earlier some windows look different.
 
-One example is used throughout: five subjects (`001`–`005`) of the ISYB dataset with one T1 image and one resting-state image each, already processed with FreeSurfer, CCS and the HCP pipelines. The finished project is called `ISYB`; there is one for each system. You can [download the data and the project](https://github.com/chongjing-luo/easyqc-isyb/releases/latest); [section 10.1](10-worked-example.md#download) says how. The names of modules and columns and the criteria from 0 to 3 come from this project. Paths are written as `/data/ISYB/…`; put in your own. The pictures of the viewers were made by opening this data; the ratings in the pictures are simulated.
+One example is used throughout: the data of five participants (`001`–`005`) of the ISYB dataset and a project configured with them; [section 2.2](02-isyb-example.md#22-data-and-software) describes them and how to download them. The names of modules and columns and the criteria from 0 to 3 come from this project. Paths are written as `/data/ISYB/…`; put in your own. The pictures of the viewers were made by opening this data; the ratings in the pictures are for demonstration and do not reflect image quality.
 
 If something in this manual is unclear, tell us in the [GitHub Issues](https://github.com/chongjing-luo/easyqc/issues).

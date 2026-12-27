@@ -2,8 +2,10 @@
 
 release_test/kit/viewer_modules.json holds every viewer command once. The
 documentation shows these commands, the example projects contain them, and the
-kit runs them on the three systems. So what the documentation says is what was
-tested; this file keeps it that way.
+kit runs them on the three systems. The example of the article is the same: its
+constants, commands and code are in release_test/kit/case, and chapter 2 of the
+manual shows them. So what the documentation says is what was tested; this file
+keeps it that way.
 """
 
 from __future__ import annotations
@@ -60,6 +62,20 @@ def test_the_documentation_shows_every_command_that_is_tested(language: str) -> 
     assert missing == []
     mosaic = next(spec for spec in module_files.MODULES if spec["name"] == "mricrogl_4_mosaic")
     assert mosaic["code"].splitlines()[-1] in shown
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "en"])
+def test_the_example_chapter_is_the_case_that_is_tested(language: str) -> None:
+    page = (ROOT / "docs/manual" / language / "02-isyb-example.md").read_text(encoding="utf-8")
+    found = re.findall(r"^( *)```\w+\n(.*?)\n *```$", page, flags=re.M | re.S)
+    shown = [re.sub(rf"(?m)^{indent}", "", code) for indent, code in found]
+    case = KIT / "case"
+    files = [*case.glob("commands/*/*.txt"), case / "passQC.py"]
+    assert len(files) == 13
+    for file in files:
+        assert file.read_text(encoding="utf-8").rstrip("\n") in shown, file
+    for name, value in json.loads((case / "constants.json").read_text(encoding="utf-8")).items():
+        assert f"| `{name}` | `{value}` |" in page, name
 
 
 @pytest.mark.parametrize("system", SYSTEMS)

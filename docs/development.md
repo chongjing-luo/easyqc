@@ -24,7 +24,7 @@ easyqc/
 
 根目录没有 `__init__.py`：`easyqc.py` 启动时把根目录放进 `sys.path`，再用 `from core.X` 这样的方式导入。所以总是运行根目录的 `python easyqc.py`，不支持 `pip install`。
 
-**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.6 节](manual/zh-CN/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.1 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
+**运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [10.6 节](manual/zh-CN/10-install.md)）。位置由 `core/application_paths.py` 决定；1.4.1 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
 
 ## 什么放进仓库
 
@@ -79,9 +79,10 @@ python -m pytest tests/test_core/          # 只跑一部分
 - 第 1 章就是根目录的 README：英文 `README.md`（GitHub 首页），中文 `README.zh-CN.md`。
 - EasyQC 自己的截图两种语言各一份，放在各自的 `images/`，文件名相同；看图软件的截图共用 `docs/manual/images/`。
 - **看图软件的命令先改 `release_test/kit/viewer_modules.json`**，再放进两种语言的第 6 章；测试逐字比较。这样说明书、示例项目和发布测试用的总是同一条。
+- **第 2 章是论文应用示例的逐步说明**，常量、三个系统的命令和代码来自 `release_test/kit/case/`，测试逐字比较；要改先改那里。同一份文字也用作论文补充材料的逐步操作，用词以论文为准。
 - 看图软件的截图每种打开方式一张，不按系统重复。
 - **先改中文，再改英文。** 测试会核对两种语言的章节编号、图片和命令是否一致；界面上的名称照抄软件英文界面的原文。
 - 部分用“一、二、三”编号，章从 1 起连续，节是“章.节”，文件名以两位章号开头。根目录的 README 不编号，窗口给它补上第 1 章的编号。测试会检查断号和失效的链接。
 - 加一章：两个文件夹里各写一份，在两个目录里各加一行。
 - 指向手册以外文件的链接，在窗口里点开时转到 GitHub。
-- 第 13 章的函数表由 `scripts/generate_manual_formula_reference.py` 生成，两种语言一起写。
+- 第 12 章的函数表由 `scripts/generate_manual_formula_reference.py` 生成，两种语言一起写。

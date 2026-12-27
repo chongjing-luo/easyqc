@@ -1,8 +1,8 @@
-# 11 Installation
+# 10 Installation
 
 EasyQC does not display images itself, so you need two things: EasyQC, and the programs in which you look at your images.
 
-## 11.1 Programs for viewing images
+## 10.1 Programs for viewing images
 
 Common ones are Freeview (part of FreeSurfer), MRIcroGL, wb_view (Connectome Workbench), FSLeyes (part of FSL) and ITK-SNAP; mrview (part of MRtrix3), Surf Ice and DSI Studio for white matter; and a browser for the web reports of fMRIPrep, QSIPrep and others. [Chapter 6](06-viewers.md) explains what each is good for and how to write its command. Install them by their own instructions; they do not come with EasyQC.
 
@@ -14,7 +14,7 @@ freeview -v /data/ISYB/SUBJECTS_DIR/001/mri/orig/001.mgz
 
 What opens in the terminal usually opens in EasyQC too, because EasyQC runs the same command with the paths of the current item.
 
-## 11.2 Install EasyQC
+## 10.2 Install EasyQC
 
 | Way | Good for | Do you need Python? |
 |---|---|---|
@@ -65,7 +65,7 @@ Nothing is installed and no administrator rights are needed. Keep the whole fold
 
 `SHA256SUMS` on the Releases page lists the checksum of every file. Run `sha256sum --ignore-missing --check SHA256SUMS` in the download folder; `OK` beside your file means that it is complete. On macOS run `shasum -a 256 file` and compare the result with the line of that file in `SHA256SUMS`.
 
-## 11.3 Install from source
+## 10.3 Install from source
 
 Linux and macOS:
 
@@ -91,7 +91,7 @@ python easyqc.py
 
 From then on, go to the folder `easyqc`, run `.venv\Scripts\activate` and then `python easyqc.py`.
 
-## 11.4 Start
+## 10.4 Start
 
 | System | From an icon | From a terminal |
 |---|---|---|
@@ -114,7 +114,7 @@ easyqc ISYB anatprep rater1 001_anat01        # installer
 
 The four arguments are the project, the module, the rater and the item, and all four are needed. This suits a shortcut for each rater or your own scripts. `--version` shows the version and `--help` the help.
 
-## 11.5 Differences between the three systems
+## 10.5 Differences between the three systems
 
 Project folders can be exchanged between the three systems as they are. Commands and paths differ:
 
@@ -135,7 +135,7 @@ So if a module is used on several systems, **make constants of the paths of prog
 
 `open` also exists on some Linux systems, but not everywhere: on some distributions it is the same as `xdg-open`, on others it is missing. For a command that works everywhere, make it a constant too, for example `opener = xdg-open`, and write `{opener} {subjects_dir}/{sub}`.
 
-## 11.6 Upgrade, data folder and uninstall
+## 10.6 Upgrade, data folder and uninstall
 
 **Upgrade**: install the new version; you do not have to uninstall the old one. For an archive, unpack the new one and delete the old folder. For a source installation run `git pull` and `./setup.sh` in the folder `easyqc`.
 
