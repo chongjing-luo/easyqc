@@ -78,6 +78,10 @@ MANUAL_GEOMETRY_KEY = "manual/geometry"
 # Lines longer than this are hard to follow; a wider window gets white margins.
 READING_WIDTH = 860
 PAGE_MARGIN = 28
+# Pixels of the width that the text leaves unused. Qt rounds the width of every
+# column of a table up to whole pixels, so a table that fills the text can reach
+# a pixel past it; the unused pixel keeps it inside the browser.
+PAGE_SLACK = 1
 
 _PAGE_ROLE = Qt.ItemDataRole.UserRole
 _SLUG_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -242,6 +246,7 @@ class ManualBrowser(QTextBrowser):
             block = block.next()
         cursor.endEditBlock()
         self.copier.rebuild()
+        self._keep_tables_inside()
 
     def _style_block(self, block, level: int, slug: str) -> None:
         cursor = QTextCursor(block)
@@ -372,11 +377,12 @@ class ManualBrowser(QTextBrowser):
 
     # -------------------------------------------------------------- geometry
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        space = event.size().width()
+        space = event.size().width() - PAGE_SLACK
         width = max(200, min(space, READING_WIDTH + 2 * PAGE_MARGIN))
         if width != self.lineWrapColumnOrWidth():
             self.setLineWrapColumnOrWidth(width)
             self._refit_images()
+            self._keep_tables_inside()
         super().resizeEvent(event)
         self.copier.place()
 
@@ -439,6 +445,37 @@ class ManualBrowser(QTextBrowser):
         if names:
             document.markContentsDirty(0, document.characterCount())
 
+    def _beyond_the_viewport(self) -> float:
+        """How far the page reaches past the viewport; 0 or less when it fits."""
+        return self.document().documentLayout().documentSize().width() - self.viewport().width()
+
+    def _keep_tables_inside(self) -> None:
+        """Narrow the tables when the page is wider than the viewport.
+
+        Besides the pixel the text leaves unused (``PAGE_SLACK``), the columns
+        of a table can take a pixel or two more, depending on the font and on
+        the width. The tables then give up a pixel at a time until the page fits.
+        """
+
+        document = self.document()
+        tables = list(_tables_in(document.rootFrame()))
+        was = [table.format() for table in tables]
+        for _ in range(3):
+            if self._beyond_the_viewport() <= 0:
+                return
+            if not tables:
+                return
+            for table in tables:
+                shape = table.format()
+                shape.setRightMargin(shape.rightMargin() + 1)
+                table.setFormat(shape)
+            document.markContentsDirty(0, document.characterCount())
+        if self._beyond_the_viewport() > 0:
+            # Something else is wider than the viewport; the tables were not.
+            for table, shape in zip(tables, was):
+                table.setFormat(shape)
+            document.markContentsDirty(0, document.characterCount())
+
     @Slot(int)
     def _scrolled(self, value: int) -> None:
         """Report the heading whose text is being read.
@@ -475,6 +512,16 @@ def _same_page(path: str) -> str:
     """One name for a page in every language."""
 
     return "introduction" if path in FRONT_PAGES.values() else path.rpartition("/")[2]
+
+
+def _tables_in(frame):
+    """The tables of a frame, also those inside other frames."""
+
+    for child in frame.childFrames():
+        if isinstance(child, QTextTable):
+            yield child
+        else:
+            yield from _tables_in(child)
 
 
 class QtManualWindow(QMainWindow):

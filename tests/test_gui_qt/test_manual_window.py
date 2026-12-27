@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QSettings, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QTextCursor, QTextDocument
+from PySide6.QtGui import QDesktopServices, QFont, QTextCursor, QTextDocument
 from PySide6.QtWidgets import QApplication
 
 from core.app_services import build_app_services
@@ -288,6 +288,31 @@ def test_pictures_fit_the_text_at_any_width(window, qtbot) -> None:
         assert len(widths) == in_the_page
         assert all(0 < item <= space for item in widths)
         assert window.browser.horizontalScrollBar().maximum() == 0
+
+
+def test_a_table_that_fills_the_text_stays_inside_it(qtbot, qapp, tmp_path, opened) -> None:
+    """The fonts of other systems made a table that fills the text reach a pixel past it."""
+
+    get_or_create_language_controller().set_language("zh_CN")
+    original = qapp.font()
+    larger = QFont(original)
+    if larger.pointSizeF() > 0:
+        larger.setPointSizeF(larger.pointSizeF() + 1)
+    else:
+        larger.setPixelSize(larger.pixelSize() + 2)
+    qapp.setFont(larger)
+    apply_easyqc_theme(qapp)
+    window = QtManualWindow(settings=QSettings(str(tmp_path / "manual.ini"), QSettings.Format.IniFormat))
+    qtbot.addWidget(window)
+    try:
+        window.resize(1100, 700)
+        window.present()
+        qtbot.waitExposed(window)
+        window.browser.show_page(EXAMPLE)
+        assert window.browser.horizontalScrollBar().maximum() == 0
+    finally:
+        qapp.setFont(original)
+        apply_easyqc_theme(qapp)
 
 
 def test_headings_are_larger_than_the_text(window) -> None:
