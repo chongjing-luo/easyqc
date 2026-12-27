@@ -26,6 +26,26 @@ easyqc/
 
 **运行数据只在 `userdata/` 里**：项目列表、模板和设置。项目在用户自己选的位置，安装包用系统给每个用户的数据目录（用户手册 [11.6 节](manual/zh-CN/11-install.md)）。位置由 `core/application_paths.py` 决定；1.4.1 及以前的源码安装把这些文件直接放在根目录，第一次启动时自动复制到 `userdata/`。
 
+## 什么放进仓库
+
+这个仓库只放软件、它的测试、说明书和打包。其他的各有自己的地方：
+
+| 内容 | 放在哪里 |
+|---|---|
+| 业务逻辑 | `core/`；只描述数据的放 `models/` |
+| 界面 | `gui_qt/`，不在这里读写文件、启动程序 |
+| 测试 | `tests/`，文件夹和源码对应；一个修复配一个测试，改之前会失败 |
+| 看图软件的命令 | `release_test/kit/viewer_modules.json`，只写这一处 |
+| 用户要知道的 | `docs/manual/`，中英文各一份 |
+| 开发者要知道的 | 本页、`CONTRIBUTING.md`、`packaging/README.md`、`release_test/README.md`，一件事只写在一页 |
+| 示例数据、示例项目 | 数据集 [easyqc-isyb](https://github.com/chongjing-luo/easyqc-isyb)；这里只有生成项目的脚本 |
+| 测试结果、截图、安装包 | 不提交；安装包和测试包在 Releases |
+| 设计讨论、审计、论文 | 不提交 |
+
+代码、测试、截图和提交说明里，都不能有真实的项目名、被试编号、人名和本机路径；需要例子时用 ISYB（`001`–`005`、`rater1`、`/data/ISYB`）。
+
+没有地方再用的代码直接删掉，不注释、不留“以后可能用”；需要时从 git 历史取回。
+
 ## 测试
 
 ```bash
