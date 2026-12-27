@@ -13,7 +13,7 @@ from core.app_services import build_app_services
 from core.manual import CONTENTS, FEEDBACK_URL, FOLDERS, FRONT_PAGES, Manual
 from gui_qt.application import build_product_window
 from gui_qt.i18n import get_or_create_language_controller
-from gui_qt.manual_window import PAGE_MARGIN, QtManualWindow
+from gui_qt.manual_window import PAGE_MARGIN, ManualBrowser, QtManualWindow
 from gui_qt.theme import apply_easyqc_theme
 
 CHINESE = FOLDERS["zh_CN"]
@@ -287,6 +287,20 @@ def test_pictures_fit_the_text_at_any_width(window, qtbot) -> None:
         widths = _pictures(window)
         assert len(widths) == in_the_page
         assert all(0 < item <= space for item in widths)
+        assert window.browser.horizontalScrollBar().maximum() == 0
+
+
+def test_pictures_fit_the_text_on_a_scaled_display(window, qtbot, monkeypatch) -> None:
+    """A screen scale of 125 % does not make a picture wider than the text."""
+
+    monkeypatch.setattr(ManualBrowser, "devicePixelRatioF", lambda self: 1.25)
+    window.browser.show_page(EXAMPLE)
+    for width in (1100, 760):
+        window.resize(width, 700)
+        qtbot.waitUntil(lambda: window.width() == width)
+        space = window.browser.lineWrapColumnOrWidth() - 2 * PAGE_MARGIN
+        widths = _pictures(window)
+        assert all(0 < item <= space for item in widths), (widths, space)
         assert window.browser.horizontalScrollBar().maximum() == 0
 
 

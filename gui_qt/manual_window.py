@@ -186,13 +186,18 @@ class ManualBrowser(QTextBrowser):
             self._images[path] = image
         ratio = self.devicePixelRatioF()
         space = self.lineWrapColumnOrWidth() - 2 * PAGE_MARGIN
-        width = round(min(image.width(), space) * ratio)
-        if width <= 0:
+        if space <= 0:
             return image
-        if width < image.width():
-            image = image.scaledToWidth(width, Qt.TransformationMode.SmoothTransformation)
-        else:
+        if image.width() <= space:
+            # Shown as it is: one pixel of the picture for one of the screen,
+            # whatever the scale of the screen.
             ratio = 1.0
+        else:
+            # Narrowed to the text. Its pixels are counted in the scale of the
+            # screen, so that it fills the text and stays sharp there.
+            image = image.scaledToWidth(
+                int(space * ratio), Qt.TransformationMode.SmoothTransformation
+            )
         # The copy keeps the ratio away from the stored original.
         image = QImage(image)
         image.setDevicePixelRatio(ratio)
