@@ -484,13 +484,14 @@ def changed(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def watch(base: np.ndarray, before: np.ndarray, started: float, limit: float,
-          finished=lambda: True, fetch=lambda: None) -> dict:
+          finished=lambda: True, fetch=lambda: None, quiet: float = 3.0) -> dict:
     """When a viewer's window appears, and when the picture has stopped changing.
 
     ``base`` is the screen without a viewer, ``before`` the screen when the
     viewer was asked for: the window of the item before may still be there.
     ``finished`` says whether the viewer has read everything; ``fetch`` brings a
-    window that opened outside the viewers' part of the screen into it.
+    window that opened outside the viewers' part of the screen into it. The picture
+    is complete when nothing has changed for ``quiet`` seconds, which do not count.
     """
 
     previous, gone = before, changed(base, before) < 0.01
@@ -513,7 +514,7 @@ def watch(base: np.ndarray, before: np.ndarray, started: float, limit: float,
         seen = appeared if gone else over
         if not finished():
             last_change = now
-        if seen is not None and now - (last_change or now) > 3.0:
+        if seen is not None and now - (last_change or now) > quiet:
             break
         if seen is None and now > next_fetch:
             fetch()
@@ -728,8 +729,8 @@ def consoles() -> int:
 class Viewing:
     """Opens the items of one module and keeps times, programs and pictures."""
 
-    def __init__(self, module: str, label: str, wait_for: str = "") -> None:
-        self.module, self.label, self.wait_for = module, label, wait_for
+    def __init__(self, module: str, label: str, wait_for: str = "", quiet: float = 3.0) -> None:
+        self.module, self.label, self.wait_for, self.quiet = module, label, wait_for, quiet
         self.runs: list[dict] = []
         self.programs: dict[int, str] = {}
         T.main.showMinimized()
@@ -746,7 +747,7 @@ class Viewing:
         before, started, mark = look(), time.monotonic(), self.last_output()
         act()
         entry = watch(self.base, before, started, float(T.settings.get("limit", 90)),
-                      finished=lambda: self.has_said(mark), fetch=self.fetch)
+                      finished=lambda: self.has_said(mark), fetch=self.fetch, quiet=self.quiet)
         entry["item"] = self.controller.workflow.current_easyqcid
         running = children()
         self.programs.update(running)

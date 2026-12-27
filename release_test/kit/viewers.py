@@ -55,7 +55,8 @@ def view(spec: dict):
     """Open an item, go to the next one, close: times and pictures of each."""
 
     def run() -> dict:
-        viewing = Viewing(spec["name"], f"V_{spec['name']}", spec.get("wait_for", ""))
+        viewing = Viewing(spec["name"], f"V_{spec['name']}", spec.get("wait_for", ""),
+                          spec.get("quiet", 3.0))
         viewing.open(viewing.space.open_current_viewer)
         for _ in range(int(T.settings.get("items", 2)) - 1):
             viewing.open(lambda: press(viewing.space.next_button))

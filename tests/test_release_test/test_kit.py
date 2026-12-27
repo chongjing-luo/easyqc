@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -146,6 +147,19 @@ def test_the_kit_says_what_it_belongs_to_and_holds_nothing_of_this_computer(tmp_
         assert str(Path.home()).encode() not in content, name
     digest = hashlib.sha256(packed.read_bytes()).hexdigest()
     assert (tmp_path / "SHA256SUMS").read_text("utf-8") == f"{digest}  {packed.name}\n"
+
+
+def test_the_version_of_fsleyes_is_not_that_of_the_fsl_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _run("build_kit.py", "--output-dir", tmp_path)
+    zipfile.ZipFile(next(tmp_path.glob("*.zip"))).extractall(tmp_path)
+    spec = importlib.util.spec_from_file_location("kit_run_test", next(tmp_path.glob("*/run_test.py")))
+    run_test = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_test)
+    monkeypatch.setattr(run_test, "SYSTEM", "linux")
+    warning = "/opt/FSL/6.0.7.17/lib/python3.12/site-packages/requests/__init__.py:113: RequestsDependencyWarning\n"
+    for said in (warning + "fsleyes/FSLeyes version 1.13.0", "FSLeyes version 1.13.0"):
+        monkeypatch.setattr(run_test, "ask", lambda *_command, said=said: said)
+        assert run_test.version_of("fsleyes", "/opt/FSL/6.0.7.17/bin/fsleyes") == "1.13.0"
 
 
 def _computer(folder: Path, system: str, seconds: float, moment: str, score: str = "3") -> Path:

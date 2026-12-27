@@ -159,6 +159,8 @@ def version_of(name, path):
         text = ask([str(Path(path).with_name("wb_command")), "-version"])
     elif name in ("mrview", "fsleyes", "freeview", "itksnap", "browser"):
         text = ask([path, "--version"])
+        if name == "fsleyes":  # a warning with the path of FSL, and so with its version, may come first
+            text = text[text.lower().find("version") + 1:]
     else:
         text = ""
     found = re.search(r"\d+\.\d+(\.\d+)*[\w.-]*", text)

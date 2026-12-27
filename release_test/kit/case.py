@@ -27,6 +27,8 @@ NAME = "demo_auto"
 RATER = "rater1"
 # wb_view shows another window until it has read the scene, and says so in its output.
 WAIT_FOR = {"coregistrationHCP": "seconds to read Scene"}
+# Freeview shows the image, pauses, and then draws the surfaces.
+QUIET = {"anatprep": 8.0}
 MODULES = json.loads((CASE / "modules.json").read_text(encoding="utf-8"))
 PASS_QC = (CASE / "passQC.py").read_text(encoding="utf-8")
 
@@ -149,7 +151,7 @@ def rate(name: str):
 
     def run() -> dict:
         given = ratings(name)
-        viewing = Viewing(name, f"C_{name}", WAIT_FOR.get(name, ""))
+        viewing = Viewing(name, f"C_{name}", WAIT_FOR.get(name, ""), QUIET.get(name, 3.0))
         space = viewing.space
         made = []
         viewing.open(space.open_current_viewer)

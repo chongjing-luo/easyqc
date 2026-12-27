@@ -18,6 +18,7 @@
   "program": "freeview",
   "items": "anat",
   "mode": "direct",
+  "quiet": 8,
   "code": {
    "linux": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz \\\n  -f ${subjects_dir}/${sub}/surf/lh.white \\\n     ${subjects_dir}/${sub}/surf/rh.white \\\n     ${subjects_dir}/${sub}/surf/lh.pial \\\n     ${subjects_dir}/${sub}/surf/rh.pial",
    "mac": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz \\\n  -f ${subjects_dir}/${sub}/surf/lh.white \\\n     ${subjects_dir}/${sub}/surf/rh.white \\\n     ${subjects_dir}/${sub}/surf/lh.pial \\\n     ${subjects_dir}/${sub}/surf/rh.pial",
@@ -31,6 +32,7 @@
   "program": "freeview",
   "items": "anat",
   "mode": "direct",
+  "quiet": 8,
   "code": {
    "linux": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
    "mac": "freeview \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
@@ -44,6 +46,7 @@
   "program": "freeview",
   "items": "anat",
   "mode": "direct",
+  "quiet": 8,
   "code": {
    "linux": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${subjects_dir}/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
    "mac": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${subjects_dir}/${sub}/mri/mask.nii.gz:colormap=heat:heatscale=0.1,0.5,1:opacity=0.3 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/lh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/lh.aparc.annot \\\n     ${subjects_dir}/${sub}/surf/rh.pial:edgecolor=overlay:annot=${subjects_dir}/${sub}/label/rh.aparc.annot",
@@ -57,6 +60,7 @@
   "program": "freeview",
   "items": "func",
   "mode": "direct",
+  "quiet": 8,
   "code": {
    "linux": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red",
    "mac": "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom 1.5 -hide-3d-slices \\\n  -v ${subjects_dir}/${sub}/mri/orig/001.mgz:grayscale=0,3500 \\\n     ${ccs_dir}/${sub}/${moddir}/reg/mean_func2norm.nii.gz:opacity=0.6 \\\n  -f ${subjects_dir}/${sub}/surf/lh.white:edgecolor=red \\\n     ${subjects_dir}/${sub}/surf/rh.white:edgecolor=red",
