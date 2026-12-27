@@ -227,7 +227,7 @@ wsl.exe -- bash -lic "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom
 
 What to look at: whether the red line follows the border of gray and white matter, whether the colored line follows the border to the cerebrospinal fluid, and whether the mask misses brain or includes skull. Errors are most common at the temporal poles, the orbitofrontal cortex and the occipital lobe.
 
-The more you load, the longer it takes: two or three seconds for one image, seventeen or eighteen for this step. [Section 6.13](#613-faster-opening) shows how to save time.
+The more you load, the longer it takes: two or three seconds for one image, about twenty for this step. [Section 6.13](#613-faster-opening) shows how to save time.
 
 ### Another way to open it: set up the environment in the command
 
@@ -899,7 +899,7 @@ With `--action=vis`, the window takes about ten seconds to appear.
 
 Not every check needs an image viewer. For folders, pictures and web pages the programs of your system are enough, and the ratings go into EasyQC in the same way. The command has a different name on each system: `xdg-open` on Linux, `open` on macOS, `explorer` on Windows. The path is written the same way; on Windows you can also write `/`, which EasyQC changes to `\` for `explorer`.
 
-These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for web pages.
+These commands hand the file to another program and end, so **EasyQC cannot close the window**; you close it yourself. With many items, use the second form below for web pages. If you use several desktops at the same time on Linux, such as the screen and VNC, the window may open on another one; see the [FAQ](12-faq.md#123-opening-images).
 
 When Windows opens a `.png` or `.html` file for the first time, it may ask which program to use. Double-click one such file in its folder before you start QC, choose the program and tell Windows to always use it.
 
@@ -1140,24 +1140,26 @@ After you choose the next item, almost all of the waiting is for the viewer to s
 
 | What is opened | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| MRIcroGL, one image | 2.0 / 2.6 | 2.4 / 2.6 | 1.0 / 1.1 |
-| Freeview, one image | 7.2 / 3.5 | 2.5 / 2.6 | 2.0 / 2.2 |
-| Freeview, with four surfaces | 11.5 / 12.4 | 9.2 / 10.0 | 11.3 / 12.4 |
-| Freeview, with parcellation | 14.1 / 15.2 | 11.3 / 12.1 | 14.3 / 16.0 |
-| Freeview, with mask and window options | 17.2 / 18.5 | 17.8 / 17.8 | 19.6 / 20.8 |
-| wb_view, one image | 8.3 / 8.7 | 2.2 / 1.9 | 1.4 / 1.4 |
-| wb_view, one image, `-style Fusion` | 3.6 / 4.3 | 1.8 / 1.8 | 1.7 / 1.2 |
-| wb_view, scene for the registration | 11.3 / 11.6 | 11.2 / 9.2 | 2.7 / 3.1 |
-| wb_view, scene for the registration, `-style Fusion` | 6.8 / 7.4 | as in the row above | 2.8 / 3.2 |
-| wb_view, scene for maps, `-style Fusion` | 5.0 / 5.4 | 2.2 / 2.2 | 2.0 / 2.2 |
-| FSLeyes, one image | 11.0 / 2.3 | 7.2 / 8.1 | 5.9 / 6.5 |
-| ITK-SNAP, one image | 2.6 / 3.4 | 2.7 / 2.2 | 2.6 / 1.8 |
-| mrview, one image | 1.1 / 1.4 | 0.9 / 0.5 | 0.6 / 0.3 |
-| Surf Ice, one surface | 1.1 / 1.6 | 1.3 / 1.1 | 0.9 / 0.7 |
+| MRIcroGL, one image | 2.0 / 2.6 | 2.4 / 2.6 | 1.5 / 1.6 |
+| Freeview, one image | 7.2 / 3.5 | 2.5 / 2.6 | 2.1 / 2.3 |
+| Freeview, with four surfaces | 11.5 / 12.4 | 9.2 / 10.0 | 14.7 / – |
+| Freeview, with parcellation | 14.1 / 15.2 | 11.3 / 12.1 | 14.9 / – |
+| Freeview, with mask and window options | 17.2 / 18.5 | 17.8 / 17.8 | 22.3 / – |
+| wb_view, one image | 8.3 / 8.7 | 2.2 / 1.9 | 1.9 / 1.9 |
+| wb_view, one image, `-style Fusion` | 3.6 / 4.3 | 1.8 / 1.8 | 1.7 / 2.0 |
+| wb_view, scene for the registration | 11.3 / 11.6 | 11.2 / 9.2 | 4.3 / 4.1 |
+| wb_view, scene for the registration, `-style Fusion` | 6.8 / 7.4 | as in the row above | 4.0 / 4.2 |
+| wb_view, scene for maps, `-style Fusion` | 5.0 / 5.4 | 2.2 / 2.2 | 2.8 / 2.5 |
+| FSLeyes, one image | 11.0 / 2.3 | 7.2 / 8.1 | 2.4 / 3.4 |
+| ITK-SNAP, one image | 2.6 / 3.4 | 2.7 / 2.2 | 2.5 / 1.7 |
+| mrview, one image | 1.1 / 1.4 | 0.9 / 0.5 | 0.3 / 0.4 |
+| Surf Ice, one surface | 1.1 / 1.6 | 1.3 / 1.1 | 0.6 / 0.8 |
 
-Windows is a laptop with a Ryzen 7 4800H (Freeview and FSLeyes in WSL), macOS an M1 Max, and Linux a cloud server with two cores and no graphics card. The columns therefore do not tell which system is faster; compare the rows within a column to see what saves time.
+Windows is a laptop with a Ryzen 7 4800H (Freeview and FSLeyes in WSL), macOS an M1 Max, and Linux a VNC desktop on a Xeon 6330 server, drawn by the processor and not by a graphics card. The columns therefore do not tell which system is faster; compare the rows within a column to see what saves time.
 
-- **Load only what the check needs.** In Freeview, the four surfaces, the parcellation and the mask take several seconds each and turn 2 seconds into 18. For head motion use MRIcroGL or step 1 of Freeview, and keep step 4 for the surface reconstruction.
+“–” was not measured correctly: Freeview 6.0 on this Linux computer shows the image, pauses for some seconds and then draws the surfaces, and the measurement ended in the pause. Five items in a row with the same files, as in the example of the article, took 18 to 24 seconds each.
+
+- **Load only what the check needs.** In Freeview, the four surfaces, the parcellation and the mask take several seconds each and turn two or three seconds into about twenty. For head motion use MRIcroGL or step 1 of Freeview, and keep step 4 for the surface reconstruction.
 - **Add `-style Fusion` to wb_view on Windows.** It saves four or five seconds per item.
 - **With many items, go through them with a fast module first.** If an item opens two programs, you wait for the slower one. Use a module that opens only the raw image to take out what is clearly not good enough, and let the slow module show only the rest ([section 5.3](05-modules.md#53-which-items-to-check)).
 - **The first item is slower.** After the computer starts, WSL has to start as well. Open any item before you begin; after that it is faster.
@@ -1168,10 +1170,10 @@ To find out how long your own module takes, choose “Run” in the debug window
 
 > **What was checked.** The following were started by EasyQC and looked at one by one; on macOS the scene for the registration was looked at in a terminal.
 >
-> - **Linux** (Ubuntu 24.04): Freeview (source code of December 2026), MRIcroGL 1.2, wb_view 1.5.0, FSLeyes 1.20, ITK-SNAP 4.2.2, mrview 3.0.4, Surf Ice 1.0, the file manager, the picture viewer, the browser, and the plots in Python, R and Octave.
+> - **Linux** (Ubuntu 22.04): Freeview of FreeSurfer 6.0.0, MRIcroGL 1.2, wb_view 1.5.0, FSLeyes of FSL 6.0.7, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, the picture viewer, Chrome, and the plots in Python and R. Also looked at on a computer with Ubuntu 24.04: Freeview from the source code of December 2026, the file manager, the registration of the functional image in Freeview, and the plot in Octave.
 > - **macOS** (15.5, Apple silicon): Freeview 7.3.2, MRIcroGL 1.2, wb_view 2.0.1, FSLeyes 1.20.2, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, Finder, Preview, Chrome, and the plots in Python and R.
 > - **Windows** (10 22H2): Freeview 7.4.1 and FSLeyes 1.20.2 in WSL, MRIcroGL 1.2, wb_view 2.2.1, ITK-SNAP 4.6.0, mrview 3.0.8, Surf Ice 1.0, the file explorer, web pages in Chrome, and the plots in R and MATLAB R2019b.
 >
-> DSI Studio was checked on Linux for opening an image and loading a bundle; the direction and the zoom follow its source code. On macOS and Windows it stopped at the license agreement, and no image was seen. Version 6.0 of Freeview has all options used here. Temporary scripts in MATLAB R2026b were checked on Linux for starting, placeholders, errors and plots. `conda run`, the setup scripts of FSL, and `--init` and `-u` of Docker were checked on Ubuntu.
+> DSI Studio was checked on Ubuntu 24.04 for opening an image and loading a bundle; the direction and the zoom follow its source code. On macOS and Windows it stopped at the license agreement, and no image was seen. Version 6.0 of Freeview has all options used here. Temporary scripts in MATLAB R2026b were checked on Linux for starting, placeholders, errors and plots. `conda run`, the setup scripts of FSL, and `--init` and `-u` of Docker were checked on Ubuntu.
 >
 > Not checked: opening pictures and web pages with `explorer` on Windows, which stopped at the question which program to use; step 3 of FSLeyes on Windows without the window options; the registration in Freeview and the map without a scene on macOS and Windows; the PowerShell form that replaces only file names; the forms for conda and Docker on macOS and Windows; the plot in Python on Windows; that MATLAB ends when its figures are closed; `bash -lc 'module load …'`; the `bash -c` form for the tools of FreeSurfer; programs with windows in containers; and Apptainer.

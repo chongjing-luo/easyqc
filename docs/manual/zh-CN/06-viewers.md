@@ -227,7 +227,7 @@ wsl.exe -- bash -lic "freeview -layout 4 -viewport axial -viewsize 800 750 -zoom
 
 看什么：红线是否贴着灰白质交界，彩色线是否贴着脑脊液边界，掩膜有没有缺脑或多出颅骨；颞极、眶额、枕叶最容易出错。
 
-加得越多，打开越慢：只有一张图时两三秒，到这一步要十七八秒。怎样加快见 [6.13 节](#613-加快打开)。
+加得越多，打开越慢：只有一张图时两三秒，到这一步要 20 秒左右。怎样加快见 [6.13 节](#613-加快打开)。
 
 ### 另一种打开方式：在命令里设好环境
 
@@ -899,7 +899,7 @@ Windows 上 2026.7.25 版这样只打开起始页，看不到图像；直接用�
 
 不是所有检查都要打开专门的看图软件。文件夹、图片和网页用系统自带的程序就行，评分照样记在 EasyQC 里。三个系统的命令名字不同：Linux 是 `xdg-open`，macOS 是 `open`，Windows 是 `explorer`；后面的路径写法一样，Windows 上也写 `/`，EasyQC 会替 `explorer` 换成 `\`。
 
-这几个命令把文件交给别的程序后自己就退出，**打开的窗口 EasyQC 关不掉**，要手动关。条目多时，网页改用下面第二种写法。
+这几个命令把文件交给别的程序后自己就退出，**打开的窗口 EasyQC 关不掉**，要手动关。条目多时，网页改用下面第二种写法。Linux 上同时用着几个桌面（本机屏幕、VNC）时，窗口可能开在另一个桌面上，见[常见问题](12-faq.md#123-打开图像)。
 
 Windows 第一次打开 `.png` 或 `.html` 时可能会问“你要如何打开这个文件？”。先在文件夹里双击一个，选好程序并勾选“始终使用”，再开始质控。
 
@@ -1140,24 +1140,26 @@ legend("bottomleft", c("superior", "left", "posterior"), col = 1:3, lty = 1, bty
 
 | 打开什么 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| MRIcroGL，一张图 | 2.0 / 2.6 | 2.4 / 2.6 | 1.0 / 1.1 |
-| Freeview，一张图 | 7.2 / 3.5 | 2.5 / 2.6 | 2.0 / 2.2 |
-| Freeview，加四个皮层面 | 11.5 / 12.4 | 9.2 / 10.0 | 11.3 / 12.4 |
-| Freeview，再加分区 | 14.1 / 15.2 | 11.3 / 12.1 | 14.3 / 16.0 |
-| Freeview，再加掩膜和窗口参数 | 17.2 / 18.5 | 17.8 / 17.8 | 19.6 / 20.8 |
-| wb_view，一张图 | 8.3 / 8.7 | 2.2 / 1.9 | 1.4 / 1.4 |
-| wb_view，一张图，`-style Fusion` | 3.6 / 4.3 | 1.8 / 1.8 | 1.7 / 1.2 |
-| wb_view，配准的场景 | 11.3 / 11.6 | 11.2 / 9.2 | 2.7 / 3.1 |
-| wb_view，配准的场景，`-style Fusion` | 6.8 / 7.4 | 和上一行相同 | 2.8 / 3.2 |
-| wb_view，统计图的场景，`-style Fusion` | 5.0 / 5.4 | 2.2 / 2.2 | 2.0 / 2.2 |
-| FSLeyes，一张图 | 11.0 / 2.3 | 7.2 / 8.1 | 5.9 / 6.5 |
-| ITK-SNAP，一张图 | 2.6 / 3.4 | 2.7 / 2.2 | 2.6 / 1.8 |
-| mrview，一张图 | 1.1 / 1.4 | 0.9 / 0.5 | 0.6 / 0.3 |
-| Surf Ice，一个皮层面 | 1.1 / 1.6 | 1.3 / 1.1 | 0.9 / 0.7 |
+| MRIcroGL，一张图 | 2.0 / 2.6 | 2.4 / 2.6 | 1.5 / 1.6 |
+| Freeview，一张图 | 7.2 / 3.5 | 2.5 / 2.6 | 2.1 / 2.3 |
+| Freeview，加四个皮层面 | 11.5 / 12.4 | 9.2 / 10.0 | 14.7 / – |
+| Freeview，再加分区 | 14.1 / 15.2 | 11.3 / 12.1 | 14.9 / – |
+| Freeview，再加掩膜和窗口参数 | 17.2 / 18.5 | 17.8 / 17.8 | 22.3 / – |
+| wb_view，一张图 | 8.3 / 8.7 | 2.2 / 1.9 | 1.9 / 1.9 |
+| wb_view，一张图，`-style Fusion` | 3.6 / 4.3 | 1.8 / 1.8 | 1.7 / 2.0 |
+| wb_view，配准的场景 | 11.3 / 11.6 | 11.2 / 9.2 | 4.3 / 4.1 |
+| wb_view，配准的场景，`-style Fusion` | 6.8 / 7.4 | 和上一行相同 | 4.0 / 4.2 |
+| wb_view，统计图的场景，`-style Fusion` | 5.0 / 5.4 | 2.2 / 2.2 | 2.8 / 2.5 |
+| FSLeyes，一张图 | 11.0 / 2.3 | 7.2 / 8.1 | 2.4 / 3.4 |
+| ITK-SNAP，一张图 | 2.6 / 3.4 | 2.7 / 2.2 | 2.5 / 1.7 |
+| mrview，一张图 | 1.1 / 1.4 | 0.9 / 0.5 | 0.3 / 0.4 |
+| Surf Ice，一个皮层面 | 1.1 / 1.6 | 1.3 / 1.1 | 0.6 / 0.8 |
 
-Windows 是 Ryzen 7 4800H 笔记本（Freeview、FSLeyes 在 WSL 里），macOS 是 M1 Max，Linux 是没有显卡的双核云服务器，所以三列之间不能比快慢，要看同一列里哪种写法省时间。
+Windows 是 Ryzen 7 4800H 笔记本（Freeview、FSLeyes 在 WSL 里），macOS 是 M1 Max，Linux 是 Xeon 6330 服务器的 VNC 远程桌面，图像由处理器画，不用显卡。所以三列之间不能比快慢，要看同一列里哪种写法省时间。
 
-- **只载入这项检查要看的。** Freeview 的四个皮层面、分区、掩膜各要几秒，加在一起从 2 秒变成 18 秒。只看头动，用 MRIcroGL 或 Freeview 第 1 步；看重建时再用第 4 步。
+“–”是没有量准：这台 Linux 上的 Freeview 6.0 先显示图像，停几秒再画皮层面，测量在中间就结束了。用文章案例的同样几个文件连看五条，每条 18 到 24 秒。
+
+- **只载入这项检查要看的。** Freeview 的四个皮层面、分区、掩膜各要几秒，加在一起从两三秒变成 20 秒左右。只看头动，用 MRIcroGL 或 Freeview 第 1 步；看重建时再用第 4 步。
 - **Windows 上 wb_view 加 `-style Fusion`**，每条省四五秒。
 - **条目很多时，先用快的模块筛一遍。** 一条同时打开两个软件，要等的是慢的那个。先用只开原图的模块去掉明显不合格的，再让慢的模块只看剩下的（[5.3 节](05-modules.md#53-检查哪些条目)）。
 - **第一条慢是正常的。** 刚开机时 WSL 自己要先启动。开始质控前先随便打开一条，之后就快了。
@@ -1168,10 +1170,10 @@ Windows 是 Ryzen 7 4800H 笔记本（Freeview、FSLeyes 在 WSL 里），macOS 
 
 > **核对情况。** 下面这些由 EasyQC 启动，逐条看过画面；macOS 上配准的场景是在终端里看的。
 >
-> - **Linux**（Ubuntu 24.04）：Freeview（2026 年 12 月的源码）、MRIcroGL 1.2、wb_view 1.5.0、FSLeyes 1.20、ITK-SNAP 4.2.2、mrview 3.0.4、Surf Ice 1.0、文件管理器、图片查看器、浏览器，以及 Python、R 和 Octave 的画图代码。
+> - **Linux**（Ubuntu 22.04）：FreeSurfer 6.0.0 的 Freeview、MRIcroGL 1.2、wb_view 1.5.0、FSL 6.0.7 的 FSLeyes、ITK-SNAP 4.6.0、mrview 3.0.8、Surf Ice 1.0、图片查看器、Chrome，以及 Python 和 R 的画图代码。在一台 Ubuntu 24.04 上还看过：2026 年 12 月源码的 Freeview、文件管理器、“检查功能像到结构像的配准”、Octave 的画图代码。
 > - **macOS**（15.5，Apple 芯片）：Freeview 7.3.2、MRIcroGL 1.2、wb_view 2.0.1、FSLeyes 1.20.2、ITK-SNAP 4.6.0、mrview 3.0.8、Surf Ice 1.0、Finder、预览、Chrome，以及 Python 和 R 的画图代码。
 > - **Windows**（10 22H2）：WSL 里的 Freeview 7.4.1 和 FSLeyes 1.20.2，MRIcroGL 1.2、wb_view 2.2.1、ITK-SNAP 4.6.0、mrview 3.0.8、Surf Ice 1.0、资源管理器、用 Chrome 打开网页，以及 R 和 MATLAB R2019b 的画图代码。
 >
-> DSI Studio 在 Linux 上核对过打开图像和载入纤维，方向和放大倍数按它的源码写成；macOS 和 Windows 上停在许可协议的窗口，没有看到图像。Freeview 用到的参数 6.0 版都有。MATLAB R2026b 的临时脚本在 Linux 上核对过启动、变量替换、报错和画图。`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 在 Ubuntu 上核对过。
+> DSI Studio 在 Ubuntu 24.04 上核对过打开图像和载入纤维，方向和放大倍数按它的源码写成；macOS 和 Windows 上停在许可协议的窗口，没有看到图像。Freeview 用到的参数 6.0 版都有。MATLAB R2026b 的临时脚本在 Linux 上核对过启动、变量替换、报错和画图。`conda run`、FSL 的设置脚本、Docker 的 `--init` 和 `-u` 在 Ubuntu 上核对过。
 >
 > 没有核对过的：Windows 上用 `explorer` 打开图片和网页（停在“你要如何打开这个文件？”），FSLeyes 第 3 步去掉窗口参数后的写法，macOS 和 Windows 上“检查功能像到结构像的配准”和不用场景的统计图、只替换文件名的 PowerShell 写法、conda 和 Docker 的写法，Windows 上 Python 的画图代码，MATLAB 关掉图形窗口后自动退出，`bash -lc 'module load …'`，FreeSurfer 处理工具的 `bash -c` 写法，容器里带界面的软件，Apptainer。

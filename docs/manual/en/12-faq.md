@@ -41,6 +41,7 @@ Look for what you see, and find the reason and what to do.
 | The path is cut at a space | Quotes are missing | `"${subjects_dir}/${sub}/…"` |
 | `$HOME`, `\|` and `&&` do nothing | The command group is in Direct mode | Change it to Shell; on Windows to Batch (cmd), where variables are written `%name%` |
 | The old window stays when you go on | The option to close viewers is off, or the program was started through `open -a` or `xdg-open` | [Section 5.11](05-modules.md#511-close-the-previous-item) |
+| A folder or web page does not appear on Linux | The same user has another desktop open, such as the screen or VNC. File manager and browser run only once, and the window opens on the desktop where they were started | Look on that desktop, or close the file manager and the browser there before you start QC |
 | The image is too white or too dark in Freeview | The display range `grayscale` does not fit | [Section 6.2](06-viewers.md#a-tip-the-image-is-too-white-or-too-dark) |
 | A scene of wb_view opens without images | The new scene and the template are not at the same folder depth | [Section 6.5](06-viewers.md#65-connectome-workbench-wb_view) |
 | Only the first subject is colored in wb_view, all others are gray | The colors were stored in the image file of that subject and not in the scene | Make the template again and check “Add modified palette color mapping to scene” when you save the scene ([section 6.5](06-viewers.md#65-connectome-workbench-wb_view)) |

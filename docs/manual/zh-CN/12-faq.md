@@ -41,6 +41,7 @@
 | 路径从空格处断开 | 没加引号 | `"${subjects_dir}/${sub}/…"` |
 | `$HOME`、`\|`、`&&` 不起作用 | 命令组是直接执行 | 改成 Shell 执行；Windows 上改成批处理（cmd），变量写 `%名字%` |
 | 换条目后旧窗口不关 | 没勾选关闭选项，或用 `open -a`、`xdg-open` 启动 | [5.11 节](05-modules.md#511-切换条目时关掉上一条) |
+| Linux 上点了打开，文件夹或网页没有出现 | 同一个用户还开着别的桌面（本机屏幕、VNC）。文件管理器和浏览器只运行一份，窗口开在它先运行的那个桌面上 | 到那个桌面上找；或先关掉那边的文件管理器和浏览器，再开始质控 |
 | Freeview 里图像太白或太黑 | 显示范围 `grayscale` 不合适 | [6.2 节](06-viewers.md#小提示图像太白或太黑) |
 | wb_view 的场景打开了但没有图 | 新场景和模板的文件夹深度不同 | [6.5 节](06-viewers.md#65-connectome-workbenchwb_view) |
 | wb_view 里只有第一个被试有颜色，其他都是灰的 | 配色存进了那名被试的图像文件，没有存进场景 | 重新做模板，保存场景时勾选 “Add modified palette color mapping to scene”（[6.5 节](06-viewers.md#65-connectome-workbenchwb_view)） |
